@@ -79,8 +79,14 @@ class WriterCommitSandbox(unittest.TestCase):
         # The absent anchor selects the healthy PATH entry in the real profile.
         fixture.factory_commit.prepare_commit(case.args, scan=case.scan)
 
-    def test_commit_collect_and_route(self):
-        self.case.recover_and_route(self.sandbox)
+    def test_linked_split_index_capture_preserves_shared_base(self):
+        self.case.check_original_index(sandbox=self.sandbox, split=True)
+
+    def test_crlf_commit_collect_and_route(self):
+        self.case.recover_and_route(self.sandbox, normalized="crlf")
+
+    def test_filemode_commit_collect_and_route(self):
+        self.case.recover_and_route(self.sandbox, normalized="mode")
 
     def test_retry_cli_collects_when_the_pane_is_lost_after_commit(self):
         case, factory = self.case, fixture.factory

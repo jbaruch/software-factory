@@ -970,13 +970,16 @@ PATH="/path/to/pre-commit-venv/bin:$PATH" /path/to/original/python skills/factor
 Factory authenticates a private copy under the frozen launch path, verifies the
 original hook, Git configuration, scanner pin, worktree contents, index and
 parent, and executes that copy's commit implementation. At the pre-staging
-failure, Factory records the Git tree ID for the captured bytes and modes under
-the original Git attributes and configuration. Recovery requires the staged
-paths, blobs and modes to match that ID before the scanner, hook or commit can
-use them. Legacy failures without this evidence require inspection. A changed
-ignore rule that hides source prevents the commit. Recovery preserves ignored
-output and empty directories. If either prevents clean collection, inspect the
-retained checkout for an explicit local commit.
+failure, Factory stages in the read-only checkout using a private copy of the
+original index with its original timestamp and a temporary object directory.
+The receipt binds the index, its referenced split-index base, the raw writer
+files and the resulting tree. Recovery repeats that check before recording
+intent. The actual staged tree must match before scanning, hooks or signing.
+After commit, Factory checks the direct child, its tree, the actual index and
+the original raw files, including their filesystem modes. This permits Git's
+built-in line-ending and mode normalization. Older failures without proof,
+ignored output and empty directories require inspection. Preserve the checkout,
+index, receipt and events.
 
 Before its single attempt, Factory preserves the exact failed receipt beside
 the original as `*.before-retry.json` and records its SHA-256 and the failed Rex

@@ -264,7 +264,7 @@ def isolated_git(args, identity, *, signing=False, read_only=False, config_paths
     # The Git the factory runs, with its helpers and system config. Command Line Tools sit outside the minimal
     # system paths, so once xcode-select named them every writer commit failed (acr-230 writer-5).
     files.setdefault(str(Path(factory.git_binary()).resolve().parents[1]), "read")
-    if getattr(args, "_gitleaks", None) is not None:
+    if not evidence_only and getattr(args, "_gitleaks", None) is not None:
         files[str(args._gitleaks)] = "read"
     package = native.parent.parent / "package.json"
     if native.parent.name == "bin" and package.is_file():
@@ -321,7 +321,9 @@ def isolated_git(args, identity, *, signing=False, read_only=False, config_paths
         runtime = json.dumps({key: effective[key] for key in ("PATH", "TMPDIR") if key in effective})
         return [*prefix, "--", python, "-I", "-S", "-c", GIT_ENV_LAUNCHER,
                 runtime, json.dumps(sorted(effective)), digest]
-    with tempfile.TemporaryDirectory(prefix="factory-git-", dir=args.worktree_git_dir) as temporary, ExitStack() as stack:
+    if evidence_only and any(protected[-1].is_relative_to(path) for path in (root, common, args.worktree_git_dir)):
+        raise factory.FactoryError("Use private temporary storage outside the retained checkout and Git metadata")
+    with tempfile.TemporaryDirectory(prefix="factory-git-", dir=None if evidence_only else args.worktree_git_dir) as temporary, ExitStack() as stack:
         environment["TMPDIR"] = temporary
         files[temporary] = "write"
         if read_only:
@@ -707,7 +709,7 @@ def writer_paths(root):
     return [name for name in paths.stdout.split("\0") if name]
 
 
-def retained_files_digest(root, paths, *, expected=None, snapshot=None):
+def retained_files_digest(root, paths, *, expected=None):
     """Bind effective Git source classification to the retained filesystem evidence."""
     digest = hashlib.sha256()
     source = set(paths)
@@ -741,27 +743,15 @@ def retained_files_digest(root, paths, *, expected=None, snapshot=None):
                 with os.fdopen(fd, "rb") as stream:
                     if not os.path.samestat(info, os.fstat(fd)):
                         raise factory.FactoryError("Retained writer file changed during inspection")
-                    if snapshot is not None and included:
-                        # Git must normalize exactly the bytes included in this digest.
-                        copy = snapshot / relative
-                        copy.parent.mkdir(parents=True, exist_ok=True)
-                        with copy.open("x+b") as saved:
-                            shutil.copyfileobj(stream, saved)
-                            saved.seek(0)
-                            content = hashlib.file_digest(saved, "sha256")
-                        copy.chmod(0o600 | (info.st_mode & 0o111))
-                    else:
-                        content = hashlib.file_digest(stream, "sha256")
-                    digest.update(content.digest())
+                    digest.update(hashlib.file_digest(stream, "sha256").digest())
             elif not stat.S_ISDIR(info.st_mode):
                 raise factory.FactoryError("Retained writer files are shared, linked or mounted; inspect the original edits")
     result = digest.hexdigest()
-    if expected is not None:
-        if result != expected:
-            raise factory.FactoryError("Retained writer files changed or Git ignore scope differs; inspect the original edits and exclusion rules")
-        if extra is not None:
-            raise factory.FactoryError(f"Commit-only recovery preserves ignored output and empty directories ({extra!s}); "
-                                       "inspect the retained checkout for an explicit local commit")
+    if extra is not None:
+        raise factory.FactoryError(f"Commit-only recovery preserves ignored output and empty directories ({extra!s}); "
+                                   "inspect the retained checkout and Git ignore scope for an explicit local commit")
+    if expected is not None and result != expected:
+        raise factory.FactoryError("Retained writer files changed or Git ignore scope differs; inspect the original edits and exclusion rules")
     return result
 
 
@@ -773,6 +763,21 @@ def check_filters(git, names, drivers):
             raise factory.FactoryError("Cannot inspect configured hooks/signing; repair Git attribute access before another attempt")
         if any(value in drivers for value in fields[2:-1:3]):
             raise factory.FactoryError("Unsupported configured hooks/signing: active Git filters require an inspected explicit local commit")
+
+
+def stage_writer(git, environment):
+    staged = git("add", "--all", "--", ".", environment=environment)
+    if staged.returncode:
+        raise factory.FactoryError("Cannot stage writer changes; inspect the retained commit intent, index and worktree before correcting it")
+    if git("update-index", "--no-split-index", environment=environment).returncode:
+        raise factory.FactoryError("Cannot prepare the assignment index; inspect its retained staged work before another attempt")
+
+
+def staged_tree(git, environment):
+    tree = git("write-tree", environment=environment)
+    if tree.returncode:
+        raise factory.FactoryError("Cannot record the staged writer tree; inspect the retained index and commit intent")
+    return tree.stdout.strip()
 
 
 def commit_changes(args, receipt, *, git_scope=isolated_git, scan=scan_staged):
@@ -794,6 +799,12 @@ def commit_changes(args, receipt, *, git_scope=isolated_git, scan=scan_staged):
     def git(*command, **options):
         return factory.git_run(".", *policy["flags"], *command, **options)
     # Even status can execute configured clean filters; retain intent first.
+    if retry:
+        # Reading a split index can freshen its real base. Recheck before any
+        # writable Git command opens the index bound by the failed receipt.
+        with git_scope(args, receipt["repository_identity"], evidence_only=True):
+            if index_witness(root, Path(receipt["repository_identity"]["common_dir"]), args.worktree_git_dir) != evidence["index"]:
+                raise factory.FactoryError("Retained writer index changed after commit intent; inspect the original staging state")
     paths = writer_paths(root)
     check_filters(git, paths, policy["drivers"])
     pending = {}
@@ -839,11 +850,7 @@ def commit_changes(args, receipt, *, git_scope=isolated_git, scan=scan_staged):
         if discarded:
             receipt["commit"]["discarded"] = discarded
             factory.save(args.receipt, receipt)
-    staged = git("add", "--all", "--", ".", environment=environment)
-    if staged.returncode:
-        raise factory.FactoryError("Cannot stage writer changes; inspect the retained commit intent, index and worktree before correcting it")
-    if git("update-index", "--no-split-index", environment=environment).returncode:
-        raise factory.FactoryError("Cannot prepare the assignment index; inspect its retained staged work before another attempt")
+    stage_writer(git, environment)
     entries = git("ls-files", "--stage", "-z")
     if entries.returncode:
         raise factory.FactoryError("Cannot inspect staged writer paths; restore Git access and inspect the retained attempt")
@@ -877,12 +884,10 @@ def commit_changes(args, receipt, *, git_scope=isolated_git, scan=scan_staged):
                                   "before correcting the attempt. Nothing was committed")
     except ValueError:
         raise factory.FactoryError("Cannot decode the writer index; inspect Git compatibility and the retained changes before committing") from None
-    tree = git("write-tree", environment=environment)
-    if tree.returncode:
-        raise factory.FactoryError("Cannot record the staged writer tree; inspect the retained index and commit intent")
-    if retry and tree.stdout.strip() != expected_tree:
+    tree = staged_tree(git, environment)
+    if retry and tree != expected_tree:
         raise factory.FactoryError("Staged source differs from the retained writer tree; inspect the index and original edits before committing")
-    receipt["commit"].update(state="committing", staged_tree=tree.stdout.strip())
+    receipt["commit"].update(state="committing", staged_tree=tree)
     factory.save(args.receipt, receipt)
     unchanged = git("diff", "--cached", "--quiet", "--exit-code", "--no-ext-diff", "--no-textconv", args.candidate)
     if unchanged.returncode == 0:
@@ -927,6 +932,13 @@ def commit_changes(args, receipt, *, git_scope=isolated_git, scan=scan_staged):
         check_commit_headers(".", candidate, args.candidate, receipt["commit"]["staged_tree"])
     receipt["commit"].update(state="created", candidate=candidate)
     factory.save(args.receipt, receipt)
+    if retry:
+        # A tracked deletion drops out of ls-files after add. The raw witness
+        # retains the whole pre-add classification, including those absent paths.
+        factory.check_parent_index(root, candidate)
+        if set(writer_paths(root)) != {name for name in paths if (root / name).is_file()}:
+            raise factory.FactoryError("Settled writer paths differ from the original staging inputs")
+        retained_files_digest(root, paths, expected=evidence["files"])
     return hooked
 
 
@@ -992,6 +1004,7 @@ def prepare_writer(args, sandbox, roots):
         raise factory.FactoryError("Use a trusted Codex installation outside the writer checkout and Git metadata")
     args.sandbox = sandbox
     args._git_python = trusted_git_runtime(args)
+    args._checkout_inodes = [factory.interpreter_identity(path) for path in roots]
 
 
 def prepare_commit(args, *, scan=scan_staged):
@@ -1012,45 +1025,86 @@ def prepare_commit(args, *, scan=scan_staged):
         args._gitleaks = scanner_binary(args)
 
 
-def capture_retry_evidence(args, identity, refusal, git_scope):
-    """Observe Git normalization once, in the failing writer's metadata context."""
+def index_witness(root, common, admin, private=None):
+    """Bind the on-disk index and its referenced base. Git resolves the base in the read-only scope."""
+    directories = [factory.interpreter_identity(path) for path in (root, common, admin)]
+    digest = hashlib.sha256(json.dumps(directories, sort_keys=True).encode())
+    def observe(path, copy=None):
+        def identity(info):
+            return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or identity(info) != identity(path.lstat()):
+                raise factory.FactoryError("Restore an independent regular writer index and split-index base")
+            data = stream.read()
+            if (len(data) != info.st_size or identity(info) != identity(os.fstat(fd))
+                    or identity(info) != identity(path.lstat())):
+                raise factory.FactoryError("Retained writer index changed during inspection")
+        digest.update(json.dumps([path.name, identity(info)]).encode())
+        digest.update(hashlib.sha256(data).digest())
+        if copy is not None:
+            copy.write_bytes(data)
+            os.utime(copy, ns=(info.st_atime_ns, info.st_mtime_ns))
+            if copy.stat().st_mtime_ns != info.st_mtime_ns or copy.read_bytes() != data:
+                raise factory.FactoryError("Cannot reproduce the original writer index bytes and timestamp")
+    observe(admin / "index", private)
+    shared = factory.git_run(root, "-c", "core.fsmonitor=false", "rev-parse", "--path-format=absolute", "--shared-index-path")
+    name = shared.stdout.removesuffix("\n")
+    base = Path(name)
+    if shared.returncode or name and (
+            base.parent != admin or not re.fullmatch(r"sharedindex\.(?:[a-f0-9]{40}|[a-f0-9]{64})", base.name)):
+        raise factory.FactoryError("Cannot identify the original split-index base")
+    if name:
+        observe(base)
+    return digest.hexdigest()
+
+
+def capture_retry_evidence(args, identity, admitted, git_scope):
+    """Run ordinary staging on an exact private index while the real inputs stay read-only."""
     root = Path(factory.git_worktree("."))
+    admin = args.worktree_git_dir
+    common = Path(identity["common_dir"])
+    def check_location():
+        if (factory.git_dir(".") != admin or factory.repository_identity(".") != identity
+                or Path(factory.git_worktree(args.cwd)) != root or Path.cwd() != Path(args.cwd).resolve()
+                or [factory.interpreter_identity(p) for p in (root, common, admin)] != args._checkout_inodes
+                or factory.git_commit(".", "HEAD") != args.candidate or os.path.lexists(admin / "index.lock")):
+            raise factory.FactoryError("Retained checkout, HEAD or index lock differs from the original writer")
+        check_git_operation(args)
     with git_scope(args, identity, evidence_only=True):
         scope = factory.GIT_EXECUTION.get()
         environment = scope[1] if scope else factory.command_environment()
+        check_location()
         policy = commit_policy(args, environment)
-        if recovery_policy(policy["fingerprint"], policy["precommit"]) != args._commit_policy["hook_policy"]:
+        if recovery_policy(policy["fingerprint"], policy["precommit"]) != admitted:
             raise factory.FactoryError("Admitted writer hook or Git policy changed before recording retry evidence")
-        factory.check_parent_index(root, args.candidate)
-        paths = writer_paths(root)
         with tempfile.TemporaryDirectory(prefix="retry-tree-", dir=environment.get("TMPDIR")) as temporary:
-            snapshot = Path(temporary) / "source"
-            snapshot.mkdir()
-            files = retained_files_digest(root, paths, snapshot=snapshot)
+            index = Path(temporary) / "index"
+            original = index_witness(root, common, admin, index)
+            factory.check_parent_index(root, args.candidate)
+            paths = writer_paths(root)
+            files = retained_files_digest(root, paths)
             objects = Path(temporary) / "objects"
             (objects / "info").mkdir(parents=True)
-            (objects / "info/alternates").write_text(str(Path(identity["common_dir"]) / "objects") + "\n")
-            private = {**environment, "GIT_INDEX_FILE": str(Path(temporary) / "index"), "GIT_OBJECT_DIRECTORY": str(objects)}
-            location = ["--git-dir=" + str(args.worktree_git_dir), "--work-tree=" + str(snapshot), "-C", str(snapshot)]
-            # Git resolves a relative core.attributesFile from the worktree root.
-            attributes = factory.git_run(root, "config", "--path", "--get", "core.attributesFile", environment=environment)
-            if attributes.returncode not in (0, 1):
-                raise factory.FactoryError("Cannot locate the original Git attributes file; inspect the retained checkout")
-            path = attributes.stdout.removesuffix("\n")
-            if path and not Path(path).is_absolute():
-                location.extend(["-c", "core.attributesFile=" + str(root / path)])
+            (objects / "info/alternates").write_text(str(common / "objects") + "\n")
+            private = {**environment, "GIT_INDEX_FILE": str(index), "GIT_OBJECT_DIRECTORY": str(objects)}
             with factory.git_execution(scope[0] if scope else lambda: [], private):
-                def git(*command):
-                    result = factory.git_run(root, *policy["flags"], *location, *command)
-                    # Git can warn about unreadable attributes and still exit successfully.
-                    if result.returncode or command[0] == "check-attr" and result.stderr:
-                        raise factory.FactoryError("Cannot derive the original Git tree; inspect the retained files, attributes and index")
+                def git(*command, **options):
+                    result = factory.git_run(root, *policy["flags"], *command, **options)
+                    if command[0] == "check-attr" and result.stderr:
+                        raise factory.FactoryError("Cannot read original Git attributes; inspect the retained checkout")
                     return result
-                git("read-tree", args.candidate)
                 check_filters(git, paths, policy["drivers"])
-                git("add", "--all", "--force", "--", ".")
-                tree = git("write-tree").stdout.strip()
-            return {**args._commit_policy, "refusal": refusal, "files": files, "expected_tree": tree}
+                stage_writer(git, private)
+                tree = staged_tree(git, private)
+            retained_files_digest(root, writer_paths(root), expected=files)
+            if index_witness(root, common, admin) != original:
+                raise factory.FactoryError("Retained writer index changed during evidence staging")
+            check_location()
+            if commit_policy(args, environment) != policy or recovery_policy(policy["fingerprint"], policy["precommit"]) != admitted:
+                raise factory.FactoryError("Admitted writer hook or Git policy changed during evidence staging")
+            return dict(index=original, files=files, expected_tree=tree)
 
 
 def commit_completed(args, receipt, identity, *, git_scope=isolated_git, scan=scan_staged):
@@ -1068,9 +1122,11 @@ def commit_completed(args, receipt, identity, *, git_scope=isolated_git, scan=sc
             if ("before_commit_retry" not in receipt and receipt.get("kind") == "codex-execution"
                     and "scanner_sha256" in args._commit_policy and str(exc).startswith("Unsupported pre-commit")):
                 try:
-                    receipt["commit_retry_evidence"] = capture_retry_evidence(args, identity, str(exc), git_scope)
+                    proof = capture_retry_evidence(args, identity, evidence["hook_policy"], git_scope)
+                    receipt["commit_retry_evidence"] = {**evidence, **proof, "refusal": str(exc)}
                 except (factory.FactoryError, OSError) as proof_error:
-                    raise factory.FactoryError(f"{exc}. Cannot prove the original normalized tree for retry: {proof_error}") from None
+                    raise factory.FactoryError(f"{exc}. Writer completed. Cannot prove the original normalized tree for retry: {proof_error}. "
+                        "Preserve the original checkout, index, receipt and events for inspection.") from None
             raise
     with git_scope(args, identity) if args.commit_message is not None else nullcontext():
         if committing:
@@ -1083,6 +1139,11 @@ def commit_completed(args, receipt, identity, *, git_scope=isolated_git, scan=sc
                               "them; inspect its report and the worktree. A writer with nothing to change reports "
                               "blocked with its reasons")
         candidate = factory.git_commit(".", "HEAD")
+        if committing and "before_commit_retry" in receipt:
+            if (candidate != receipt["commit"]["candidate"] or factory.git_dir(".") != args.worktree_git_dir
+                    or factory.repository_identity(".") != identity):
+                raise factory.FactoryError("Settled writer HEAD or checkout differs from the proved commit")
+            return candidate
         try:
             factory.check_checkout(".", ".", candidate, expected_identity=identity,
                                    expected_git_dir=args.worktree_git_dir)

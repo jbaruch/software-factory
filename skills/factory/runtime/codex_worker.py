@@ -614,7 +614,7 @@ def main(argv=None):
                 task, _, key = args.job.partition("/")
                 command = [sys.executable, str(factory.ROOT / "factory.py"), "--state-dir", str(args.receipt.parent),
                            "retry-commit", "--task", task, "--id", key]
-                print('After repairing pre-commit, run PATH="/path/to/pre-commit-venv/bin:$PATH" ' + shlex.join(command), file=sys.stderr)
+                print('Writer completed. Preserve the checkout, index, receipt and events. After repairing pre-commit, run PATH="/path/to/pre-commit-venv/bin:$PATH" ' + shlex.join(command), file=sys.stderr)
             return 1
     except OSError:
         print("codex-worker: Cannot access execution artifacts; restore storage access/space and inspect the retained pane/attempt before retrying", file=sys.stderr)

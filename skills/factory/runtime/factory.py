@@ -4254,8 +4254,8 @@ def _commit_in_snapshot(snapshot, frozen, digest):
     if factory.decode_json(factory.read_record(args.receipt, private=True)) != receipt:
         raise FactoryError("Commit retry intent changed before execution")
     try:
-        commit.prepare_writer(args, args.codex.resolve(), (args.cwd, factory.git_common_dir("."), args.worktree_git_dir))
-        commit.prepare_commit(args)
+        commit.prepare_writer(args, args.codex.resolve(), (Path(factory.git_worktree(".")), factory.git_common_dir("."), args.worktree_git_dir))
+        args._gitleaks = commit.scanner_binary(args)
         candidate = commit.commit_completed(args, receipt, receipt["repository_identity"])
     except (factory.FactoryError, OSError) as exc:
         receipt.update(state="failed", error=str(exc))
@@ -4275,11 +4275,14 @@ def retry_writer_commit(path, assignment_id, runtime=None):
     runtime = Path(runtime).resolve() if runtime is not None else None
     record = load_task(path, persist_migration=False)
     assignment = record["assignments"].get(assignment_id)
+    if assignment and "commit_retry" in assignment:
+        raise FactoryError("Commit retry requires an unused attempt. Preserve the checkout, index, events and both receipts. "
+                           "Inspect HEAD and the intent. Use offline codex-collect only for a proved completed commit.")
     if (not assignment or assignment["state"] != "launched" or assignment["result"] is not None
             or record["hold"] or record["inputs"] != assignment["request"]["inputs"]):
         raise FactoryError("Restore the original active writer inputs before retrying its commit")
     launch = launch_runtime(assignment)
-    if "commit_retry" in assignment or not isinstance(launch, str):
+    if not isinstance(launch, str):
         raise FactoryError("Commit retry requires an unused attempt and a verified original launch digest")
     rex = None if assignment.get("closed") else connect(record)
     observation = status(rex, record, assignment)
@@ -4320,10 +4323,12 @@ def retry_writer_commit(path, assignment_id, runtime=None):
                 or not isinstance(policy.get("hook_policy"), dict)
                 or not all(isinstance(policy.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", policy[key])
                            for key in ("scanner_sha256", "files"))):
-            raise FactoryError("Original hook, configuration or scanner policy is unproven or changed; inspect the retained writer")
+            raise FactoryError("Original hook, configuration or scanner policy is unproven or changed; preserve the original checkout, index, receipt and events for inspection")
         tree = policy.get("expected_tree")
         if not isinstance(tree, str) or not re.fullmatch(r"[0-9a-f]+", tree) or len(tree) != len(args.candidate):
-            raise FactoryError("Original normalized tree is unproven; inspect the retained writer before an explicit local commit")
+            raise FactoryError("Original normalized tree is unproven; preserve the original checkout, index, receipt and events for inspection")
+        if not isinstance(policy.get("index"), str) or not re.fullmatch(r"[a-f0-9]{64}", policy["index"]):
+            raise FactoryError("Original index evidence is unproven; preserve the original checkout, index, receipt and events for inspection")
         factory_commit.checked_precommit(args, policy["hook_policy"], required=True)
         if (args.worktree_git_dir / "HEAD").lstat().st_ctime > original["finished_at"]:
             raise FactoryError("The writer's HEAD changed since completion; inspect its original branch")
@@ -4331,9 +4336,6 @@ def retry_writer_commit(path, assignment_id, runtime=None):
         if (os.path.lexists(args.worktree_git_dir / "index.lock") or index.is_symlink() or not index.is_file()
                 or index.stat().st_ctime > original["finished_at"]):
             raise FactoryError("Retained writer index changed; inspect the original staging state")
-        with local_git_reads():
-            check_parent_index(root, args.candidate)
-        factory_commit.retained_files_digest(root, factory_commit.writer_paths(root), expected=policy["files"])
         command = assignment["request"]["command"]
         frozen = Path(command[3] if command[1:3] == ["-E", "-s"] else command[1]).parent
         if Path(command[0]).resolve(strict=True) != Path(sys.executable).resolve(strict=True):
@@ -4354,6 +4356,10 @@ def retry_writer_commit(path, assignment_id, runtime=None):
                 raise FactoryError("Original runtime scanner manifest differs from admission")
             (snapshot / "config").mkdir()
             (snapshot / "config/scanner.json").write_bytes(manifest)
+            proof = factory_commit.capture_retry_evidence(args, identity, policy["hook_policy"], factory_commit.isolated_git)
+            for key, label in (("index", "index"), ("files", "files"), ("expected_tree", "staged tree")):
+                if proof[key] != policy[key]:
+                    raise FactoryError(f"Retained writer {label} changed; preserve the checkout, index, receipt and events for inspection")
             raw = read_record_bytes(args.receipt, private=True)
             if decode_json(raw.decode()) != original:
                 raise FactoryError("Native receipt changed before recovery")
@@ -4376,7 +4382,7 @@ def retry_writer_commit(path, assignment_id, runtime=None):
                 str(ROOT), str(snapshot), str(frozen), launch], input=json.dumps(dict(args=vars(args), receipt=receipt), default=str),
                 text=True, check=False, capture_output=True)
             if result.returncode:
-                raise FactoryError("Original commit attempt stopped; inspect the retained receipt, index and HEAD. "
+                raise FactoryError("Original commit attempt stopped. Preserve the checkout, events and both receipts. Inspect the intent, index and HEAD. "
                                    + result.stderr.strip())
             receipt = decode_json(read_record(args.receipt, private=True))
             candidate = receipt["candidate"]
@@ -4429,6 +4435,10 @@ def codex_evidence(assignment_id, record, assignment, *, observe=None, collected
             if hashlib.sha256(raw).hexdigest() != previous:
                 raise FactoryError("Preserved original native receipt changed")
             failed = decode_json(raw.decode())
+            proof = failed.get("commit_retry_evidence") if isinstance(failed, dict) else None
+            if isinstance(proof, dict) and "expected_tree" in proof and (
+                    not isinstance(receipt.get("commit"), dict) or receipt["commit"].get("staged_tree") != proof["expected_tree"]):
+                raise FactoryError("Recovered commit tree differs from the original writer evidence")
             fields = {"state", "error", "candidate", "commit"}
             if (not isinstance(failed, dict) or set(failed) != set(original)
                     or any(failed[key] != original[key] for key in original.keys() - fields)):
@@ -4485,7 +4495,8 @@ def codex_evidence(assignment_id, record, assignment, *, observe=None, collected
     args.cwd = Path(assignment["request"]["cwd"])  # Resolve the frozen launch placeholder.
     if retry_commit:
         if not retryable_commit(receipt, args):
-            raise FactoryError("Retry requires the original pre-staging installation failure and completed writer report")
+            raise FactoryError("Retry requires the original pre-staging installation failure and completed writer report. "
+                               "Preserve the checkout, index, receipt and events for inspection.")
     elif observe is not None or collected:
         # Only a fully collected result may outlive its original checkout.
         # Initial collection still binds the worktree, and a writer's produced HEAD.
