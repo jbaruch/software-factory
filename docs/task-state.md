@@ -59,11 +59,27 @@ python3 -B skills/factory/runtime/factory.py extend-allowance --task example --p
   --reason 'Standing authorization: <original reference>; progress: <original evidence>; next: <specific correction>'
 ```
 
-A judge's ruling can add one correction round itself: pass `--purpose correction
---additional 1 --judge JUDGE_ID`, citing a judge assignment whose `completed` result
-is on the task's current inputs. Each ruling grants one round, at most three per
-task; past that, or when the judge reports `blocked` for a scope or risk decision,
-the operator decides.
+A correction-escalation judge offers three dispositions. The brief quotes the
+`judge` instructions in [`roles.json`](../skills/factory/references/roles.json).
+
+- Bounded correction. The judge reports `completed`, with acceptance criteria and
+  the final writer steps. The line records the round and a writing role implements
+  it: pass `--purpose correction --additional 1 --judge JUDGE_ID`, citing a judge
+  assignment whose `completed` result is on the task's current inputs. Each ruling
+  grants one round, at most three per task; past that, the operator decides.
+- Redesign within the admitted goal. The judge reports `completed` and names why
+  the current approach is not converging. The line assigns `architecture` for the
+  diagnosis above. A writer implements the resulting plan.
+- Operator scope or risk. The judge reports `blocked` and names which first: scope
+  (amend the issue or cut an acceptance item) or risk (ship with a real defect the
+  change introduced). The operator decides.
+
+Example: the correction allowance is exhausted (`show` reports correction
+`remaining` 0) and the judge chooses redesign. The line makes no `extend-allowance`
+call. It launches `architecture` with `--purpose work`, then the implementing
+writer with `--purpose work` on the current candidate. `allowance_events` gains no
+entry, and `show` reports the same correction `limit`, `used` and `remaining`, so
+no extension was spent. A `--purpose correction` launch is still refused.
 
 The existing [`extend_allowance` owner API](../factory.py) records an authorized
 decision; without `--judge` it does not assess authorization or progress evidence. Replace the
