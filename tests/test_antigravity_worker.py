@@ -143,6 +143,26 @@ class AntigravityWorker(unittest.TestCase):
     def test_reader_stop_timeout_retains_directories(self):
         check_reader_stop_timeout(self, lambda: self.execute(self.args))
 
+    def test_unreadable_reader_binding_retains_checkout_and_records_failed_cleanup(self):
+        for metadata in ("locked", "gitdir"):
+            with self.subTest(metadata=metadata):
+                args = self.args if metadata == "locked" else self.launch("missing-backlink", role="qa")
+
+                def damage_binding(cwd):
+                    path = factory.git_dir(cwd) / metadata
+                    if metadata == "locked":
+                        path.write_bytes(b"\xff\n")
+                    else:
+                        path.unlink()
+                    (cwd / "sentinel").write_text("retain reader")
+
+                receipt = self.execute(args, act=damage_binding)
+                self.assertEqual(json.loads(args.receipt.read_bytes()), receipt)
+                self.assertEqual((receipt["state"], receipt["exit_code"]), ("failed", 0))
+                self.assertIn("Reconcile reader checkout ownership", receipt["error"])
+                self.assertNotIn("--force", receipt["error"])
+                self.assertEqual((Path(receipt["checkout"]) / "sentinel").read_text(), "retain reader")
+
     def test_reviewer_runs_unprompted_with_the_brief_on_stdin_and_collects(self):
         with patch.object(factory, "native_start_time", return_value=123456):
             receipt = self.execute(self.args)
@@ -200,7 +220,10 @@ class AntigravityWorker(unittest.TestCase):
         self.assertEqual(args.receipt.read_bytes(), legacy)
 
     def test_failed_process_or_foreign_stream_cannot_supply_a_result(self):
-        self.assertEqual(self.execute(self.args, exit_code=3)["state"], "failed")
+        receipt = self.execute(self.args, exit_code=3)
+        self.assertEqual((receipt["state"], receipt["exit_code"]), ("failed", 3))
+        self.assertEqual(json.loads(self.args.receipt.read_bytes()), receipt)
+        self.assertFalse(Path(receipt["checkout"]).exists())
         # The failure names Antigravity's own reason: a review ended on quota and only the events said so.
         quota = [*stream(self.repo)[:-1], dict(event="result", result=dict(
             conversation_id=CONVERSATION, status="ERROR", response="", num_turns=1,

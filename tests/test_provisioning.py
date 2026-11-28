@@ -1,14 +1,21 @@
 """Owner provisioning conformance with real temporary Git repositories, never providers/Rex."""
 import runtime_path  # noqa: F401  Must precede runtime imports.
 import copy
-from contextlib import redirect_stderr, redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+import errno
+import fcntl
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import select
+import signal
 import subprocess
 import sys
 import tempfile
+import time
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -27,6 +34,8 @@ class ProvisionedRepository(unittest.TestCase):
         self.state = self.root / "state"
         self.state.mkdir()
         self.path = self.state / "fixture.json"
+        self.release_intent = self.path.with_suffix(".worktree-release-intent.json")
+        self.release_receipt = self.path.with_suffix(".worktree-release.json")
         self.destination = self.root / "writer"
         self.git("init", "--quiet", "--initial-branch=main")
         (self.repo / "source.bin").write_bytes(b"raw\0bytes\xff\r\n")
@@ -61,6 +70,11 @@ class ProvisionedRepository(unittest.TestCase):
             result = factory.main(["--state-dir", str(self.state), *args])
         return result, output.getvalue(), errors.getvalue()
 
+    @contextmanager
+    def release_locks(self, task="fixture"):
+        with factory._task_lock(self.state, task) as (_, task_fd):
+            yield (task_fd,)
+
 
 class WorktreeProvisioning(ProvisionedRepository):
     def filename_candidate(self, names):
@@ -81,6 +95,7 @@ class WorktreeProvisioning(ProvisionedRepository):
     def test_release_removes_the_provisioned_worktree_and_keeps_the_branch(self):
         # Observed (#78): after delivery the release skill could not remove the locked worktree.
         self.provision()
+        admin = factory.git_dir(self.destination)
         with patch.object(sys, "stdin", StringIO("fixture\n")) as terminal, patch.object(terminal, "isatty", return_value=True), \
                 patch.object(go_cache, "process_check", return_value={}):
             result, output, errors = self.cli("release-worktree", "--task", "fixture")
@@ -89,12 +104,574 @@ class WorktreeProvisioning(ProvisionedRepository):
         released = json.loads(output)
         self.assertEqual((released["worktree"], released["branch"]), (str(self.destination), "factory/fixture/backend"))
         self.assertFalse(self.destination.exists())
+        self.assertFalse(admin.exists())
         self.assertNotIn(str(self.destination), self.git("worktree", "list", "--porcelain"))
         self.assertEqual(self.git("rev-parse", "factory/fixture/backend"), released["head"])
         # A retry after a lost reply finds nothing left to remove (acr-226), and says so instead of refusing.
-        with factory.execution_lock(self.state), factory.task_lock(self.state, "fixture"):
-            again = factory.release_worktree(self.path)
+        result, output, errors = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(result, 0, errors)
+        again = json.loads(output)
         self.assertEqual((again["already_released"], again["head"], again["worktree"]), (True, None, str(self.destination)))
+
+    def test_fresh_release_refuses_changed_receipt_bytes(self):
+        self.provision()
+        release_proof = factory.release_proof
+
+        def append_whitespace(path, record):
+            with path.open("ab") as stream:
+                stream.write(b" ")
+            return release_proof(path, record)
+
+        with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}), \
+                patch.object(factory, "release_proof", side_effect=append_whitespace):
+            code, _, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 1)
+        self.assertIn("Release receipt readback differs", error)
+
+        original = self.release_receipt.read_bytes()
+        self.assertTrue(original.endswith(b"\n "))
+        code, output, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 0, error)
+        self.assertTrue(json.loads(output)["already_released"])
+        self.assertEqual(self.release_receipt.read_bytes(), original)
+
+    def test_fresh_release_excludes_same_repository_provision_through_final_check(self):
+        line = "release-fixture"
+        code, _, error = self.cli("line", "--task", "fixture", "--line", line)
+        self.assertEqual(code, 0, error)
+        code, _, error = self.cli("provision", "--task", "fixture", "--id", "backend", "--path", str(self.destination))
+        self.assertEqual(code, 0, error)
+        owner = self.path.read_bytes()
+        admin = factory.git_dir(self.destination)
+
+        store = self.root / "other-store"
+        store.mkdir()
+        other = store / "other.json"
+        factory.admit(other, task="other", line="other-line", goal="Reuse the vacant path", repository=str(self.repo),
+                      acceptance=["requirements.md"])
+        factory.set_inputs(other, candidate="HEAD", requirements="requirements-v1")
+        original = other.read_bytes()
+        provision = [sys.executable, "-B", factory.__file__, "--state-dir", str(store), "provision",
+                     "--task", "other", "--id", "writer", "--path", str(self.destination)]
+
+        second_repo = self.root / "second-repo"
+        self.git("clone", "--quiet", "--no-local", str(self.repo), str(second_repo))
+        second = self.state / "second.json"
+        factory.admit(second, task="second", line=line, goal="Independent repository", repository=str(second_repo),
+                      acceptance=["requirements.md"])
+        factory.set_inputs(second, candidate="HEAD", requirements="requirements-v1")
+        second_path = self.root / "second-writer"
+
+        binding = go_cache.checkout_binding
+        published_at_checks = []
+
+        def provision_at_post_git_checks(cwd, directory, repository_identity):
+            if not os.path.lexists(self.destination):
+                self.assertFalse(os.path.lexists(admin))
+                self.assertNotIn(str(self.destination), self.git("worktree", "list", "--porcelain"))
+                published_at_checks.append(self.release_receipt.exists())
+                child = subprocess.run(provision, capture_output=True, text=True, timeout=30)
+                self.assertEqual(child.returncode, 75, child.stderr)
+                self.assertIn(str(self.repo / ".git"), child.stderr)
+                self.assertEqual(child.stdout, "")
+                self.assertEqual(other.read_bytes(), original)
+                self.assertFalse(os.path.lexists(self.destination))
+                if not self.release_receipt.exists():
+                    independent = subprocess.run(
+                        [sys.executable, "-B", factory.__file__, "--state-dir", str(self.state), "provision",
+                         "--task", "second", "--id", "writer", "--path", str(second_path)],
+                        capture_output=True, text=True, timeout=30)
+                    self.assertEqual(independent.returncode, 0, independent.stderr)
+                    self.assertTrue(second_path.is_dir())
+            return binding(cwd, directory, repository_identity)
+
+        with patch.object(go_cache, "checkout_binding", provision_at_post_git_checks), \
+                patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}):
+            code, output, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(published_at_checks, [False, True])
+        self.assertFalse(json.loads(output)["already_released"])
+        receipt = self.release_receipt.read_bytes()
+        subprocess.run(provision, capture_output=True, timeout=30, check=True)
+        replacement = other.read_bytes()
+        branch = self.git("-C", str(self.destination), "symbolic-ref", "HEAD")
+        self.assertEqual(branch, "refs/heads/factory/other/writer")
+        code, output, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 1, error)
+        self.assertEqual(output, "")
+        self.assertEqual(self.git("-C", str(self.destination), "symbolic-ref", "HEAD"), branch)
+        self.assertEqual(other.read_bytes(), replacement)
+        self.assertEqual(self.path.read_bytes(), owner)
+        self.assertEqual(self.release_receipt.read_bytes(), receipt)
+
+    def fail_owner_directory_sync(self, phase=None):
+        sync = os.fsync
+        owner_directory = self.state.stat()
+
+        def fault(fd):
+            if os.path.samestat(os.fstat(fd), owner_directory) and (
+                    phase is None or phase == "released" and self.release_receipt.exists()
+                    or phase == "absent" and json.loads(self.release_intent.read_bytes())["phase"] == phase):
+                raise OSError(errno.EIO, "owner directory fsync")
+            sync(fd)
+
+        return patch.object(os, "fsync", fault)
+
+    def retry_terminal_sync(self, phase):
+        receipt = self.release_intent if phase == "absent" else self.release_receipt
+        with patch.object(factory, "provisioning_git", wraps=factory.provisioning_git) as git:
+            if phase == "absent":
+                original = receipt.read_bytes()
+                with patch.object(os, "replace", side_effect=OSError(errno.ENOSPC, "intent replace fixture")):
+                    self.assert_absence_intent_error("intent replace fixture")
+                self.assertEqual(receipt.read_bytes(), original)
+            with self.fail_owner_directory_sync(phase):
+                for attempt in range(2):
+                    if phase == "absent":
+                        self.assert_absence_intent_error("owner directory fsync")
+                    else:
+                        code, output, error = self.cli("release-worktree", "--task", "fixture")
+                        self.assertEqual(code, 1)
+                        self.assertEqual(output, "")
+                        self.assertIn("owner directory fsync", error)
+                    if attempt == 0:
+                        visible = receipt.read_bytes()
+                    self.assertEqual(receipt.read_bytes(), visible)
+            if phase == "absent":
+                self.assertEqual(json.loads(visible)["phase"], phase)
+            else:
+                self.assertEqual(json.loads(visible)["schema_version"], 2)
+            code, output, error = self.cli("release-worktree", "--task", "fixture")
+            self.assertEqual(code, 0, error)
+            removals = [call for call in git.call_args_list if call.args[1:3] == ("worktree", "remove")]
+            self.assertEqual(len(removals), 0 if phase == "absent" else 1)
+        self.assertEqual(receipt.read_bytes(), visible)
+        return json.loads(output)
+
+    def assert_absence_intent_error(self, cause):
+        code, output, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 1)
+        self.assertEqual(output, "")
+        for text in (str(self.release_intent), cause, "Could not confirm durability",
+                     "Restore owner-store access or free space", "preserve any visible intent",
+                     "observed endpoint state", "retry the identical release readback"):
+            self.assertIn(text, error)
+        self.assertFalse(self.release_receipt.exists())
+        self.assertFalse(os.path.lexists(self.destination))
+
+    def test_release_retries_directory_sync_before_removing_checkout(self):
+        self.provision()
+        admin = factory.git_dir(self.destination)
+        owner = self.path.read_bytes()
+
+        def assert_initial_intent_error(cause):
+            code, output, error = self.cli("release-worktree", "--task", "fixture")
+            self.assertEqual(code, 1)
+            self.assertEqual(output, "")
+            for text in (str(self.release_intent), cause, "Git removal did not start",
+                         "Restore owner-store access or free space", "visible intent and both endpoints",
+                         "retry the identical release"):
+                self.assertIn(text, error)
+            self.assertTrue(self.destination.is_dir())
+            self.assertTrue(admin.is_dir())
+            self.assertFalse(self.release_receipt.exists())
+            self.assertEqual(self.path.read_bytes(), owner)
+
+        with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}), \
+                patch.object(factory, "provisioning_git", wraps=factory.provisioning_git) as git:
+            with patch.object(os, "replace", side_effect=OSError(errno.ENOSPC, "intent replace fixture")):
+                assert_initial_intent_error("intent replace fixture")
+            self.assertFalse(self.release_intent.exists())
+            with self.fail_owner_directory_sync():
+                assert_initial_intent_error("owner directory fsync")
+                visible = self.release_intent.read_bytes()
+                assert_initial_intent_error("owner directory fsync")
+            self.assertEqual(self.release_intent.read_bytes(), visible)
+            intent = json.loads(visible)
+            self.assertEqual(intent["phase"], "removing")
+            self.assertEqual(self.git("rev-parse", intent["branch"]), intent["checkout"]["head"])
+            self.assertFalse(any(call.args[1:3] == ("worktree", "remove") for call in git.call_args_list))
+            code, output, error = self.cli("release-worktree", "--task", "fixture")
+            self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output), dict(task="fixture", worktree=str(self.destination),
+                                                  branch=intent["branch"], head=intent["checkout"]["head"],
+                                                  already_released=False))
+        self.assertEqual(self.release_intent.read_bytes(), visible)
+        self.assertEqual(self.path.read_bytes(), owner)
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(admin.exists())
+        released = json.loads(self.release_receipt.read_bytes())
+        self.assertEqual(released["checkout"], intent["checkout"])
+        self.assertEqual(released["branch"], intent["branch"])
+        self.assertNotIn("phase", released)
+        self.assertEqual(self.git("rev-parse", intent["branch"]), intent["checkout"]["head"])
+
+    def test_release_retries_completion_receipt_directory_sync(self):
+        self.provision()
+        with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}):
+            again = self.retry_terminal_sync("released")
+        self.assertTrue(again["already_released"])
+
+    def test_release_git_keeps_task_and_admin_locks_after_parent_sigkill(self):
+        line = "release-fixture"
+        result, _, errors = self.cli("line", "--task", "fixture", "--line", line)
+        self.assertEqual(result, 0, errors)
+        result, _, errors = self.cli("provision", "--task", "fixture", "--id", "backend", "--path", str(self.destination))
+        self.assertEqual(result, 0, errors)
+        admin = factory.git_dir(self.destination)
+        other = self.state / "other.json"
+        factory.admit(other, task="other", line=line, goal="Independent writer", repository=str(self.repo),
+                      acceptance=["requirements.md"])
+        factory.set_inputs(other, candidate="HEAD", requirements="requirements-v1")
+        original = other.read_bytes()
+        other_path = self.root / "other-writer"
+        add = ("provision", "--task", "other", "--id", "backend", "--path", str(other_path))
+        second_repo = self.root / "second-repo"
+        self.git("clone", "--quiet", "--no-local", str(self.repo), str(second_repo))
+        second = self.state / "second.json"
+        factory.admit(second, task="second", line=line, goal="Independent repository", repository=str(second_repo),
+                      acceptance=["requirements.md"])
+        factory.set_inputs(second, candidate="HEAD", requirements="requirements-v1")
+
+        def assert_add_busy():
+            result, _, errors = self.cli(*add)
+            self.assertEqual(result, 75, errors)
+            self.assertIn(str(self.repo / ".git"), errors)
+            self.assertEqual(other.read_bytes(), original)
+            self.assertFalse(other_path.exists())
+            self.assertEqual(self.git("branch", "--list", "factory/other/backend"), "")
+
+        fifo = self.root / "git-trace"
+        os.mkfifo(fifo)
+        # Park the real Git executable at its trace2 FIFO open, before it can remove
+        # the checkout. Instrument only the child boundary and the attended fixture.
+        release = """
+import subprocess, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import factory, go_cache
+popen = subprocess.Popen
+def trace_remove(argv, **options):
+    removing = argv[-5:-3] == ["worktree", "remove"]
+    if removing:
+        options["env"] = {**options["env"], "GIT_TRACE2_EVENT": sys.argv[3]}
+    child = popen(argv, **options)
+    if removing:
+        print(child.pid, flush=True)
+    return child
+with patch.object(subprocess, "Popen", trace_remove), patch.object(go_cache, "process_check", return_value={}), \\
+        patch.object(go_cache, "confirm_window"):
+    sys.exit(factory.main(["--state-dir", sys.argv[2], "release-worktree", "--task", "fixture"]))
+"""
+        with ExitStack() as stack:
+            # Open the admin inode separately before Git can unlink it.
+            locks = {}
+            for name, path in (("line", factory.execution_lock_path(self.state, line)),
+                               ("task", self.state / "fixture.lock"), ("admin", admin), ("common", self.repo / ".git")):
+                fd = os.open(path, os.O_RDONLY)
+                stack.callback(os.close, fd)
+                locks[name] = fd
+
+            def busy_locks():
+                busy = set()
+                for name, fd in locks.items():
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        busy.add(name)
+                    else:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                return busy
+
+            self.assertEqual(busy_locks(), set())
+            parent = stack.enter_context(subprocess.Popen(
+                [sys.executable, "-B", "-c", release, str(Path(factory.__file__).parent), str(self.state), str(fifo)],
+                stdout=subprocess.PIPE, text=True, start_new_session=True))
+            try:
+                assert parent.stdout is not None
+                self.assertTrue(select.select([parent.stdout], [], [], 15)[0], "Release never launched Git removal")
+                pid = int(parent.stdout.readline())
+                self.assertEqual(busy_locks(), {"task", "admin", "common"})
+                assert_add_busy()
+                result, _, errors = self.cli("show", "--task", "other")
+                self.assertEqual(result, 0, errors)
+                result, _, errors = self.cli("provision", "--task", "second", "--id", "backend",
+                                             "--path", str(self.root / "second-writer"))
+                self.assertEqual(result, 0, errors)
+                self.assertTrue((self.root / "second-writer/.git").is_file())
+                parent.kill()
+                self.assertEqual(parent.wait(timeout=5), -signal.SIGKILL)
+                os.kill(pid, 0)
+                self.assertTrue(self.destination.exists())
+                self.assertEqual(busy_locks(), {"task", "admin", "common"})
+                result, _, errors = self.cli("rebase-worktree", "--task", "fixture", "--onto", "HEAD")
+                self.assertEqual(result, 75, errors)
+                with self.assertRaises(factory.ExecutionBusy), go_cache.inode_lock(admin, shared=True):
+                    self.fail("Shared claimant acquired the releasing admin directory")
+                assert_add_busy()
+            finally:
+                if parent.poll() is None:
+                    parent.kill()
+                    parent.wait(timeout=5)
+                # Open the reader even if an assertion fails, so Git can finish.
+                trace = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+                stack.callback(os.close, trace)
+                events = b""
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if select.select([trace], [], [], 0.02)[0]:
+                        events += os.read(trace, 65536)
+                    if b'"event":"atexit"' in events and not busy_locks():
+                        break
+
+            self.assertIn(b'"event":"atexit"', events)
+            self.assertEqual(busy_locks(), set())
+            self.assertFalse(self.destination.exists())
+            self.assertFalse(admin.exists())
+            intent = json.loads(self.release_intent.read_bytes())
+            self.assertEqual(intent["phase"], "removing")
+
+        result, _, errors = self.cli(*add)
+        self.assertEqual(result, 0, errors)
+        self.assertEqual(self.git("-C", str(other_path), "symbolic-ref", "HEAD"), "refs/heads/factory/other/backend")
+        owner = self.path.read_bytes()
+        for _ in range(2):
+            result, output, errors = self.cli("release-worktree", "--task", "fixture")
+            self.assertEqual(result, 0, errors)
+            self.assertEqual(json.loads(output)["phase"], "absent")
+            self.assertEqual(json.loads(output)["intent_id"], factory.load_task(self.path)["provisioning"]["owner_token"])
+            self.assertFalse(json.loads(output)["already_released"])
+            self.assertEqual(json.loads(self.release_intent.read_bytes()), dict(intent, phase="absent"))
+            with self.assertRaisesRegex(factory.FactoryError, "Missing original owner release"):
+                factory.release_proof(self.release_receipt, factory.load_task(self.path))
+        self.assertEqual(self.path.read_bytes(), owner)
+        self.assertEqual(self.git("rev-parse", intent["branch"]), intent["checkout"]["head"])
+
+    def test_disposable_reader_waits_to_remove_and_passes_repository_lock_to_git(self):
+        self.check_contended_reader_cleanup(replace=False)
+
+    def test_disposable_reader_preserves_same_commit_replacement_while_waiting_to_remove(self):
+        self.check_contended_reader_cleanup(replace=True)
+
+    def check_contended_reader_cleanup(self, *, replace):
+        identity = factory.repository_identity(self.repo)
+        common = Path(identity["common_dir"])
+        destination = self.root / "reader"
+        moved = self.root / "moved"
+        candidate = self.git("rev-parse", "HEAD")
+        popen = subprocess.Popen
+        read_binding = go_cache.checkout_binding
+        operations = []
+
+        def check_binding(*args, work_device):
+            self.assertEqual(work_device, destination.parent.stat().st_dev)
+            with self.assertRaises(factory.ExecutionBusy), go_cache.inode_lock(common):
+                self.fail("Binding read outside the repository lock")
+            operations.append("binding")
+            return read_binding(*args, work_device=work_device)
+
+        def check_git(argv, **options):
+            if "--no-replace-objects" in argv and "worktree" in argv and argv[argv.index("worktree") + 1] in ("add", "remove"):
+                inherited, = options["pass_fds"]
+                self.assertTrue(os.path.samestat(os.fstat(inherited), common.stat()))
+                with self.assertRaises(factory.ExecutionBusy), go_cache.inode_lock(common):
+                    self.fail("Git received an unlocked common directory")
+                operations.append(argv[argv.index("worktree") + 1])
+            return popen(argv, **options)
+
+        with patch.object(go_cache, "checkout_binding", check_binding), \
+                patch.object(subprocess, "Popen", check_git), ExitStack() as reader:
+            reader.enter_context(factory.reader_checkout(self.repo, candidate, destination,
+                                                        identity=identity, can_remove=lambda: True))
+            admin = factory.git_dir(destination)
+            marker = (admin / "locked").read_text().strip()
+            (destination / "reader-output").write_text("untracked reader file")
+            if not replace:
+                changed = self.git("commit-tree", "HEAD^{tree}", "-p", candidate, "-m", "reader commit")
+                self.git("-C", str(destination), "update-ref", "HEAD", changed)
+                self.assertNotEqual(factory.git_commit(destination, "HEAD"), candidate)
+            # The worker body has released the repository lock. Contend at finalization.
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                with go_cache.inode_lock(common):
+                    waiting = Event()
+                    flock = fcntl.flock
+
+                    def signal_wait(fd, mode):
+                        if mode == fcntl.LOCK_EX:
+                            waiting.set()
+                        return flock(fd, mode)
+
+                    with patch.object(fcntl, "flock", signal_wait):
+                        finished = worker.submit(reader.close)
+                        self.assertTrue(waiting.wait(timeout=5), "Reader never attempted cleanup")
+                        self.assertTrue(destination.exists())
+                        if replace:
+                            self.git("worktree", "move", "--force", "--force", str(destination), str(moved))
+                            self.git("worktree", "add", "--lock", "--reason", marker, "-b", "replacement",
+                                     str(destination), candidate)
+                            (destination / "sentinel").write_text("keep this replacement")
+                if replace:
+                    with self.assertRaisesRegex(factory.FactoryError, "Reconcile reader checkout ownership"):
+                        finished.result(timeout=10)
+                else:
+                    finished.result(timeout=10)
+        inventory = self.git("worktree", "list", "--porcelain").splitlines()
+        if replace:
+            self.assertEqual(operations, ["add", "binding", "binding"])
+            self.assertEqual(factory.git_dir(moved), admin)
+            self.assertNotEqual(factory.git_dir(destination), admin)
+            self.assertIn(f"worktree {moved}", inventory)
+            self.assertIn(f"worktree {destination}", inventory)
+            self.assertEqual(factory.git_commit(moved, "HEAD"), candidate)
+            self.assertEqual(self.git("-C", str(destination), "symbolic-ref", "HEAD"), "refs/heads/replacement")
+            self.assertEqual(self.git("rev-parse", "replacement"), candidate)
+            self.assertEqual((moved / "reader-output").read_text(), "untracked reader file")
+            self.assertEqual((destination / "sentinel").read_text(), "keep this replacement")
+        else:
+            self.assertEqual(operations, ["add", "binding", "binding", "remove"])
+            self.assertFalse(destination.exists())
+            self.assertNotIn(f"worktree {destination}", inventory)
+
+    def test_reader_refuses_aliased_state_parent_before_git_add(self):
+        alias = self.root / "state-alias"
+        alias.symlink_to(self.state, target_is_directory=True)
+        inventory = self.git("worktree", "list", "--porcelain")
+        with self.assertRaisesRegex(factory.FactoryError, "Inspect changed path"), \
+                factory.reader_checkout(self.repo, self.git("rev-parse", "HEAD"), alias / "reader",
+                                        identity=factory.repository_identity(self.repo), can_remove=lambda: True):
+            self.fail("Reader entered through an aliased state parent")
+        self.assertFalse((self.state / "reader").exists())
+        self.assertEqual(self.git("worktree", "list", "--porcelain"), inventory)
+
+    def test_reader_uses_absolute_git_links_with_relative_repository_preference(self):
+        self.git("config", "worktree.useRelativePaths", "true")
+        destination = self.root / "reader"
+        identity = factory.repository_identity(self.repo)
+        with factory.reader_checkout(self.repo, self.git("rev-parse", "HEAD"), destination,
+                                     identity=identity, can_remove=lambda: True):
+            admin = factory.git_dir(destination)
+            self.assertEqual((destination / ".git").read_bytes(), os.fsencode(f"gitdir: {admin}\n"))
+            self.assertEqual((admin / "gitdir").read_bytes(), os.fsencode(destination / ".git") + b"\n")
+        self.assertFalse(destination.exists())
+        self.assertNotIn(f"worktree {destination}", self.git("worktree", "list", "--porcelain").splitlines())
+        self.assertEqual(self.git("config", "--local", "--get", "worktree.useRelativePaths"), "true")
+
+    def test_reader_materialization_failure_removes_only_the_confirmed_checkout(self):
+        candidate = self.git("rev-parse", "HEAD")
+        identity = factory.repository_identity(self.repo)
+        for removable, replace_pointer in ((True, False), (False, False), (True, True)):
+            with self.subTest(removable=removable, replace_pointer=replace_pointer):
+                destination = self.root / f"reader-{removable}-{replace_pointer}"
+
+                def partial_write(repository, checkout, revision, entries):
+                    (checkout / "partial").write_text("incomplete")
+                    if replace_pointer:
+                        pointer = checkout / ".git"
+                        saved = pointer.rename(checkout / "original-pointer")
+                        pointer.write_bytes(saved.read_bytes())
+                    raise OSError("fixture write failure")
+
+                error = "Reconcile reader checkout ownership" if replace_pointer else "Reader checkout writes failed"
+                with patch.object(factory, "write_candidate", partial_write), \
+                        self.assertRaisesRegex(factory.FactoryError, error), \
+                        factory.reader_checkout(self.repo, candidate, destination,
+                                                identity=identity, can_remove=lambda: removable):
+                    self.fail("Reader ran after materialization failed")
+                retained = not removable or replace_pointer
+                self.assertEqual(destination.exists(), retained)
+                self.assertEqual((destination / "partial").is_file(), retained)
+                inventory = self.git("worktree", "list", "--porcelain").splitlines()
+                self.assertEqual(f"worktree {destination}" in inventory, retained)
+
+    def test_reader_requires_original_marker_and_candidate_before_materialization(self):
+        candidate = self.git("rev-parse", "HEAD")
+        identity = factory.repository_identity(self.repo)
+        other = self.git("commit-tree", "HEAD^{tree}", "-p", candidate, "-m", "other")
+        read_binding = go_cache.checkout_binding
+        for field in ("marker", "head"):
+            with self.subTest(field=field):
+                destination = self.root / field
+
+                def changed_binding(cwd, admin, repository_identity, *, work_device):
+                    if field == "marker":
+                        (admin / "locked").write_text("other owner\n")
+                    else:
+                        self.git("-C", str(cwd), "update-ref", "HEAD", other)
+                    return read_binding(cwd, admin, repository_identity, work_device=work_device)
+
+                with patch.object(go_cache, "checkout_binding", changed_binding), \
+                        self.assertRaisesRegex(factory.FactoryError, "new reader marker and candidate"), \
+                        factory.reader_checkout(self.repo, candidate, destination, identity=identity, can_remove=lambda: True):
+                    self.fail("Reader ran without its original binding")
+                self.assertTrue(destination.is_dir())
+                self.assertFalse((destination / "source.bin").exists())
+
+    def check_recovery_during_provision(self, store, line):
+        owner_line = "release-fixture"
+        code, _, error = self.cli("line", "--task", "fixture", "--line", owner_line)
+        self.assertEqual(code, 0, error)
+        code, _, error = self.cli("provision", "--task", "fixture", "--id", "backend", "--path", str(self.destination))
+        self.assertEqual(code, 0, error)
+        owner = self.path.read_bytes()
+        publish = factory.publish_record
+
+        def stop_before_receipt(path, **options):
+            if path == self.release_receipt:
+                raise InterruptedError("fixture stopped after Git exit")
+            return publish(path, **options)
+
+        with patch.object(factory, "publish_record", stop_before_receipt), patch.object(go_cache, "confirm_window"), \
+                patch.object(go_cache, "process_check", return_value={}):
+            code, _, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 1)
+        self.assertIn("fixture stopped after Git exit", error)
+        removing = self.release_intent.read_bytes()
+        with factory.execution_lock(self.state, owner_line):
+            code, _, error = self.cli("release-worktree", "--task", "fixture")
+            self.assertEqual(code, 75, error)
+            self.assertEqual(self.release_intent.read_bytes(), removing)
+
+        store.mkdir(exist_ok=True)
+        other = store / "other.json"
+        factory.admit(other, task="other", line=line, goal="Reuse the vacant path", repository=str(self.repo),
+                      acceptance=["requirements.md"])
+        factory.set_inputs(other, candidate="HEAD", requirements="requirements-v1")
+        provision = [sys.executable, "-B", factory.__file__, "--state-dir", str(store), "provision",
+                     "--task", "other", "--id", "writer", "--path", str(self.destination)]
+        binding = go_cache.checkout_binding
+        attempts = []
+
+        def provision_at_final_check(*args):
+            if json.loads(self.release_intent.read_bytes())["phase"] == "absent":
+                child = subprocess.run(provision, capture_output=True, timeout=30)
+                attempts.append(child.returncode)
+                self.assertEqual(child.returncode, 75, child.stderr)
+            return binding(*args)
+
+        with patch.object(go_cache, "checkout_binding", provision_at_final_check):
+            code, output, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["phase"], "absent")
+        subprocess.run(provision, capture_output=True, timeout=30, check=True)
+        replacement = other.read_bytes()
+        branch = self.git("-C", str(self.destination), "symbolic-ref", "HEAD")
+        self.assertEqual(branch, "refs/heads/factory/other/writer")
+        code, output, _ = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 1, output)
+        self.assertEqual(self.git("-C", str(self.destination), "symbolic-ref", "HEAD"), branch)
+        self.assertEqual(other.read_bytes(), replacement)
+        self.assertEqual(self.path.read_bytes(), owner)
+        self.assertFalse(self.release_receipt.exists())
+
+    def test_absent_readback_excludes_same_line_provision_until_final_check(self):
+        self.check_recovery_during_provision(self.state, "release-fixture")
+
+    def test_absent_readback_excludes_provision_from_another_line(self):
+        self.check_recovery_during_provision(self.state, "other-line")
+
+    def test_absent_readback_excludes_provision_from_another_store(self):
+        self.check_recovery_during_provision(self.root / "other-store", "release-fixture")
 
     def test_release_preserves_shared_user_files_on_refusal(self):
         self.provision()
@@ -112,8 +689,9 @@ class WorktreeProvisioning(ProvisionedRepository):
 
     def test_release_requires_independently_excluded_checkout_users(self):
         self.provision()
-        # The inventory is clear, but a direct user can enter after it returns.
-        with patch.object(go_cache, "process_check", return_value={}), patch.object(sys, "stdin", StringIO("fixture\n")):
+        # The attended check still runs while another Factory operation holds the common inode.
+        with go_cache.inode_lock(self.repo / ".git"), patch.object(go_cache, "process_check", return_value={}), \
+                patch.object(sys, "stdin", StringIO("fixture\n")):
             code, _, error = self.cli("release-worktree", "--task", "fixture")
         self.assertEqual(code, 1)
         self.assertIn("attended exclusive maintenance window", error)
@@ -160,19 +738,14 @@ class WorktreeProvisioning(ProvisionedRepository):
 
     def interrupt_release_publication(self):
         receipt = self.path.with_suffix(".worktree-release.json")
-        unlink = Path.unlink
-
-        def interrupt_cleanup(name, **kwargs):
-            if receipt.exists() and name.samefile(receipt):
-                raise OSError("fixture interruption after publication")
-            unlink(name, **kwargs)
-
-        with patch.object(sys, "stdin", StringIO("fixture\n")) as terminal, patch.object(terminal, "isatty", return_value=True), \
-                patch.object(go_cache, "process_check", return_value={}), patch.object(Path, "unlink", interrupt_cleanup):
-            code, _, _ = self.cli("release-worktree", "--task", "fixture")
-        self.assertEqual(code, 1)
+        # Reconstruct an interrupted publication from before release intent existed.
+        with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}):
+            code, _, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 0, error)
+        self.release_intent.unlink()
+        alias = receipt.parent / json.loads(receipt.read_bytes())["publication_alias"]
+        os.link(receipt, alias)
         payload = receipt.read_bytes()
-        alias = receipt.parent / json.loads(payload)["publication_alias"]
         self.assertTrue(alias.samefile(receipt))
         self.assertEqual(receipt.stat().st_nlink, 2)
         code, _, error = self.cli("release-worktree", "--task", "fixture")
@@ -250,6 +823,13 @@ class WorktreeProvisioning(ProvisionedRepository):
         completed = self.root / path.name
         factory.save(completed, receipt, exclusive=True)
         self.assertEqual(factory.release_proof(completed, record), (receipt, original))
+        self.git("worktree", "remove", "--force", "--force", str(self.destination))
+        next(self.state.glob(".saving-*")).unlink()
+        code, output, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 0, error)
+        self.assertTrue(json.loads(output)["already_released"])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(self.release_intent.exists())
 
     def test_native_reader_uses_launch_identity_at_rex_entry(self):
         from test_rex_launcher import FakeRex
@@ -302,9 +882,9 @@ class WorktreeProvisioning(ProvisionedRepository):
         self.provision()
         path = self.path.with_suffix(".worktree-release.json")
         factory.save(path, "original receipt")
-        with factory.execution_lock(self.state), factory.task_lock(self.state, "fixture"), \
+        with self.release_locks() as lock_fds, \
                 self.assertRaisesRegex(factory.FactoryError, "existing owner release receipt"):
-            factory.release_worktree(self.path)
+            factory.release_worktree(self.path, lock_fds=lock_fds)
         self.assertEqual(path.read_text(), "original receipt")
         self.assertIn(str(self.destination), self.git("worktree", "list", "--porcelain"))
         self.assertTrue(self.destination.is_dir())
@@ -361,17 +941,17 @@ class WorktreeProvisioning(ProvisionedRepository):
     def test_release_refuses_a_dirty_worktree_or_a_running_assignment(self):
         self.provision()
         (self.destination / "unfinished.txt").write_text("work in progress\n")
-        with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}), factory.execution_lock(self.state), \
-                factory.task_lock(self.state, "fixture"), \
+        with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}), \
+                self.release_locks() as lock_fds, \
                 self.assertRaisesRegex(factory.FactoryError, "uncommitted inputs"):
-            factory.release_worktree(self.path)
+            factory.release_worktree(self.path, lock_fds=lock_fds)
         (self.destination / "unfinished.txt").unlink()
         receipt = self.state / "fixture.reader.claude.json"
         factory.save(receipt, dict(state="starting", cwd=str(self.destination),
                                    worktree_git_dir=str(factory.git_dir(self.destination))))
-        with factory.execution_lock(self.state), factory.task_lock(self.state, "fixture"), \
+        with self.release_locks() as lock_fds, \
                 self.assertRaisesRegex(factory.FactoryError, "orphaned native receipt"):
-            factory.release_worktree(self.path)
+            factory.release_worktree(self.path, lock_fds=lock_fds)
         self.assertTrue(self.destination.exists())
         self.assertFalse(self.path.with_suffix(".worktree-release.json").exists())
 
@@ -380,26 +960,85 @@ class WorktreeProvisioning(ProvisionedRepository):
         admin = factory.git_dir(self.destination)
         foreign = self.root / "foreign"
         foreign.mkdir()
-        with factory.execution_lock(self.state), factory.task_lock(self.state, "fixture"):
+        with self.release_locks() as lock_fds:
             with go_cache.launch_lock(admin, foreign), self.assertRaisesRegex(factory.ExecutionBusy, "Busy lock"):
-                factory.release_worktree(self.path)
+                factory.release_worktree(self.path, lock_fds=lock_fds)
             with self.assertRaisesRegex(factory.FactoryError, "state store"):
-                factory.release_worktree(self.path)
+                factory.release_worktree(self.path, lock_fds=lock_fds)
         self.assertTrue(self.destination.exists())
         self.assertFalse(self.path.with_suffix(".worktree-release.json").exists())
 
-    def test_release_cannot_reconstruct_proof_after_publication_failure(self):
+    def test_process_death_after_remove_before_release_publication(self):
         self.provision()
-        with factory.execution_lock(self.state), factory.task_lock(self.state, "fixture"):
-            with patch.object(sys, "stdin", StringIO("fixture\n")) as terminal, patch.object(terminal, "isatty", return_value=True), \
-                    patch.object(go_cache, "process_check", return_value={}), \
-                    patch.object(factory, "publish_record", side_effect=OSError("fixture storage full")), \
-                    self.assertRaisesRegex(factory.FactoryError, "saving the owner release outcome failed"):
-                factory.release_worktree(self.path)
-            self.assertFalse(self.destination.exists())
-            with self.assertRaisesRegex(factory.FactoryError, "Missing original owner release"):
-                factory.release_worktree(self.path)
-        self.assertFalse(self.path.with_suffix(".worktree-release.json").exists())
+        admin = factory.git_dir(self.destination)
+        owner = self.path.read_bytes()
+        release = """
+import os, signal, sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import factory, go_cache
+publish = factory.publish_record
+def stop_after_git(path, **kwargs):
+    if path.name.endswith(".worktree-release.json"):
+        os.kill(os.getpid(), signal.SIGKILL)
+    return publish(path, **kwargs)
+with patch.object(factory, "publish_record", stop_after_git), patch.object(go_cache, "process_check", return_value={}), \
+        patch.object(go_cache, "confirm_window"):
+    sys.exit(factory.main(["--state-dir", sys.argv[2], "release-worktree", "--task", "fixture"]))
+"""
+        result = subprocess.run([sys.executable, "-B", "-c", release, str(Path(factory.__file__).parent),
+                                 str(self.state)], capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, -signal.SIGKILL, result.stderr)
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(admin.exists())
+        self.assertFalse(self.release_receipt.exists())
+        intent = json.loads(self.release_intent.read_bytes())
+        self.assertEqual(intent["phase"], "removing")
+        observed = self.retry_terminal_sync("absent")
+        self.assertEqual(observed, dict(
+            task="fixture", worktree=str(self.destination), branch=intent["branch"], head=intent["checkout"]["head"],
+            already_released=False, phase="absent", intent_id=factory.load_task(self.path)["provisioning"]["owner_token"]))
+        self.assertEqual(json.loads(self.release_intent.read_bytes()), dict(intent, phase="absent"))
+        self.assertEqual(self.path.read_bytes(), owner)
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(admin.exists())
+        self.assertFalse(self.release_receipt.exists())
+
+    def test_intact_remove_intent_rechecks_dirty_active_and_original_checkout(self):
+        self.provision()
+        git = factory.provisioning_git
+        def stop_before_remove(repo, *args, **kwargs):
+            if args[:2] == ("worktree", "remove"):
+                raise InterruptedError("before remove")
+            return git(repo, *args, **kwargs)
+
+        with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}), \
+                self.release_locks() as locks:
+            with patch.object(factory, "provisioning_git", stop_before_remove), self.assertRaises(InterruptedError):
+                factory.release_worktree(self.path, lock_fds=locks)
+            intent = self.release_intent.read_bytes()
+            (self.destination / "unfinished").touch()
+            with self.assertRaisesRegex(factory.FactoryError, "uncommitted inputs"):
+                factory.release_worktree(self.path, lock_fds=locks)
+            (self.destination / "unfinished").unlink()
+            active = self.state / "fixture.reader.claude.json"
+            factory.save(active, dict(state="starting", cwd=str(self.destination),
+                                      worktree_git_dir=str(factory.git_dir(self.destination))))
+            with self.assertRaisesRegex(factory.FactoryError, "orphaned native receipt"):
+                factory.release_worktree(self.path, lock_fds=locks)
+            self.assertEqual(self.release_intent.read_bytes(), intent)
+            active.unlink()
+            stale = json.loads(intent)
+            stale["checkout"]["head"] = "a" * 40
+            factory.save(self.release_intent, stale)
+            with self.assertRaisesRegex(factory.FactoryError, "intent differs"):
+                factory.release_worktree(self.path, lock_fds=locks)
+            self.assertTrue(self.destination.is_dir())
+            self.assertFalse(self.release_receipt.exists())
+            self.release_intent.write_bytes(intent)
+            factory.release_worktree(self.path, lock_fds=locks)
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(json.loads(self.release_receipt.read_bytes())["checkout"], json.loads(intent)["checkout"])
 
     def test_control_character_filenames_preserve_tree_index_and_disk_names(self):
         names = ["name\rsegment", "name\nsegment", "name\r\nsegment"]
@@ -502,6 +1141,8 @@ class WorktreeProvisioning(ProvisionedRepository):
         observed = []
         def inspect(repository, *args, **kwargs):
             if args[:2] == ("worktree", "add"):
+                inherited, = kwargs["pass_fds"]
+                self.assertTrue(os.path.samestat(os.fstat(inherited), (self.repo / ".git").stat()))
                 saved = factory.load_task(self.path)["provisioning"]
                 self.assertEqual(saved["state"], "provisioning")
                 self.assertEqual(saved["request"]["inputs"]["requirements"], "requirements-v1")
@@ -519,7 +1160,8 @@ class WorktreeProvisioning(ProvisionedRepository):
         before = self.path.read_bytes()
         # A writer can use the completed checkout; replay must never reset its edits.
         (self.destination / "source.bin").write_bytes(b"writer edit")
-        record = self.provision()
+        with go_cache.inode_lock(self.repo / ".git"):
+            record = self.provision()
         self.assertEqual(record["provisioning"]["owner_token"], observed[0])
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual((self.destination / "source.bin").read_bytes(), b"writer edit")
