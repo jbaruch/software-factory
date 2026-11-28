@@ -4275,12 +4275,22 @@ def retry_writer_commit(path, assignment_id, runtime=None):
     runtime = Path(runtime).resolve() if runtime is not None else None
     record = load_task(path, persist_migration=False)
     assignment = record["assignments"].get(assignment_id)
+    spent = ("The commit attempt is spent. Preserve the checkout, index, HEAD, events, intent and both receipts. "
+             "Inspect the retry receipt for the recorded outcome.")
     if assignment and "commit_retry" in assignment:
-        raise FactoryError("Commit retry requires an unused attempt. Preserve the checkout, index, events and both receipts. "
-                           "Inspect HEAD and the intent. Use offline codex-collect only for a proved completed commit.")
-    if (not assignment or assignment["state"] != "launched" or assignment["result"] is not None
-            or record["hold"] or record["inputs"] != assignment["request"]["inputs"]):
+        if assignment["result"] is None:
+            try:
+                codex_evidence(assignment_id, record, assignment, observe=lambda: assignment["commit_retry"]["observed"])
+            except (FactoryError, OSError, ValueError):
+                raise FactoryError(spent) from None
+            raise FactoryError(spent + " Use offline codex-collect for the proved completed commit.")
+        raise FactoryError(spent)
+    if not assignment or assignment["state"] != "launched" or assignment["result"] is not None:
+        raise FactoryError("Commit retry requires the original launched writer with no collected result")
+    if record["inputs"] != assignment["request"]["inputs"]:
         raise FactoryError("Restore the original active writer inputs before retrying its commit")
+    if record["hold"]:
+        raise FactoryError("The task is held. No new commit attempt occurred. Preserve the retained evidence while held.")
     launch = launch_runtime(assignment)
     if not isinstance(launch, str):
         raise FactoryError("Commit retry requires an unused attempt and a verified original launch digest")
@@ -4382,8 +4392,7 @@ def retry_writer_commit(path, assignment_id, runtime=None):
                 str(ROOT), str(snapshot), str(frozen), launch], input=json.dumps(dict(args=vars(args), receipt=receipt), default=str),
                 text=True, check=False, capture_output=True)
             if result.returncode:
-                raise FactoryError("Original commit attempt stopped. Preserve the checkout, events and both receipts. Inspect the intent, index and HEAD. "
-                                   + result.stderr.strip())
+                raise FactoryError(spent)
             receipt = decode_json(read_record(args.receipt, private=True))
             candidate = receipt["candidate"]
     collect_codex(path, assignment_id, rex, record, assignment)

@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -41,6 +42,42 @@ class WriterCommitSandbox(unittest.TestCase):
                 case.execute()
         self.assertEqual(case.spawns, [])
         self.assertFalse(case.args.receipt.exists())
+
+    def test_standalone_hook_commits_unused_config_with_broken_incidental_tool(self):
+        case, factory = self.case, fixture.factory
+        case.writer()
+        case.probe.stop()
+        case.args.codex = Path(self.sandbox)
+        case.git_scope = fixture.factory_commit.isolated_git
+        case.scan = fixture.factory_commit.scan_staged
+        config = case.repo / ".pre-commit-config.yaml"
+        config.write_text("repos: []\n")
+        self.assertEqual(factory.git_run(".", "add", config.name).returncode, 0)
+        self.assertEqual(factory.git_run(".", "commit", "-qm", "Track config").returncode, 0)
+        case.args.candidate = factory.git_commit(".", "HEAD")
+        hook = case.repo / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\ntouch -t 200101010101 .pre-commit-config.yaml\n")
+        hook.chmod(0o700)
+        self.assertEqual(factory.git_run(".", "config", "core.hooksPath", ".git/hooks").returncode, 0)
+        tool = case.root / "incidental"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", tool], check=True)
+        entry = tool / "bin/pre-commit"
+        entry.write_text(f"#!{tool}/bin/python\nraise SystemExit(126)\n")
+        entry.chmod(0o700)
+        self.assertEqual(subprocess.run([entry, "--version"]).returncode, 126)
+        spawn = case.spawn
+        edited = "# Ordinary writer edit\n" + config.read_text()
+        async def edit(*command, **options):
+            config.write_text(edited)
+            return await spawn(*command, **options)
+        case.spawn = edit
+        with patch.dict(os.environ, PATH=str(entry.parent) + os.pathsep + os.environ["PATH"]):
+            receipt = case.execute()
+        self.assertEqual(receipt["state"], "completed", receipt["error"])
+        self.assertEqual(receipt["commit"]["state"], "created")
+        self.assertEqual(len(case.spawns), 1)
+        self.assertEqual(time.localtime(config.stat().st_mtime).tm_year, 2001)
+        self.assertEqual(factory.git_run(".", "show", "HEAD:" + config.name).stdout, edited)
 
     def test_installed_hook_selects_its_anchor_then_its_path_fallback(self):
         import pre_commit
@@ -85,6 +122,9 @@ class WriterCommitSandbox(unittest.TestCase):
     def test_crlf_commit_collect_and_route(self):
         self.case.recover_and_route(self.sandbox, normalized="crlf")
 
+    def test_ignore_stat_flag_created_by_git_allows_proved_offline_collection(self):
+        self.case.recover_and_route(self.sandbox, normalized="crlf", ignore_stat=True)
+
     def test_filemode_commit_collect_and_route(self):
         self.case.recover_and_route(self.sandbox, normalized="mode")
 
@@ -110,15 +150,70 @@ class WriterCommitSandbox(unittest.TestCase):
     def test_scanner_refusal(self):
         self.check_refusal("Secret scan refused", secret=True)
 
-    def check_refusal(self, reason, **options):
+    def test_hook_private_index_refusal(self):
+        self.check_refusal("Pre-commit changed its private index", hook_command="git reset -q HEAD -- feature.py\n")
+
+    def test_scanner_timeout(self):
+        # Inject only the scanner process timeout in the measured retry child.
+        self.check_refusal("Secret scanner unavailable", runtime_fixture="""
+run_process = subprocess.run
+def timeout_scan(command, *args, **kwargs):
+    if "stdin" in command and "--gitleaks-ignore-path" in command:
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+    return run_process(command, *args, **kwargs)
+subprocess.run = timeout_scan
+""")
+
+    def test_settlement_rejects_a_different_cached_tree(self):
+        self.check_settlement_change('factory.git_run(".", "update-index", "--force-remove", "feature.py")',
+                                     "Staged source differs from the retained writer tree")
+
+    def test_settlement_rejects_changed_raw_file_hidden_by_git(self):
+        self.check_settlement_change('Path("feature.py").write_bytes(b"changed after commit")', "files changed")
+
+    def check_settlement_change(self, change, reason):
+        self.check_refusal(reason, created=True, normalized="crlf", ignore_stat=True, runtime_fixture=f"""
+save_receipt = factory.save
+def change_after_commit(path, receipt, **options):
+    save_receipt(path, receipt, **options)
+    if receipt["commit"]["state"] == "created":
+        factory.save = save_receipt
+        {change}
+factory.save = change_after_commit
+""")
+
+    def check_refusal(self, reason, *, created=False, **options):
         case, factory = self.case, fixture.factory
         runtime, observed, attempts = case.refused_writer(self.sandbox, **options)
+        original = case.args.receipt.read_bytes()
+        events = case.args.events.read_bytes()
         with patch.object(factory, "connect", return_value=case.rex), patch.object(factory, "status", return_value=observed):
-            with self.assertRaisesRegex(factory.FactoryError, reason):
+            with self.assertRaisesRegex(factory.FactoryError, "attempt is spent") as stopped:
                 factory.retry_writer_commit(case.path, "qa", runtime)
-            with self.assertRaisesRegex(factory.FactoryError, "unused attempt"):
+            failed = json.loads(case.args.receipt.read_bytes())
+            self.assertEqual(failed["state"], "failed")
+            self.assertIn(reason, failed["error"])
+            self.assertIn("checkout, index, HEAD, events, intent and both receipts", str(stopped.exception))
+            self.assertNotIn(reason, str(stopped.exception))
+            self.assertNotIn("another attempt", str(stopped.exception))
+            self.assertNotIn("explicit local commit", str(stopped.exception))
+            self.assertNotIn("codex-collect", str(stopped.exception))
+            evidence = [case.path, case.args.receipt, case.args.events, case.repo / ".git/index"]
+            before = [path.read_bytes() for path in evidence]
+            with self.assertRaisesRegex(factory.FactoryError, "attempt is spent") as repeated:
                 factory.retry_writer_commit(case.path, "qa", runtime)
-        self.assertEqual(factory.git_commit(".", "HEAD"), case.candidate)
+            self.assertNotIn("codex-collect", str(repeated.exception))
+            self.assertEqual([path.read_bytes() for path in evidence], before)
+        head = factory.git_commit(".", "HEAD")
+        if created:
+            self.assertEqual(failed["commit"]["state"], "created")
+            self.assertEqual(failed["commit"]["candidate"], head)
+            self.assertEqual(factory.git_commit(".", "HEAD^"), case.candidate)
+        else:
+            self.assertEqual(head, case.candidate)
+            self.assertEqual(factory.git_run(".", "write-tree").stdout.strip(), failed["commit"]["staged_tree"])
+        self.assertEqual(case.args.events.read_bytes(), events)
+        self.assertEqual(case.args.receipt.with_suffix(".before-retry.json").read_bytes(), original)
         self.assertEqual(attempts.read_text().splitlines(), ["commit"])
         self.assertEqual(len(case.spawns), 1)
 

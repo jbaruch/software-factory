@@ -2278,7 +2278,8 @@ class NativeResults(unittest.TestCase):
         self.check_original_index()
 
     def refused_writer(self, sandbox=None, *, hook_exit=0, secret=False, ignored=False, disappear=False,
-                       external_ignore=None, stage_change=None, crlf=False, normalized=None):
+                       external_ignore=None, stage_change=None, crlf=False, normalized=None, ignore_stat=False,
+                       hook_command="", runtime_fixture=""):
         """QA's disposable local hook and reaped stdout process. Only the explicit
         conformance invocation supplies an installed Codex sandbox and scanner."""
         self.writer()
@@ -2287,7 +2288,7 @@ class NativeResults(unittest.TestCase):
         hook = self.repo / ".git/hooks/pre-commit"
         denied = self.repo / ".git/forbidden-hook-write"
         confinement = f"if (echo leak > {shlex.quote(str(denied))}) 2>/dev/null; then exit 89; fi\n" if sandbox else ""
-        hook.write_text("#!/bin/sh\nset -eu\npre-commit --version\n" + confinement + f"exit {hook_exit}\n")
+        hook.write_text("#!/bin/sh\nset -eu\npre-commit --version\n" + confinement + hook_command + f"exit {hook_exit}\n")
         hook.chmod(0o700)
         self.assertEqual(factory.git_run(".", "config", "core.hooksPath", ".git/hooks").returncode, 0)
         (self.repo / ".gitignore").write_text("cache/\n")
@@ -2301,6 +2302,11 @@ class NativeResults(unittest.TestCase):
         self.assertEqual(factory.git_run(".", "add", ".gitignore").returncode, 0)
         self.assertEqual(factory.git_run(".", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Base").returncode, 0)
         self.candidate = factory.git_commit(".", "HEAD")
+        if ignore_stat:
+            self.assertEqual(factory.git_run(".", "config", "core.ignoreStat", "true").returncode, 0)
+            flags = factory.git_run(".", "ls-files", "-v", "-f").stdout.splitlines()
+            self.assertTrue(flags)
+            self.assertTrue(all(line.startswith("H ") for line in flags), flags)
         if external_ignore:
             self.assertEqual(factory.git_run(".", "config", "core.excludesFile", str(external_ignore)).returncode, 0)
         installed = self.root.resolve() / "installation/runtime"
@@ -2342,6 +2348,7 @@ def git_at_stage(repository, *command, **options):
         source.chmod(mode)
 factory.git_run = git_at_stage
 """)
+            stream.write(runtime_fixture)
         with patch.object(factory, "ROOT", installed):
             record, assignment = self.launch_assignment(sandbox or sys.executable, write=True,
                 commit_message=self.args.commit_message, execute=False)
@@ -2410,10 +2417,10 @@ factory.git_run = git_at_stage
                         session_id=record["session_id"], exit={"exit_code": 1})
         return preserved, observed, attempts
 
-    def recover_and_route(self, sandbox=None, *, normalized=None):
+    def recover_and_route(self, sandbox=None, *, normalized=None, ignore_stat=False):
         import integration
         import ready_runner
-        preserved, observed, attempts = self.refused_writer(sandbox, normalized=normalized)
+        preserved, observed, attempts = self.refused_writer(sandbox, normalized=normalized, ignore_stat=ignore_stat)
         # Noncanonical whitespace ensures the backup is exact native bytes.
         raw = self.args.receipt.read_bytes().replace(b"\n", b"\r\n")
         self.args.receipt.write_bytes(raw)
@@ -2448,7 +2455,7 @@ factory.git_run = git_at_stage
         self.assertEqual(self.args.receipt.with_suffix(".before-retry.json").read_bytes(), raw)
         committed = self.args.receipt.read_bytes()
         self.assertIsNone(factory.load_task(self.path)["assignments"]["qa"]["result"])
-        with self.assertRaisesRegex(factory.FactoryError, "unused attempt"):
+        with self.assertRaisesRegex(factory.FactoryError, "offline codex-collect"):
             factory.retry_writer_commit(self.path, "qa", preserved)
         candidate = factory.git_commit(".", "HEAD")
         self.assertNotEqual(candidate, self.candidate)
@@ -2463,7 +2470,10 @@ factory.git_run = git_at_stage
             self.assertTrue(factory.git_run(".", "ls-tree", "HEAD", "feature.py").stdout.startswith("100644 "))
             self.assertEqual(factory.git_run(".", "rev-parse", "HEAD^{tree}").stdout.strip(),
                              json.loads(raw)["commit_retry_evidence"]["expected_tree"])
-            with self.assertRaisesRegex(factory.FactoryError, "bytes or modes differ"):
+            self.assertEqual(factory.git_run(".", "diff-index", "--cached", "--quiet", candidate, "--").returncode, 0)
+            if ignore_stat:
+                self.assertEqual(factory.git_run(".", "ls-files", "-v", "feature.py").stdout, "h feature.py\n")
+            with self.assertRaisesRegex(factory.FactoryError, "hides tracked inputs" if ignore_stat else "bytes or modes differ"):
                 factory.check_checkout(".", ".", candidate)
         with patch.object(factory, "connect", side_effect=AssertionError("Rex is offline")), redirect_stdout(StringIO()):
             for _ in range(2):
@@ -2539,13 +2549,15 @@ factory.git_run = git_at_stage
         runtime, observed, attempts = self.refused_writer(stage_change=change, hook_exit=17)
         original = self.args.receipt.read_bytes()
         with patch.object(factory, "connect", return_value=self.rex), patch.object(factory, "status", return_value=observed):
-            with self.assertRaisesRegex(factory.FactoryError, "Staged source differs from the retained writer tree"):
+            with self.assertRaisesRegex(factory.FactoryError, "attempt is spent"):
                 factory.retry_writer_commit(self.path, "qa", runtime)
-            with self.assertRaisesRegex(factory.FactoryError, "unused attempt"):
+            with self.assertRaisesRegex(factory.FactoryError, "attempt is spent"):
                 factory.retry_writer_commit(self.path, "qa", runtime)
         self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
         self.assertEqual(self.args.receipt.with_suffix(".before-retry.json").read_bytes(), original)
-        self.assertEqual(json.loads(self.args.receipt.read_bytes())["commit"]["state"], "preparing")
+        failed = json.loads(self.args.receipt.read_bytes())
+        self.assertEqual(failed["commit"]["state"], "preparing")
+        self.assertIn("Staged source differs from the retained writer tree", failed["error"])
         self.assertEqual((self.repo / "feature.py").read_bytes(), b"answer = 42\n")
         self.assertFalse(os.access(self.repo / "feature.py", os.X_OK))
         self.assertEqual(factory.git_run(".", "show", ":feature.py").stdout, "answer = 43\n" if change == "bytes" else "answer = 42\n")
@@ -2721,15 +2733,29 @@ factory.git_run = git_at_stage
                 (self.root / "hook-tool/pyvenv.cfg").unlink()
         with patch.object(factory, "connect", return_value=self.rex), patch.object(factory, "status", return_value=observed):
             with patch.object(factory, "save", side_effect=lose_tool_after_intent), self.assertRaisesRegex(
-                    factory.FactoryError, "Preserve the checkout, events and both receipts") as stopped:
+                    factory.FactoryError, "attempt is spent") as stopped:
                 factory.retry_writer_commit(self.path, "qa", runtime)
-            self.assertIn("Unsupported pre-commit installation", str(stopped.exception))
+            self.assertIn("Unsupported pre-commit installation", json.loads(self.args.receipt.read_bytes())["error"])
             self.assertNotIn("fresh assignment ID", str(stopped.exception))
-            with self.assertRaisesRegex(factory.FactoryError, "unused attempt"):
+            with self.assertRaisesRegex(factory.FactoryError, "attempt is spent"):
                 factory.retry_writer_commit(self.path, "qa", runtime)
         self.assertEqual(self.args.receipt.with_suffix(".before-retry.json").read_bytes(), raw)
         self.assertEqual(json.loads(self.args.receipt.read_bytes())["state"], "failed")
         self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+        self.assertEqual(len(self.spawns), 1)
+
+    def test_held_retry_preserves_matching_inputs_and_evidence(self):
+        runtime, _, attempts = self.refused_writer()
+        factory.hold_task(self.path, "Operator hold")
+        evidence = [self.path, self.args.receipt, self.args.events, self.repo / ".git/index"]
+        before = [path.read_bytes() for path in evidence]
+        with patch.object(factory, "connect", side_effect=AssertionError("Rex contacted while held")):
+            with self.assertRaisesRegex(factory.FactoryError, "task is held. No new commit attempt occurred"):
+                factory.retry_writer_commit(self.path, "qa", runtime)
+        self.assertEqual([path.read_bytes() for path in evidence], before)
+        self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+        self.assertFalse(self.args.receipt.with_suffix(".before-retry.json").exists())
+        self.assertFalse(attempts.exists())
         self.assertEqual(len(self.spawns), 1)
 
     def test_original_failure_preserves_ignored_attributes(self):
