@@ -4321,6 +4321,9 @@ def retry_writer_commit(path, assignment_id, runtime=None):
                 or not all(isinstance(policy.get(key), str) and re.fullmatch(r"[0-9a-f]{64}", policy[key])
                            for key in ("scanner_sha256", "files"))):
             raise FactoryError("Original hook, configuration or scanner policy is unproven or changed; inspect the retained writer")
+        tree = policy.get("expected_tree")
+        if not isinstance(tree, str) or not re.fullmatch(r"[0-9a-f]+", tree) or len(tree) != len(args.candidate):
+            raise FactoryError("Original normalized tree is unproven; inspect the retained writer before an explicit local commit")
         factory_commit.checked_precommit(args, policy["hook_policy"], required=True)
         if (args.worktree_git_dir / "HEAD").lstat().st_ctime > original["finished_at"]:
             raise FactoryError("The writer's HEAD changed since completion; inspect its original branch")

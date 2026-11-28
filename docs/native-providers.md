@@ -969,10 +969,11 @@ PATH="/path/to/pre-commit-venv/bin:$PATH" /path/to/original/python skills/factor
 
 Factory authenticates a private copy under the frozen launch path, verifies the
 original hook, Git configuration, scanner pin, worktree contents, index and
-parent, and executes that copy's commit implementation. Legacy failures without
-this evidence require inspection. Recovery uses Git to derive a temporary reference
-tree from the verified source bytes and modes. The staged paths, blobs and modes
-must match that tree before the scanner, hook or commit can use them. A changed
+parent, and executes that copy's commit implementation. At the pre-staging
+failure, Factory records the Git tree ID for the captured bytes and modes under
+the original Git attributes and configuration. Recovery requires the staged
+paths, blobs and modes to match that ID before the scanner, hook or commit can
+use them. Legacy failures without this evidence require inspection. A changed
 ignore rule that hides source prevents the commit. Recovery preserves ignored
 output and empty directories. If either prevents clean collection, inspect the
 retained checkout for an explicit local commit.

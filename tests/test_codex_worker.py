@@ -2322,7 +2322,8 @@ factory.git_run = git_at_stage
                 stdin=subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, start_new_session=True)
         missing = script if disappear else tool / "pyvenv.cfg"
         with redirect_stdout(StringIO()):
-            receipt = asyncio.run(worker.execute(self.args, spawn=spawn, git_scope=factory_commit.isolated_git,
+            receipt = asyncio.run(worker.execute(self.args, spawn=spawn,
+                git_scope=factory_commit.isolated_git if sandbox else self.git_scope,
                 scan=factory_commit.scan_staged if sandbox else self.scan))
         self.assertEqual(receipt["error"], "Unsupported pre-commit installation: restore its admitted entry point on PATH"
                          if disappear else factory_commit.UNSUPPORTED_PRECOMMIT)
@@ -2496,6 +2497,68 @@ factory.git_run = git_at_stage
                                                          read_only=not signing, staged_tree=tree):
                             self.fail("Unverified index reached the hook or commit")
 
+    def check_retry_changed_attributes(self, attributes, *, original, changed, staged):
+        attributes.write_text(original)
+        self.refused_writer(crlf=True)
+        raw = self.args.receipt.read_bytes()
+        receipt = {**json.loads(raw), "before_commit_retry": hashlib.sha256(raw).hexdigest()}
+        self.assertEqual(factory.git_run(".", "diff", "--cached", "--quiet").returncode, 0)
+        self.assertEqual(self.scans, [])
+        attributes.write_text(changed)
+        git_run = factory.git_run
+
+        def restore_after_add(repository, *command, **options):
+            result = git_run(repository, *command, **options)
+            if command[-4:] == ("add", "--all", "--", "."):
+                attributes.write_text(original)
+            return result
+
+        with patch.object(factory, "git_run", side_effect=restore_after_add):
+            with self.assertRaisesRegex(factory.FactoryError, "Staged source differs"):
+                factory_commit.commit_changes(self.args, receipt, git_scope=self.git_scope, scan=self.scan)
+        self.assertEqual(attributes.read_text(), original)
+        self.assertEqual(factory.git_run_bytes(".", "show", ":feature.py").stdout, staged)
+        self.assertEqual((self.repo / "feature.py").read_bytes(), b"answer = 42\r\n")
+        self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+        self.assertEqual(self.scans, [])
+        self.assertEqual(self.args.receipt.read_bytes(), raw)
+
+    def test_retry_binds_original_info_attributes(self):
+        self.check_retry_changed_attributes(self.repo / ".git/info/attributes", original="feature.py -text\n",
+                                            changed="feature.py text eol=lf\n", staged=b"answer = 42\n")
+
+    def test_retry_binds_original_external_attributes(self):
+        attributes = self.root / "attributes"
+        self.assertEqual(factory.git_run(".", "config", "core.attributesFile", "../attributes").returncode, 0)
+        self.check_retry_changed_attributes(attributes, original="feature.py text eol=lf\n",
+                                            changed="feature.py -text\n", staged=b"answer = 42\r\n")
+
+    def test_active_filter_prevents_retry_evidence_without_executing_callbacks(self):
+        self.writer()
+        effect = shlex.quote(str(self.root / "callback-ran"))
+        hook = self.repo / ".git/hooks/pre-commit"
+        hook.write_text(f"#!/bin/sh\ntouch {effect}\n")
+        hook.chmod(0o700)
+        self.assertEqual(factory.git_run(".", "config", "core.hooksPath", ".git/hooks").returncode, 0)
+        self.assertEqual(factory.git_run(".", "config", "filter.fixture.clean", f"touch {effect} && cat").returncode, 0)
+        (self.repo / ".git/info/attributes").write_text("feature.py filter=fixture\n")
+        _, fingerprint = factory_commit.git_policy_config(factory.command_environment())
+        admission = factory_commit.recovery_policy(fingerprint, hook)
+        refusal = factory.FactoryError(factory_commit.UNSUPPORTED_PRECOMMIT)
+        with patch.object(factory_commit, "checked_precommit", side_effect=[(admission, True), refusal]):
+            receipt = self.execute()
+        self.assertIn("Cannot prove the original normalized tree", receipt["error"])
+        self.assertIn("active Git filters", receipt["error"])
+        self.assertNotIn("commit_retry_evidence", receipt)
+        self.assertFalse(factory.retryable_commit(receipt, self.args))
+        self.assertEqual(receipt["commit"]["state"], "preparing")
+        self.assertEqual(receipt["report"]["outcome"], "completed")
+        self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+        self.assertEqual(factory.git_run(".", "diff", "--cached", "--quiet").returncode, 0)
+        self.assertEqual((self.repo / "feature.py").read_bytes(), b"answer = 42\n")
+        self.assertFalse((self.root / "callback-ran").exists())
+        self.assertEqual(self.scans, [])
+
     def test_retry_stages_with_git_clean_conversion_and_filemode_policy(self):
         (self.repo / ".git/info/attributes").write_text("feature.py text eol=lf\n")
         self.assertEqual(factory.git_run(".", "config", "core.fileMode", "false").returncode, 0)
@@ -2531,6 +2594,14 @@ factory.git_run = git_at_stage
                             {"commit_retry_evidence": None}):
                 factory.save(self.args.receipt, {**receipt, **changes})
                 refuse("pre-staging|original events|stopped native|unproven")
+            legacy = dict(receipt["commit_retry_evidence"])
+            del legacy["expected_tree"]
+            factory.save(self.args.receipt, {**receipt, "commit_retry_evidence": legacy})
+            old_receipt, old_task = self.args.receipt.read_bytes(), self.path.read_bytes()
+            refuse("Original normalized tree is unproven")
+            self.assertEqual(self.args.receipt.read_bytes(), old_receipt)
+            self.assertEqual(self.path.read_bytes(), old_task)
+            self.assertFalse(self.args.receipt.with_suffix(".before-retry.json").exists())
             self.args.receipt.write_bytes(raw)
             with patch.object(factory, "status", return_value={"state":"lost"}):
                 refuse("not exited")
