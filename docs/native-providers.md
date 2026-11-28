@@ -948,14 +948,26 @@ No changes produce no empty commit. Commit errors or lost responses preserve the
 intent and worktree for inspection. Factory checks the admitted hook bytes, mode
 and Git signing policy before staging.
 For a standard installed pre-commit hook, Factory checks its executable
-`INSTALL_PYTHON` or the PATH entry point the hook falls back to. It probes the
-selected runtime's version in the restricted callback profile before native spawn
-and before staging. On preflight refusal, repair the selected Python environment
+`INSTALL_PYTHON` first. It uses the hook's PATH fallback when that anchor
+lacks execute access. A regular hook beginning with literal `#!/bin/sh` can
+also select `pre-commit` from PATH. Skip blank lines, whole-line comments
+and up to one literal `set -eu`. The next line must invoke `pre-commit` or
+`exec pre-commit`, optionally followed by literal arguments made up of ASCII
+letters, digits, underscore, period, slash, equals or hyphen. Spaces and tabs
+separate words. The invocation ends at newline or end of file.
+Factory probes the selected runtime's version in the restricted callback
+profile before native spawn and before staging. It binds the managed
+`.pre-commit-config.yaml` contents or absence at admission. Later lines run
+as part of the hook. Other local hook scripts are opaque to Factory. Git
+executes admitted hooks with their existing callback restrictions, and
+tracked YAML follows the ordinary writer-source checks for opaque hooks.
+On preflight refusal, repair the selected Python environment
 or restore the fallback entry point on PATH, then repeat the launch with an unused
 assignment ID.
 
-If the native Codex writer already completed and its tool failed before staging,
-use the original assignment ID and Python. Point the recovery-capable controller
+For a completed native Codex writer whose pre-staging tool failure retained
+complete recovery evidence for a supported hook, use the original assignment
+ID and Python. Point the recovery-capable controller
 at the original state directory. If the original installation moved, supply the
 locally unpacked runtime directory containing its original Python sources and
 `config/scanner.json`. Omit `--original-runtime` when those files remain at
@@ -969,8 +981,10 @@ PATH="/path/to/pre-commit-venv/bin:$PATH" /path/to/original/python skills/factor
 
 Factory authenticates a private copy under the frozen launch path, verifies the
 original hook, Git configuration, scanner pin, worktree contents, index and
-parent, and executes that copy's commit implementation. At the pre-staging
-failure, Factory stages in the read-only checkout using a private copy of the
+parent, and executes that copy's commit implementation. Retry requires original
+proof for a supported hook and its config. A legacy null config digest proves
+absence. An opaque hook's recorded digest cannot select a runtime for retry.
+At the pre-staging failure, Factory stages in the read-only checkout using a private copy of the
 original index with its original timestamp and a temporary object directory.
 The receipt binds the index, its referenced split-index base, the raw writer
 files and the resulting tree. Recovery repeats that check before recording
@@ -985,8 +999,9 @@ Before its single attempt, Factory preserves the exact failed receipt beside
 the original as `*.before-retry.json` and records its SHA-256 and the failed Rex
 exit on the assignment. After a completed commit, `codex-collect` can finish
 offline, and `--from-writer` selects the strictly collected candidate. If the
-commit outcome is uncertain, inspect the receipt, index and HEAD. Keep both
-receipts and a recovery-aware reader for historical replay.
+commit attempt is spent without proof of completion, preserve and inspect the
+checkout, index, HEAD, events, intent and both receipts. Keep a recovery-aware
+reader for historical replay.
 The worker disables Python bytecode generation for its child and Git helpers. Other disposable
 test/build outputs belong outside the source checkout. This step never pushes,
 accepts the task or satisfies independent verification/release requirements.

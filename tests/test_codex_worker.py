@@ -1026,15 +1026,19 @@ class NativeResults(unittest.TestCase):
             with factory.git_execution(lambda: [], {**factory.git_environment(), "TMPDIR": str(self.root)}):
                 yield
         run = subprocess.run
-        for code, error in ((1, b""), (0, b"scanner error")):
+        for code, error in ((1, b""), (0, b"scanner error"), (None, b"")):
             with self.subTest(code=code, error=error):
                 def scanner(command, **options):
                     if command[0] != str(self.args._gitleaks):
                         return run(command, **options)
+                    if code is None:
+                        raise subprocess.TimeoutExpired(command, options["timeout"])
                     self.assertIn(b"staged fixture bytes\r\n", options["stdin"].read())
                     return subprocess.CompletedProcess(command, code, stdout=b"", stderr=error)
                 with patch.object(factory_commit.subprocess, "run", side_effect=scanner):
-                    with self.assertRaisesRegex(factory.FactoryError, "Secret scan refused"):
+                    reason = ("Secret scanner unavailable; inspect the retained staged tree and restore offline Gitleaks before another attempt"
+                              if code is None else "Secret scan refused")
+                    with self.assertRaisesRegex(factory.FactoryError, reason):
                         factory_commit.scan_staged(self.args, dict(repository_identity=self.identity,
                             commit=dict(staged_tree=tree)), git_scope=scope)
 
@@ -1411,7 +1415,7 @@ class NativeResults(unittest.TestCase):
         with patch.object(factory.subprocess, "run", side_effect=transport):
             receipt = self.execute()
         self.assertEqual(receipt["state"], "failed")
-        self.assertIn("changed its private index", receipt["error"])
+        self.assertIn("Pre-commit changed its private index; inspect staged inputs before an explicit local commit", receipt["error"])
         self.assertEqual(len(staged_index), 1)
         self.assertEqual((self.repo / ".git/index").read_bytes(), staged_index[0])
         self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
@@ -2421,6 +2425,9 @@ factory.git_run = git_at_stage
         import integration
         import ready_runner
         preserved, observed, attempts = self.refused_writer(sandbox, normalized=normalized, ignore_stat=ignore_stat)
+        hook_policy = json.loads(self.args.receipt.read_bytes())["commit_retry_evidence"]["hook_policy"]
+        self.assertEqual(set(hook_policy), {"git", "hook", "mode", "cache", "hook_sha256", "config_sha256"})
+        self.assertIsNone(hook_policy["config_sha256"])
         # Noncanonical whitespace ensures the backup is exact native bytes.
         raw = self.args.receipt.read_bytes().replace(b"\n", b"\r\n")
         self.args.receipt.write_bytes(raw)
@@ -2652,7 +2659,7 @@ factory.git_run = git_at_stage
         self.assertEqual(factory.git_run(".", "config", "filter.fixture.clean", f"touch {effect} && cat").returncode, 0)
         (self.repo / ".git/info/attributes").write_text("feature.py filter=fixture\n")
         _, fingerprint = factory_commit.git_policy_config(factory.command_environment())
-        admission = factory_commit.recovery_policy(fingerprint, hook)
+        admission, _ = factory_commit.recovery_policy(fingerprint, hook)
         refusal = factory.FactoryError(factory_commit.UNSUPPORTED_PRECOMMIT)
         with patch.object(factory_commit, "checked_precommit", side_effect=[(admission, True), refusal]):
             receipt = self.execute()
@@ -2763,6 +2770,48 @@ factory.git_run = git_at_stage
         self.assertEqual((self.repo / ".gitattributes").read_text(), "feature.py text eol=lf\n")
         self.assertEqual((self.repo / "feature.py").read_text(), "answer = 42\n")
         self.assertEqual(factory.git_run(".", "diff", "--cached", "--quiet").returncode, 0)
+
+    def test_direct_selection_stops_at_first_command(self):
+        for body in ("# exec pre-commit run", "if true; then pre-commit run; fi", "true\npre-commit run",
+                     "set -eu\nset -eu\npre-commit run", "pre-commit run && true", "pre-commit run; exit 0",
+                     'pre-commit "run"', "pre-commit $mode", "pre-commit $(true)", "pre-commit run >log",
+                     "pre-commit run \\\n--all-files", "pre-commit run | cat", "pre-commit *"):
+            with self.subTest(body=body):
+                self.assertIsNone(factory_commit.precommit_selection(self.repo / "hook", b"#!/bin/sh\n" + body.encode()))
+
+    def test_legacy_retry_requires_original_config_and_positive_selection(self):
+        runtime, observed, attempts = self.refused_writer()
+        receipt = json.loads(self.args.receipt.read_bytes())
+        policy = receipt["commit_retry_evidence"]["hook_policy"]
+        # This is the complete historical field set. Selection was never recorded.
+        self.assertEqual(set(policy), {"git", "hook", "mode", "cache", "hook_sha256", "config_sha256"})
+        self.assertIsNone(policy["config_sha256"])
+        hook = Path(policy["hook"])
+        config = self.repo / ".pre-commit-config.yaml"
+        with patch.object(factory, "connect", return_value=self.rex), patch.object(factory, "status", return_value=observed):
+            def refuse(reason):
+                factory.save(self.args.receipt, receipt)
+                evidence = [self.path, self.args.receipt, self.args.events, self.repo / ".git/index"]
+                before = [path.read_bytes() for path in evidence]
+                with patch.object(factory_commit, "probe_precommit") as probe, self.assertRaisesRegex(factory.FactoryError, reason):
+                    factory.retry_writer_commit(self.path, "qa", runtime)
+                probe.assert_not_called()
+                self.assertFalse(attempts.exists())
+                self.assertFalse(self.args.receipt.with_suffix(".before-retry.json").exists())
+                self.assertEqual([path.read_bytes() for path in evidence], before)
+                self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+
+            del policy["config_sha256"]
+            refuse("policy changed")
+            hook.write_text("#!/bin/sh\n# pre-commit run\nexit 0\n")
+            policy.update(hook_sha256=hashlib.sha256(hook.read_bytes()).hexdigest(), config_sha256=None)
+            refuse("does not select a supported")
+            config.write_text("repos: []\n")
+            refuse("policy changed")  # Historical null proves absence.
+            policy["config_sha256"] = hashlib.sha256(config.read_bytes()).hexdigest()
+            refuse("does not select a supported")
+            config.unlink()
+            refuse("policy changed")
 
     def test_retry_refuses_unproven_policy_changed_hook_config_and_nested_ignored_output(self):
         preserved, observed, attempts = self.refused_writer()

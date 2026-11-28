@@ -4233,6 +4233,11 @@ def proven_failed_exit(record, assignment, observed):
             and observed["exit"]["exit_code"] != 0)
 
 
+SCANNER_UNAVAILABLE = "Secret scanner unavailable; inspect the retained staged tree and restore offline Gitleaks before another attempt"
+HOOK_CHANGED_INDEX = "Pre-commit changed its private index; inspect staged inputs before an explicit local commit"
+SPENT_COMMIT = "The commit attempt is spent. Preserve the checkout, index, HEAD, events, intent and both receipts"
+
+
 def _commit_in_snapshot(snapshot, frozen, digest):
     """Child of the lock owner, with -I -S and a fresh module table."""
     # Before 3.14, -S defers venv prefix resolution to site. Restore only
@@ -4258,9 +4263,16 @@ def _commit_in_snapshot(snapshot, frozen, digest):
         args._gitleaks = commit.scanner_binary(args)
         candidate = commit.commit_completed(args, receipt, receipt["repository_identity"])
     except (factory.FactoryError, OSError) as exc:
-        receipt.update(state="failed", error=str(exc))
+        error = str(exc)
+        # The measured commit implementation can predate this controller.
+        cause = error.removesuffix(commit.SANDBOX_HINT)
+        if cause == SCANNER_UNAVAILABLE:
+            error = f"Secret scanner unavailable. {SPENT_COMMIT} for inspection."
+        elif cause == HOOK_CHANGED_INDEX:
+            error = f"Pre-commit changed its private index. {SPENT_COMMIT} for inspection."
+        receipt.update(state="failed", error=error)
         factory.save(args.receipt, receipt)
-        print(exc, file=sys.stderr)
+        print(error, file=sys.stderr)
         return 1
     receipt.update(candidate=candidate, state="completed", error=None)
     factory.save(args.receipt, receipt)
@@ -4275,8 +4287,7 @@ def retry_writer_commit(path, assignment_id, runtime=None):
     runtime = Path(runtime).resolve() if runtime is not None else None
     record = load_task(path, persist_migration=False)
     assignment = record["assignments"].get(assignment_id)
-    spent = ("The commit attempt is spent. Preserve the checkout, index, HEAD, events, intent and both receipts. "
-             "Inspect the retry receipt for the recorded outcome.")
+    spent = SPENT_COMMIT + ". Inspect the retry receipt for the recorded outcome."
     if assignment and "commit_retry" in assignment:
         if assignment["result"] is None:
             try:
