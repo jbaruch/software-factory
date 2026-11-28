@@ -945,7 +945,44 @@ remains a separate explicit check.
 Native model commands follow the [execution policy](#execution-policy). Writers may
 start from an admitted subdirectory; source checks still use the worktree root.
 No changes produce no empty commit. Commit errors or lost responses preserve the
-intent and worktree for inspection; they never retry the native job or commit.
+intent and worktree for inspection. Factory checks the admitted hook bytes, mode
+and Git signing policy before staging.
+For a standard installed pre-commit hook, Factory checks its executable
+`INSTALL_PYTHON` or the PATH entry point the hook falls back to. It probes the
+selected runtime's version in the restricted callback profile before native spawn
+and before staging. On preflight refusal, repair the selected Python environment
+or restore the fallback entry point on PATH, then repeat the launch with an unused
+assignment ID.
+
+If the native Codex writer already completed and its tool failed before staging,
+use the original assignment ID and Python. Point the recovery-capable controller
+at the original state directory. If the original installation moved, supply the
+locally unpacked runtime directory containing its original Python sources and
+`config/scanner.json`. Omit `--original-runtime` when those files remain at
+their launch path.
+
+```sh
+PATH="/path/to/pre-commit-venv/bin:$PATH" /path/to/original/python skills/factory/runtime/factory.py \
+  --state-dir /path/to/original/state retry-commit --task example --id writer-1 \
+  --original-runtime /path/to/preserved/skill/runtime
+```
+
+Factory authenticates a private copy under the frozen launch path, verifies the
+original hook, Git configuration, scanner pin, worktree contents, index and
+parent, and executes that copy's commit implementation. Legacy failures without
+this evidence require inspection. Recovery uses Git to derive a temporary reference
+tree from the verified source bytes and modes. The staged paths, blobs and modes
+must match that tree before the scanner, hook or commit can use them. A changed
+ignore rule that hides source prevents the commit. Recovery preserves ignored
+output and empty directories. If either prevents clean collection, inspect the
+retained checkout for an explicit local commit.
+
+Before its single attempt, Factory preserves the exact failed receipt beside
+the original as `*.before-retry.json` and records its SHA-256 and the failed Rex
+exit on the assignment. After a completed commit, `codex-collect` can finish
+offline, and `--from-writer` selects the strictly collected candidate. If the
+commit outcome is uncertain, inspect the receipt, index and HEAD. Keep both
+receipts and a recovery-aware reader for historical replay.
 The worker disables Python bytecode generation for its child and Git helpers. Other disposable
 test/build outputs belong outside the source checkout. This step never pushes,
 accepts the task or satisfies independent verification/release requirements.

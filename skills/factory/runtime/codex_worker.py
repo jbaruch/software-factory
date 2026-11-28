@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
@@ -609,6 +610,11 @@ def main(argv=None):
         receipt = asyncio.run(with_sigterm(execute(args)))
         if receipt["state"] != "completed":
             print("codex-worker: " + receipt["error"], file=sys.stderr)
+            if factory.retryable_commit(receipt, args) and receipt.get("commit_retry_evidence"):
+                task, _, key = args.job.partition("/")
+                command = [sys.executable, str(factory.ROOT / "factory.py"), "--state-dir", str(args.receipt.parent),
+                           "retry-commit", "--task", task, "--id", key]
+                print('After repairing pre-commit, run PATH="/path/to/pre-commit-venv/bin:$PATH" ' + shlex.join(command), file=sys.stderr)
             return 1
     except OSError:
         print("codex-worker: Cannot access execution artifacts; restore storage access/space and inspect the retained pane/attempt before retrying", file=sys.stderr)

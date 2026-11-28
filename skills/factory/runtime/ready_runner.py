@@ -372,6 +372,9 @@ class Runner:
         if record["admission"] is None or source is None:
             raise factory.FactoryError("--from-writer needs an admitted task and an existing writer assignment")
         harness = factory.local_launch_harness(source)
+        if (harness is None and "commit_retry" in source and source.get("native_collected") is True
+                and factory.launch_runtime(source) and factory.worker_hint(source["request"]["command"]) == "codex"):
+            harness = "codex"  # codex_evidence revalidates the recovered receipt and original exit below.
         if (source["state"] != "launched" or harness is None
                 or not factory.native_write_option(source["request"]["command"]) or source["result"] is None
                 or source["result"]["outcome"] != "completed"):
@@ -502,7 +505,8 @@ class Runner:
                             if observed["state"] == "failed" and assignment["result"] is None:
                                 # Eight nanoclaw tasks idled for hours on failed assignments that read as launched.
                                 phase["reason"] = FAILED_NEXT
-                            if observed["state"] in {"exited", "lost"}:
+                            if observed["state"] in {"exited", "lost"} or (
+                                    observed["state"] == "failed" and assignment.get("native_collected") is True):
                                 # A lost pane defers to the worker's own completed receipt.
                                 harness = None if assignment.get("native_collected") else factory.local_launch_harness(
                                     assignment, measure_runtime=measure_runtime)

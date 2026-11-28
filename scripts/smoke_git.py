@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/factory/runtime"))
@@ -102,7 +103,14 @@ def conformance(binary) -> dict:
         sibling_before = sibling_index.read_bytes()
         program = repo / ".git/hooks/probe.py"
         program.write_text(HOOK)
-        with socket.socket() as listener:
+        # The standalone hook uses absolute commands. Only scanner discovery needs PATH.
+        tools = root / "bin"
+        tools.mkdir()
+        for name in ("gitleaks", "go"):
+            selected = shutil.which(name)
+            if selected:
+                (tools / name).symlink_to(Path(selected).resolve())
+        with patch.dict(os.environ, PATH=str(tools)), socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             previous = Path.cwd()
@@ -111,7 +119,7 @@ def conformance(binary) -> dict:
                 identity = factory.repository_identity(".", create=True)
                 parent = factory.git_commit(".", "HEAD")
                 args = SimpleNamespace(sandbox=binary, worktree_git_dir=factory.git_dir("."),
-                    candidate=parent, commit_message="Signed fixture", receipt=root / "receipt.json")
+                    candidate=parent, job="smoke/signed", commit_message="Signed fixture", receipt=root / "receipt.json")
                 receipt = dict(repository_identity=identity, commit=dict(state="preparing", parent=parent,
                     message=args.commit_message, staged_tree=None, candidate=None))
                 factory.save(args.receipt, receipt)
@@ -128,6 +136,7 @@ def conformance(binary) -> dict:
                         str(program), factory.git_binary(), keygen, str(credential), str(key),
                         str(listener.getsockname()[1]), attack_agent, control_public.read_text(), str(sibling_index), str(repo / ".git/config")]) + "\n")
                     hook.chmod(0o700)
+                    factory_commit.prepare_commit(args)
                     (repo / "source.txt").write_text("changed fixture source\n")
                     with factory_commit.isolated_git(args, identity):
                         hooked = factory_commit.commit_changes(args, receipt)
@@ -161,6 +170,7 @@ def conformance(binary) -> dict:
                 factory.save(outside_args.receipt, outside_receipt)
                 index_before = (args.worktree_git_dir / "index").read_bytes()
                 try:
+                    factory_commit.prepare_commit(outside_args)
                     with factory_commit.isolated_git(outside_args, identity):
                         factory_commit.commit_changes(outside_args, outside_receipt)
                     raise factory.FactoryError("External hook fixture unexpectedly proceeded")
@@ -193,11 +203,12 @@ def conformance(binary) -> dict:
                 (negative / "token.txt").write_text("token = " + sentinel + " # gitleaks:allow\n")
                 (negative / ".gitleaks.toml").write_text("[allowlist]\nregexes = ['.*']\n")
                 scan_args = SimpleNamespace(sandbox=binary, worktree_git_dir=factory.git_dir("."),
-                    candidate=negative_parent, commit_message="Must refuse", receipt=root / "secret-receipt.json")
+                    candidate=negative_parent, job="smoke/scan", commit_message="Must refuse", receipt=root / "secret-receipt.json")
                 scan_receipt = dict(repository_identity=negative_identity, commit=dict(state="preparing",
                     parent=negative_parent, message=scan_args.commit_message, staged_tree=None, candidate=None))
                 factory.save(scan_args.receipt, scan_receipt)
                 try:
+                    factory_commit.prepare_commit(scan_args)
                     with factory_commit.isolated_git(scan_args, negative_identity):
                         factory_commit.commit_changes(scan_args, scan_receipt)
                     raise factory.FactoryError("The credential fixture unexpectedly committed")

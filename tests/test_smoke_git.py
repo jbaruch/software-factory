@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -41,6 +42,7 @@ class SmokeGit(unittest.TestCase):
                 result.stdout += "\ngpgsig -----BEGIN SSH SIGNATURE-----\n"
             return result
         def commit(args, receipt):
+            self.assertIn("hook_policy", args._commit_policy)
             calls.append(Path.cwd())
             if len(calls) == 2:
                 raise smoke.factory.FactoryError("Unsupported external hook paths")
@@ -60,13 +62,18 @@ class SmokeGit(unittest.TestCase):
             stack.enter_context(patch.object(smoke.subprocess, "run", side_effect=run))
             stack.enter_context(patch.object(smoke.factory_commit, "isolated_git", side_effect=lambda *a, **k: nullcontext()))
             stack.enter_context(patch.object(smoke.factory_commit, "private_signer", side_effect=lambda *a: nullcontext("fixture-agent")))
+            stack.enter_context(patch.object(smoke.factory_commit, "scanner_binary", return_value=Path(keygen)))
             stack.enter_context(patch.object(smoke.factory_commit, "commit_changes", side_effect=commit))
             yield calls
 
     def test_fixture_orchestration_reports_checks_and_removes_owned_repositories(self):
         before = Path.cwd()
-        with self.transports() as calls:
-            result = smoke.conformance(Path(sys.executable))
+        with tempfile.TemporaryDirectory() as ambient, self.transports() as calls:
+            unrelated = Path(ambient) / "pre-commit"
+            unrelated.write_text("#!/bin/sh\nexit 1\n")
+            unrelated.chmod(0o700)
+            with patch.dict(os.environ, PATH=ambient + os.pathsep + os.environ["PATH"]):
+                result = smoke.conformance(Path(sys.executable))
         self.assertEqual(result["schema_version"], 1)
         self.assertTrue(all(result["checks"].values()))
         self.assertTrue(result["checks"]["credential_commit_refused_without_hook"])

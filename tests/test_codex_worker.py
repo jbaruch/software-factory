@@ -153,6 +153,9 @@ class NativeResults(unittest.TestCase):
         self.shell_directories = []
         self.process = FakeProcess(events())
         self.git_scope = lambda *args, **kwargs: nullcontext()
+        self.probe = patch.object(factory_commit, "probe_precommit")
+        self.probe.start()
+        self.addCleanup(self.probe.stop)
         self.scans = []
         self.scan = lambda args, receipt, **kwargs: self.scans.append(receipt["commit"]["staged_tree"])
 
@@ -1294,10 +1297,16 @@ class NativeResults(unittest.TestCase):
         self.assertNotEqual(factory_commit.commit_policy(self.args, environment)["fingerprint"], before["fingerprint"])
 
     def test_precommit_grants_refuse_host_roots_and_source_overlap(self):
+        hook = self.repo / ".git/hooks/pre-commit"
+        hook.touch(mode=0o700)
+        self.assertEqual(factory.git_run(".", "config", "core.hooksPath", ".git/hooks").returncode, 0)
         tool = self.root / "precommit-venv"
         (tool / "bin").mkdir(parents=True)
         (tool / "pyvenv.cfg").write_text("Fixture environment\n")
         (tool / "bin/python").symlink_to(Path(sys.executable).resolve())
+        launcher = tool / "bin/pre-commit"
+        launcher.write_text(f"#!{tool.resolve()}/bin/python\n")
+        launcher.chmod(0o700)
         which = shutil.which
         def selected(name, *args, **kwargs):
             return str(tool / "bin/pre-commit") if name == "pre-commit" else which(name, *args, **kwargs)
@@ -1313,6 +1322,7 @@ class NativeResults(unittest.TestCase):
         (runtime / "lib/python3.99/os.py").write_text("Fixture standard library\n")
         executable = runtime / "bin/python"
         executable.write_text("Fixture interpreter\n")
+        executable.chmod(0o700)
         secret = self.root / "credential"
         secret.write_text("fixture credential sentinel\n")
         (runtime / "lib/libpython.so").symlink_to(secret)
@@ -1324,6 +1334,7 @@ class NativeResults(unittest.TestCase):
                     self.fail("A library symlink granted an unrelated credential")
         def home_launcher(name, *args, **kwargs):
             return str(self.root / "bin/pre-commit") if name == "pre-commit" else which(name, *args, **kwargs)
+        (self.root / "pyvenv.cfg").touch()
         with patch.object(worker.Path, "home", return_value=self.root), \
                 patch.object(worker.shutil, "which", side_effect=home_launcher):
             with self.assertRaisesRegex(factory.FactoryError, "dedicated tool/cache"):
@@ -2177,6 +2188,522 @@ class NativeResults(unittest.TestCase):
         with patch.object(factory, "status", return_value=dict(state="exited")):
             result = factory.collect_codex(self.path, "qa", self.rex, record, assignment)
         self.assertEqual(result["assignments"]["qa"]["result"]["candidate"], self.candidate)
+
+    def test_unsupported_precommit_refuses_before_spawn_only_for_active_hook(self):
+        self.writer()
+        hook = self.repo / ".git/hooks/pre-commit"
+        hook.write_text("#!/bin/sh\nexit 0\n")
+        hook.chmod(0o700)
+        bad = self.root / "tools/bin"
+        bad.mkdir(parents=True)
+        (bad / "pre-commit").touch(mode=0o700)
+        with patch.dict(os.environ, PATH=str(bad) + os.pathsep + os.environ["PATH"]):
+            self.assertEqual(factory.git_run(".", "config", "core.hooksPath", ".git/hooks").returncode, 0)
+            def refused(reason):
+                with self.assertRaisesRegex(factory.FactoryError, reason) as caught:
+                    self.execute()
+                self.assertIn('export PATH="/path/to/pre-commit-venv/bin:$PATH"', str(caught.exception))
+                self.assertIn("--id qa-repair", str(caught.exception))
+                self.assertFalse(self.spawns)
+                self.assertFalse(self.args.receipt.exists())
+            refused("Unsupported pre-commit installation")
+            (bad.parent / "pyvenv.cfg").touch()
+            (bad / "pre-commit").write_text(f"#!{bad.resolve()}/python\n")
+            refused("Python interpreter")
+            interpreter = self.root / "no-libraries/bin/python"
+            interpreter.parent.mkdir(parents=True)
+            interpreter.touch(mode=0o700)
+            (bad / "python").symlink_to(interpreter)
+            (bad / "pre-commit").write_text("#!/bin/sh\nexit 0\n")
+            refused("entry point")
+            (bad / "pre-commit").write_text(f"#!{bad.resolve()}/python\n")
+            refused("Python runtime")
+            self.assertFalse(self.spawns)
+            self.assertFalse(self.args.receipt.exists())
+            self.assertEqual(factory.git_run(".", "config", "core.hooksPath", "/dev/null").returncode, 0)
+            self.assertEqual(self.execute()["state"], "completed")
+
+    def refused_writer(self, sandbox=None, *, hook_exit=0, secret=False, ignored=False, disappear=False,
+                       external_ignore=None, stage_change=None, crlf=False):
+        """QA's disposable local hook and reaped stdout process. Only the explicit
+        conformance invocation supplies an installed Codex sandbox and scanner."""
+        self.writer()
+        if sandbox:
+            self.probe.stop()
+        hook = self.repo / ".git/hooks/pre-commit"
+        denied = self.repo / ".git/forbidden-hook-write"
+        confinement = f"if (echo leak > {shlex.quote(str(denied))}) 2>/dev/null; then exit 89; fi\n" if sandbox else ""
+        hook.write_text("#!/bin/sh\nset -eu\npre-commit --version\n" + confinement + f"exit {hook_exit}\n")
+        hook.chmod(0o700)
+        self.assertEqual(factory.git_run(".", "config", "core.hooksPath", ".git/hooks").returncode, 0)
+        (self.repo / ".gitignore").write_text("cache/\n")
+        self.assertEqual(factory.git_run(".", "add", ".gitignore").returncode, 0)
+        self.assertEqual(factory.git_run(".", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Base").returncode, 0)
+        self.candidate = factory.git_commit(".", "HEAD")
+        if external_ignore:
+            self.assertEqual(factory.git_run(".", "config", "core.excludesFile", str(external_ignore)).returncode, 0)
+        installed = self.root.resolve() / "installation/runtime"
+        shutil.copytree(factory.ROOT, installed, ignore=shutil.ignore_patterns("__pycache__"))
+        measured = installed / "factory_commit.py"
+        attempts = self.root / "commit-count"
+        # A distinct admitted implementation makes controller substitution observable.
+        with measured.open("a") as stream:
+            scan = "unexpected_scan" if stage_change else "lambda *a, **kw: None"
+            stream.write(f"""
+original_commit = commit_completed
+def commit_completed(args, receipt, identity):
+    with Path({str(attempts)!r}).open("a") as counter:
+        counter.write("commit\\n")
+    return original_commit(args, receipt, identity{"" if sandbox else ", git_scope=lambda *a, **kw: nullcontext(), scan=" + scan})
+""")
+            if not sandbox:
+                stream.write("def scanner_binary(args):\n    return Path(sys.executable)\ndef probe_precommit(*args):\n    pass\n")
+            if stage_change:
+                # Instrument the admitted fixture runtime so the real retry child
+                # stages a transient edit and sees the restored source on return.
+                stream.write(f"""
+def unexpected_scan(*args, **kwargs):
+    raise AssertionError("Staged mismatch reached the scanner")
+run_git = factory.git_run
+def git_at_stage(repository, *command, **options):
+    if command[-4:] != ("add", "--all", "--", "."):
+        return run_git(repository, *command, **options)
+    source = Path("feature.py")
+    data, mode = source.read_bytes(), source.stat().st_mode
+    if {stage_change!r} == "mode":
+        source.chmod(0o755)
+    else:
+        source.write_bytes(b"answer = 43\\n")
+    try:
+        return run_git(repository, *command, **options)
+    finally:
+        source.write_bytes(data)
+        source.chmod(mode)
+factory.git_run = git_at_stage
+""")
+        with patch.object(factory, "ROOT", installed):
+            record, assignment = self.launch_assignment(sandbox or sys.executable, write=True,
+                commit_message=self.args.commit_message, execute=False)
+        preserved = installed.rename(self.root / "preserved")
+        tool = self.root.resolve() / "hook-tool"
+        subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", "--without-pip", tool], check=True)
+        script = tool / "bin/pre-commit"
+        script.write_text(f"#!{tool}/bin/python\n" + ("from pre_commit.main import main\nraise SystemExit(main())\n"
+                          if sandbox else "print('fixture')\n"))
+        script.chmod(0o700)
+        search = str(script.parent) + os.pathsep + os.environ["PATH"]
+        if disappear:
+            # Leave no second entry point behind when the admitted tool disappears.
+            search = str(script.parent)
+            for name in ("gitleaks", "go", "git"):
+                found = shutil.which(name)
+                if found:
+                    (script.parent / name).symlink_to(Path(found).resolve())
+        environment = patch.dict(os.environ, PATH=search)
+        environment.start()
+        self.addCleanup(environment.stop)
+        payload = "".join(json.dumps(event) + "\n" for event in events("completed"))
+
+        async def spawn(*command, **options):
+            self.spawns.append(command)
+            (self.repo / "feature.py").write_text("answer = 42\n" if not secret else
+                "value = 'ghp_" + hashlib.sha256(b"recovery scan fixture").hexdigest()[:36] + "'\n")
+            if crlf:
+                (self.repo / "feature.py").write_bytes(b"answer = 42\r\n")
+                (self.repo / "feature.py").chmod(0o755)
+            if ignored:
+                (self.repo / "cache/nested").mkdir(parents=True)
+                (self.repo / "cache/nested/output").write_text("writer output")
+                # Git reports an ignored nested repository as one directory to discard.
+                subprocess.run(["git", "init", "-q", str(self.repo / "cache/nested")], check=True)
+                (self.repo / "empty").mkdir()
+            missing.rename(tool / "unavailable")
+            return await asyncio.create_subprocess_exec(sys.executable, "-c", f"print({payload!r},end='')",
+                stdin=subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, start_new_session=True)
+        missing = script if disappear else tool / "pyvenv.cfg"
+        with redirect_stdout(StringIO()):
+            receipt = asyncio.run(worker.execute(self.args, spawn=spawn, git_scope=factory_commit.isolated_git,
+                scan=factory_commit.scan_staged if sandbox else self.scan))
+        self.assertEqual(receipt["error"], "Unsupported pre-commit installation: restore its admitted entry point on PATH"
+                         if disappear else factory_commit.UNSUPPORTED_PRECOMMIT)
+        self.assertTrue(factory.retryable_commit(receipt, self.args))
+        self.assertEqual(receipt["commit"]["state"], "preparing")
+        (tool / "unavailable").rename(missing)
+        observed = dict(state="failed", role="backend", block_id=assignment["block_id"], window_id=assignment["window_id"],
+                        session_id=record["session_id"], exit={"exit_code": 1})
+        return preserved, observed, attempts
+
+    def recover_and_route(self, sandbox=None):
+        import integration
+        import ready_runner
+        preserved, observed, attempts = self.refused_writer(sandbox)
+        # Noncanonical whitespace ensures the backup is exact native bytes.
+        raw = self.args.receipt.read_bytes().replace(b"\n", b"\r\n")
+        self.args.receipt.write_bytes(raw)
+        events_before = self.args.events.read_bytes()
+        before = factory.load_task(self.path)
+        with patch.object(factory, "connect", return_value=self.rex), patch.object(factory, "status", return_value=observed):
+            module = preserved / "factory_commit.py"
+            code = module.read_bytes()
+            module.write_bytes(b"raise AssertionError('unauthenticated module executed')\n" + code)
+            with self.assertRaisesRegex(factory.FactoryError, "frozen launch digest"):
+                factory.retry_writer_commit(self.path, "qa", preserved)
+            module.write_bytes(code)
+            with self.assertRaisesRegex(factory.FactoryError, "frozen launch digest"):
+                factory.retry_writer_commit(self.path, "qa")
+            self.assertEqual(self.args.receipt.read_bytes(), raw)
+            self.assertFalse(attempts.exists())
+            # Replace the supplied source after measurement. Execution must use the private snapshot.
+            save = factory.save
+            def save_intent(path, value, **options):
+                save(path, value, **options)
+                if path == self.args.receipt and "before_commit_retry" in value:
+                    self.assertFalse(attempts.exists())
+                    self.assertEqual(path.with_suffix(".before-retry.json").read_bytes(), raw)
+                    intent = factory.load_task(self.path)["assignments"]["qa"]["commit_retry"]
+                    self.assertEqual(intent, dict(observed=observed, original=hashlib.sha256(raw).hexdigest()))
+                    module.write_bytes(b"raise AssertionError('unmeasured commit code executed')\n")
+            # Lose collection after the real commit, exactly at the reported boundary.
+            with patch.object(factory, "save", side_effect=save_intent), patch.object(
+                    factory, "collect_codex", side_effect=factory.FactoryError("pane lost")):
+                with self.assertRaisesRegex(factory.FactoryError, "pane lost"):
+                    factory.retry_writer_commit(self.path, "qa", preserved)
+        self.assertEqual(self.args.receipt.with_suffix(".before-retry.json").read_bytes(), raw)
+        committed = self.args.receipt.read_bytes()
+        self.assertIsNone(factory.load_task(self.path)["assignments"]["qa"]["result"])
+        with self.assertRaisesRegex(factory.FactoryError, "unused attempt"):
+            factory.retry_writer_commit(self.path, "qa", preserved)
+        candidate = factory.git_commit(".", "HEAD")
+        self.assertNotEqual(candidate, self.candidate)
+        self.assertEqual(factory.git_commit(".", "HEAD^"), self.candidate)
+        self.assertEqual(factory.git_run(".", "show", "HEAD:feature.py").stdout, "answer = 42\n")
+        with patch.object(factory, "connect", side_effect=AssertionError("Rex is offline")), redirect_stdout(StringIO()):
+            for _ in range(2):
+                self.assertEqual(factory.main(["--state-dir", str(self.path.parent), "codex-collect",
+                                              "--task", "task", "--id", "qa"]), 0)
+        record = factory.load_task(self.path)
+        assignment = record["assignments"]["qa"]
+        self.assertEqual(assignment["commit_retry"]["observed"], observed)
+        self.assertEqual(assignment["result"]["candidate"], candidate)
+        self.assertEqual(factory.task_view(record)["allowances"], factory.task_view(before)["allowances"])
+        self.assertEqual(integration.collected_native("qa", record, assignment, current=False, observe_exit=False)[2]["candidate"], candidate)
+        backup = self.args.receipt.with_suffix(".before-retry.json")
+        backup.write_bytes(raw + b" ")
+        with self.assertRaisesRegex(factory.FactoryError, "original native receipt changed"):
+            integration.collected_native("qa", record, assignment, current=False, observe_exit=False)
+        backup.write_bytes(raw)
+        unproven = {**assignment, "commit_retry": None}
+        with self.assertRaisesRegex(factory.FactoryError, "original failed Rex observation"):
+            integration.collected_native("qa", record, unproven, current=False, observe_exit=False)
+        historical = dict(assignment)
+        del historical["commit_retry"]
+        old = json.loads(committed)
+        old["before_commit_retry"] = {key: json.loads(raw)[key] for key in ("state", "error", "candidate", "commit")}
+        old.pop("commit_retry_evidence")
+        captured = dict(receipt=json.dumps(old), brief=self.args.brief.read_text(), events=events_before.decode())
+        self.assertEqual(integration.collected_native("qa", record, historical, current=False, observe_exit=False,
+                                                     captured=captured)[2]["candidate"], candidate)
+        runner = ready_runner.Runner.__new__(ready_runner.Runner)
+        runner.from_writer, runner.rex, runner.server = "qa", sys.executable, "unix:///test.sock"
+        runner.supplied_plan = {"jobs": [{"task": "task", "id": "verifier"}]}
+        with patch.object(factory, "connect", return_value=self.rex), patch.object(factory, "status", return_value={"state":"lost"}):
+            self.assertEqual(runner.writer_target(self.path, before["inputs"])[2]["candidate"], candidate)
+        with self.assertRaises(factory.FactoryError):
+            factory.retry_writer_commit(self.path, "qa", preserved)
+        self.assertEqual(self.args.events.read_bytes(), events_before)
+        self.assertEqual(self.args.receipt.read_bytes(), committed)
+        self.assertEqual(attempts.read_text().splitlines(), ["commit"])
+        self.assertEqual(len(self.spawns), 1)
+
+    def test_retry_completed_writer_commit_uses_original_events_index_and_hook(self):
+        self.recover_and_route()
+
+    def test_refused_retry_preserves_legacy_task_and_native_receipt(self):
+        runtime, _, attempts = self.refused_writer()
+        task = json.loads(self.path.read_bytes())
+        task["schema_version"] = 10
+        task.pop("acceptance", None)
+        assignment = task["assignments"]["qa"]
+        del assignment["interpreter"], assignment["native_launch"]
+        raw = json.dumps(task, indent=3).replace("\n", "\r\n").encode()
+        receipt = self.args.receipt.read_bytes()
+        index = (self.repo / ".git/index").read_bytes()
+        with patch.object(factory, "connect", side_effect=AssertionError("Rex contacted on refusal")):
+            for cli in (True, False):
+                with self.subTest(cli=cli):
+                    self.path.write_bytes(raw)
+                    if cli:
+                        error = StringIO()
+                        with redirect_stderr(error):
+                            self.assertEqual(factory.main(["--state-dir", str(self.root), "retry-commit",
+                                "--task", "task", "--id", "qa", "--original-runtime", str(runtime)]), 1)
+                        self.assertIn("verified original launch digest", error.getvalue())
+                    else:
+                        with self.assertRaisesRegex(factory.FactoryError, "verified original launch digest"):
+                            factory.retry_writer_commit(self.path, "qa", runtime)
+                    self.assertEqual(self.path.read_bytes(), raw)
+                    self.assertEqual(self.args.receipt.read_bytes(), receipt)
+                    self.assertEqual((self.repo / ".git/index").read_bytes(), index)
+                    self.assertFalse(self.args.receipt.with_suffix(".before-retry.json").exists())
+                    self.assertFalse(attempts.exists())
+
+    def check_retry_stage_change(self, change):
+        runtime, observed, attempts = self.refused_writer(stage_change=change, hook_exit=17)
+        original = self.args.receipt.read_bytes()
+        with patch.object(factory, "connect", return_value=self.rex), patch.object(factory, "status", return_value=observed):
+            with self.assertRaisesRegex(factory.FactoryError, "Staged source differs from the retained writer tree"):
+                factory.retry_writer_commit(self.path, "qa", runtime)
+            with self.assertRaisesRegex(factory.FactoryError, "unused attempt"):
+                factory.retry_writer_commit(self.path, "qa", runtime)
+        self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+        self.assertEqual(self.args.receipt.with_suffix(".before-retry.json").read_bytes(), original)
+        self.assertEqual(json.loads(self.args.receipt.read_bytes())["commit"]["state"], "preparing")
+        self.assertEqual((self.repo / "feature.py").read_bytes(), b"answer = 42\n")
+        self.assertFalse(os.access(self.repo / "feature.py", os.X_OK))
+        self.assertEqual(factory.git_run(".", "show", ":feature.py").stdout, "answer = 43\n" if change == "bytes" else "answer = 42\n")
+        self.assertTrue(factory.git_run(".", "ls-files", "--stage", "feature.py").stdout.startswith(
+            "100755 " if change == "mode" else "100644 "))
+        self.assertEqual(attempts.read_text().splitlines(), ["commit"])
+        self.assertEqual(len(self.spawns), 1)
+
+    def test_retry_refuses_transient_staged_bytes(self):
+        self.check_retry_stage_change("bytes")
+
+    def test_retry_refuses_transient_staged_mode(self):
+        self.check_retry_stage_change("mode")
+
+    def test_retry_checks_each_private_index_before_use(self):
+        self.writer()
+        path = self.repo / "feature.py"
+        path.write_bytes(b"answer = 42\n")
+        self.assertEqual(factory.git_run(".", "add", "feature.py").returncode, 0)
+        tree = factory.git_run(".", "write-tree").stdout.strip()
+        run = subprocess.run
+        def transport(command, **options):
+            if len(command) > 1 and command[1] == "sandbox":
+                command = command[command.index("--") + 1:]
+            return run(command, **options)
+        with patch.object(factory.subprocess, "run", side_effect=transport):
+            for signing in (False, True):
+                with self.subTest(signing=signing):
+                    self.assertEqual(factory.git_run(".", "update-index", "--chmod=-x", "feature.py").returncode, 0)
+                    with factory_commit.isolated_git(self.args, self.identity, signing=signing,
+                                                     read_only=not signing, staged_tree=tree):
+                        run(["git", "update-index", "--chmod=+x", "feature.py"], check=True)
+                        self.assertEqual(factory.git_run(".", "write-tree").stdout.strip(), tree)
+                    with self.assertRaisesRegex(factory.FactoryError, "Staged source differs"):
+                        with factory_commit.isolated_git(self.args, self.identity, signing=signing,
+                                                         read_only=not signing, staged_tree=tree):
+                            self.fail("Unverified index reached the hook or commit")
+
+    def test_retry_stages_with_git_clean_conversion_and_filemode_policy(self):
+        (self.repo / ".git/info/attributes").write_text("feature.py text eol=lf\n")
+        self.assertEqual(factory.git_run(".", "config", "core.fileMode", "false").returncode, 0)
+        self.refused_writer(crlf=True)
+        original = self.args.receipt.read_bytes()
+        receipt = {**json.loads(original), "before_commit_retry": hashlib.sha256(original).hexdigest()}
+        factory_commit.commit_changes(self.args, receipt, git_scope=self.git_scope, scan=self.scan)
+        self.assertEqual(receipt["commit"]["state"], "created")
+        self.assertEqual(factory.git_commit(".", "HEAD^"), self.candidate)
+        self.assertEqual(factory.git_run_bytes(".", "show", "HEAD:feature.py").stdout, b"answer = 42\n")
+        self.assertTrue(factory.git_run(".", "ls-tree", "HEAD", "feature.py").stdout.startswith("100644 "))
+        self.assertEqual((self.repo / "feature.py").read_bytes(), b"answer = 42\r\n")
+        self.assertEqual(self.scans, [receipt["commit"]["staged_tree"]])
+
+    def test_retry_refuses_unproven_policy_changed_hook_config_and_nested_ignored_output(self):
+        preserved, observed, attempts = self.refused_writer(ignored=True)
+        raw = self.args.receipt.read_bytes()
+        receipt = json.loads(raw)
+        hook = self.repo / ".git/hooks/pre-commit"
+        content = hook.read_bytes()
+        which = shutil.which
+        with patch.object(factory, "connect", return_value=self.rex), patch.object(factory, "status", return_value=observed):
+            def refuse(reason):
+                with self.assertRaisesRegex(factory.FactoryError, reason):
+                    factory.retry_writer_commit(self.path, "qa", preserved)
+                self.assertFalse(attempts.exists())
+                self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+                self.assertEqual(factory.git_run(".", "diff", "--cached", "--quiet").returncode, 0)
+            for changes in ({"error": "unknown staging effect"}, {"exit_code": False},
+                            {"commit": {**receipt["commit"], "staged_tree": self.candidate}},
+                            {"report": {"outcome": "completed", "artifacts": ["changed"]}},
+                            {"native_process": {**receipt["native_process"], "pid": os.getpid()}},
+                            {"commit_retry_evidence": None}):
+                factory.save(self.args.receipt, {**receipt, **changes})
+                refuse("pre-staging|original events|stopped native|unproven")
+            self.args.receipt.write_bytes(raw)
+            with patch.object(factory, "status", return_value={"state":"lost"}):
+                refuse("not exited")
+            with patch.object(factory_commit.shutil, "which", side_effect=lambda name, **options:
+                    None if name == "pre-commit" else which(name, **options)):
+                refuse("restore its admitted entry point")
+            with patch.dict(os.environ, PRE_COMMIT_HOME=str(self.root / "other-cache/pre-commit")):
+                refuse("policy changed")
+            hook.chmod(0o600)
+            refuse("policy changed")
+            hook.chmod(0o700)
+            hook.write_bytes(content + b"\n")
+            refuse("policy changed")
+            hook.write_bytes(content)
+            self.assertEqual(factory.git_run(".", "config", "commit.gpgsign", "true").returncode, 0)
+            refuse("signing")
+            self.assertEqual(factory.git_run(".", "config", "commit.gpgsign", "false").returncode, 0)
+            refuse("preserves ignored output and empty directories")
+            self.assertTrue((self.repo / "empty").is_dir())
+            self.assertEqual((self.repo / "cache/nested/output").read_text(), "writer output")
+            nested = self.repo / "cache/nested/external"
+            nested.write_text("external output")
+            refuse("files changed")
+            self.assertEqual(nested.read_text(), "external output")
+            config = self.repo / ".pre-commit-config.yaml"
+            config.write_text("repos: []\n")
+            refuse("policy changed")
+            self.assertEqual(self.args.receipt.read_bytes(), raw)
+
+    def test_retry_refuses_changed_git_exclusions_without_consuming_attempt(self):
+        external = self.root / "git-ignore"
+        external.touch()
+        runtime, observed, attempts = self.refused_writer(external_ignore=external)
+        receipt = self.args.receipt.read_bytes()
+        index = (self.repo / ".git/index").read_bytes()
+        source = self.repo / "feature.py"
+        with patch.object(factory, "connect", return_value=self.rex), patch.object(factory, "status", return_value=observed):
+            for exclude in (self.repo / ".git/info/exclude", external):
+                with self.subTest(exclude=exclude):
+                    previous = exclude.read_bytes()
+                    exclude.write_bytes(previous + b"\nfeature.py\n")
+                    with self.assertRaisesRegex(factory.FactoryError, "Git ignore scope"):
+                        factory.retry_writer_commit(self.path, "qa", runtime)
+                    self.assertEqual(source.read_text(), "answer = 42\n")
+                    self.assertEqual(self.args.receipt.read_bytes(), receipt)
+                    self.assertEqual((self.repo / ".git/index").read_bytes(), index)
+                    self.assertFalse(attempts.exists())
+                    self.assertNotIn("commit_retry", factory.load_task(self.path)["assignments"]["qa"])
+                    exclude.write_bytes(previous)
+
+    def test_retry_cannot_commit_an_edit_hidden_between_verification_and_git_add(self):
+        self.refused_writer()
+        raw = self.args.receipt.read_bytes()
+        receipt = {**json.loads(raw), "before_commit_retry": hashlib.sha256(raw).hexdigest()}
+        git_run = factory.git_run
+        def change_exclusion(repository, *command, **options):
+            if "add" in command:
+                (self.repo / ".git/info/exclude").write_text("feature.py\n")
+            return git_run(repository, *command, **options)
+        with patch.object(factory, "git_run", side_effect=change_exclusion):
+            with self.assertRaisesRegex(factory.FactoryError, "Staged source differs"):
+                factory_commit.commit_changes(self.args, receipt, git_scope=self.git_scope, scan=self.scan)
+        self.assertEqual(self.scans, [])
+        self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+        self.assertEqual((self.repo / "feature.py").read_text(), "answer = 42\n")
+
+    def test_retry_preserves_a_new_nested_file_after_the_last_file_check(self):
+        self.refused_writer(ignored=True)
+        receipt = json.loads(self.args.receipt.read_text())
+        receipt["before_commit_retry"] = hashlib.sha256(self.args.receipt.read_bytes()).hexdigest()
+        walk = os.walk
+        late = self.repo / "cache/nested/new/output"
+        def after_walk(*args, **kwargs):
+            yield from walk(*args, **kwargs)
+            if kwargs.get("topdown", True):
+                late.parent.mkdir()
+                late.write_text("concurrent output")
+        index = (self.repo / ".git/index").read_bytes()
+        listed = factory.git_run(".", "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "--ignored")
+        self.assertIn("!! cache/nested/", listed.stdout.splitlines())
+        with patch.object(factory_commit.os, "walk", side_effect=after_walk):
+            try:
+                with self.assertRaisesRegex(factory.FactoryError, "preserves ignored output"):
+                    factory_commit.commit_changes(self.args, receipt, git_scope=self.git_scope, scan=self.scan)
+            finally:
+                self.assertTrue(late.is_file(), "recovery removed output created after the last file check")
+        self.assertEqual(late.read_text(), "concurrent output")
+        self.assertEqual((self.repo / "cache/nested/output").read_text(), "writer output")
+        self.assertTrue((self.repo / "empty").is_dir())
+        self.assertEqual((self.repo / ".git/index").read_bytes(), index)
+        self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+
+    def first_commit_policy_drift(self, change):
+        self.writer()
+        hook = self.repo / ".git/hooks/pre-commit"
+        effect = self.root / "hook-ran"
+        hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(effect))}\n")
+        hook.chmod(0o700)
+        self.assertEqual(factory.git_run(".", "config", "core.hooksPath", ".git/hooks").returncode, 0)
+        if change == "signing":
+            self.assertEqual(factory.git_run(".", "config", "gpg.format", "ssh").returncode, 0)
+            self.assertEqual(factory.git_run(".", "config", "commit.gpgsign", "true").returncode, 0)
+        original = self.spawn
+        async def drift(*command, **options):
+            result = await original(*command, **options)
+            if change == "signing":
+                self.assertEqual(factory.git_run(".", "config", "commit.gpgsign", "false").returncode, 0)
+            elif change == "remove":
+                hook.unlink()
+            elif change == "mode":
+                hook.chmod(0o600)
+            else:
+                hook.write_text(hook.read_text() + "# changed\n")
+            return result
+        self.spawn = drift
+        index = self.repo / ".git/index"
+        before = index.read_bytes() if index.exists() else None
+        receipt = self.execute()
+        self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+        self.assertEqual(index.read_bytes() if index.exists() else None, before)
+        self.assertFalse(effect.exists())
+        self.assertEqual(self.scans, [])
+        self.assertIn("policy changed before staging", receipt["error"])
+        self.assertNotIn("commit_retry_evidence", receipt)
+
+    def test_first_commit_refuses_changed_hook_mode(self):
+        self.first_commit_policy_drift("mode")
+
+    def test_first_commit_refuses_changed_hook_bytes(self):
+        self.first_commit_policy_drift("bytes")
+
+    def test_first_commit_refuses_removed_hook(self):
+        self.first_commit_policy_drift("remove")
+
+    def test_first_commit_refuses_disabled_signing(self):
+        self.first_commit_policy_drift("signing")
+
+    def test_standalone_hook_without_a_path_tool_still_runs(self):
+        self.writer()
+        hook = self.repo / ".git/hooks/pre-commit"
+        effect = self.root / "hook-ran"
+        script = hook.with_name("local-check.sample")
+        script.write_text(f"#!/bin/sh\necho checked > {shlex.quote(str(effect))}\n")
+        script.chmod(0o700)
+        hook.symlink_to(script.name)
+        self.assertEqual(factory.git_run(".", "config", "core.hooksPath", ".git/hooks").returncode, 0)
+        with patch.dict(os.environ, PATH=str(self.root)):
+            self.assertIsNone(shutil.which("pre-commit"))
+            receipt = self.execute()
+        self.assertEqual(receipt["state"], "completed", receipt["error"])
+        self.assertEqual(effect.read_text(), "checked\n")
+
+    def test_retry_refuses_moved_source_index_head_and_reset_evidence(self):
+        preserved, observed, attempts = self.refused_writer()
+        raw = self.args.receipt.read_bytes()
+        with patch.object(factory, "connect", return_value=self.rex), patch.object(factory, "status", return_value=observed):
+            marker = factory.reset_patch(self.args.receipt)
+            marker.touch()
+            with self.assertRaisesRegex(factory.FactoryError, "retained edits"):
+                factory.retry_writer_commit(self.path, "qa", preserved)
+            marker.unlink()
+            (self.repo / "feature.py").write_text("external edit\n")
+            with self.assertRaisesRegex(factory.FactoryError, "files changed"):
+                factory.retry_writer_commit(self.path, "qa", preserved)
+            self.assertEqual(factory.git_run(".", "add", "feature.py").returncode, 0)
+            with self.assertRaisesRegex(factory.FactoryError, "index changed"):
+                factory.retry_writer_commit(self.path, "qa", preserved)
+            self.assertEqual(factory.git_run(".", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "External commit").returncode, 0)
+            with self.assertRaisesRegex(factory.FactoryError, "original physical writer checkout"):
+                factory.retry_writer_commit(self.path, "qa", preserved)
+        self.assertFalse(attempts.exists())
+        self.assertEqual(self.args.receipt.read_bytes(), raw)
+        self.assertEqual(len(self.spawns), 1)
 
     def test_factory_writer_collection_binds_the_produced_commit_without_approving_it(self):
         self.writer()
