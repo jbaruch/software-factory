@@ -1143,9 +1143,14 @@ def worktree_mutation_lock(repository, identity, *, wait=False):
     import go_cache
 
     common = Path(identity["common_dir"])
-    with go_cache.inode_lock(common, wait=wait) as fd:
-        if repository_identity(repository) != identity or not os.path.samestat(os.fstat(fd), common.lstat()):
-            raise FactoryError("Repository changed before worktree mutation; restore the admitted Git directory")
+    with ExitStack() as lock:
+        try:
+            fd = lock.enter_context(go_cache.inode_lock(common, wait=wait))
+            if repository_identity(repository) != identity or not os.path.samestat(os.fstat(fd), common.lstat()):
+                raise FactoryError("Repository changed before worktree mutation; restore the admitted Git directory")
+        except OSError as exc:
+            raise FactoryError(f"Could not lock or validate the Git common directory at {common}: {exc}. "
+                               "Restore Git common-directory access and inspect the retained checkout before retrying.") from exc
         yield fd
 
 
@@ -1966,7 +1971,12 @@ def release_worktree(path, *, lock_fds: tuple[int, ...]):
             outcome = dict(task=record["task"], worktree=str(destination), branch=item["request"]["branch"],
                            head=None, already_released=True)
             if os.path.lexists(receipt_path) or not os.path.lexists(intent_path):
-                sync_parent(receipt_path)
+                try:
+                    sync_parent(receipt_path)
+                except OSError as exc:
+                    raise FactoryError(f"Could not confirm durability of the release completion receipt at {receipt_path}: {exc}. "
+                                       "Restore owner-store access or free space, preserve the completion receipt and the "
+                                       "observed endpoint state, and retry the identical release readback.") from exc
                 release_proof(receipt_path, record)
             else:
                 intent = read_release_intent(intent_path, record)

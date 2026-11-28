@@ -217,8 +217,9 @@ class WorktreeProvisioning(ProvisionedRepository):
 
         return patch.object(os, "fsync", fault)
 
-    def retry_terminal_sync(self, phase):
+    def retry_terminal_sync(self, phase, admin):
         receipt = self.release_intent if phase == "absent" else self.release_receipt
+        release = ("release-worktree", "--task", "fixture")
         with patch.object(factory, "provisioning_git", wraps=factory.provisioning_git) as git:
             if phase == "absent":
                 original = receipt.read_bytes()
@@ -230,22 +231,35 @@ class WorktreeProvisioning(ProvisionedRepository):
                     if phase == "absent":
                         self.assert_absence_intent_error("owner directory fsync")
                     else:
-                        code, output, error = self.cli("release-worktree", "--task", "fixture")
+                        code, output, error = self.cli(*release)
                         self.assertEqual(code, 1)
                         self.assertEqual(output, "")
                         self.assertIn("owner directory fsync", error)
+                        if attempt == 0:
+                            self.assertIn("Git removed the worktree but receipt publication failed", error)
+                        else:
+                            self.assertNotIn("receipt publication failed", error)
+                            for detail in (str(receipt), "Could not confirm durability of the release completion receipt",
+                                           "Restore owner-store access or free space", "preserve the completion receipt",
+                                           "observed endpoint state", "retry the identical release readback"):
+                                with self.subTest(detail=detail):
+                                    self.assertIn(detail, error)
                     if attempt == 0:
                         visible = receipt.read_bytes()
                     self.assertEqual(receipt.read_bytes(), visible)
+                    self.assertFalse(os.path.lexists(self.destination))
+                    self.assertFalse(os.path.lexists(admin))
             if phase == "absent":
                 self.assertEqual(json.loads(visible)["phase"], phase)
             else:
                 self.assertEqual(json.loads(visible)["schema_version"], 2)
-            code, output, error = self.cli("release-worktree", "--task", "fixture")
+            code, output, error = self.cli(*release)
             self.assertEqual(code, 0, error)
             removals = [call for call in git.call_args_list if call.args[1:3] == ("worktree", "remove")]
             self.assertEqual(len(removals), 0 if phase == "absent" else 1)
         self.assertEqual(receipt.read_bytes(), visible)
+        self.assertFalse(os.path.lexists(self.destination))
+        self.assertFalse(os.path.lexists(admin))
         return json.loads(output)
 
     def assert_absence_intent_error(self, cause):
@@ -308,9 +322,11 @@ class WorktreeProvisioning(ProvisionedRepository):
 
     def test_release_retries_completion_receipt_directory_sync(self):
         self.provision()
+        admin = factory.git_dir(self.destination)
         with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}):
-            again = self.retry_terminal_sync("released")
-        self.assertTrue(again["already_released"])
+            again = self.retry_terminal_sync("released", admin)
+        self.assertEqual(again, dict(task="fixture", worktree=str(self.destination), branch="factory/fixture/backend",
+                                     head=None, already_released=True))
 
     def test_release_git_keeps_task_and_admin_locks_after_parent_sigkill(self):
         line = "release-fixture"
@@ -446,6 +462,41 @@ with patch.object(subprocess, "Popen", trace_remove), patch.object(go_cache, "pr
                 factory.release_proof(self.release_receipt, factory.load_task(self.path))
         self.assertEqual(self.path.read_bytes(), owner)
         self.assertEqual(self.git("rev-parse", intent["branch"]), intent["checkout"]["head"])
+
+    def test_worktree_mutation_lock_closes_descriptor_on_validation_error(self):
+        identity = factory.repository_identity(self.repo)
+        common = Path(identity["common_dir"])
+        cause = OSError(errno.EIO, "repository identity fixture")
+        open_fd = os.open
+        descriptors = []
+
+        def capture_open(path, *args, **kwargs):
+            fd = open_fd(path, *args, **kwargs)
+            if path == common:
+                descriptors.append(fd)
+            return fd
+
+        try:
+            with patch.object(os, "open", capture_open), patch.object(factory, "repository_identity", side_effect=cause):
+                with self.assertRaises(factory.FactoryError) as raised, factory.worktree_mutation_lock(self.repo, identity):
+                    self.fail("Validation failure did not prevent the mutation")
+        finally:
+            fd, = descriptors
+            with self.assertRaises(OSError) as closed:
+                os.fstat(fd)
+            self.assertEqual(closed.exception.errno, errno.EBADF)
+        self.assertIs(raised.exception.__cause__, cause)
+        for detail in (str(common), str(cause), "Restore Git common-directory access", "inspect the retained checkout"):
+            self.assertIn(detail, str(raised.exception))
+
+    def test_worktree_mutation_lock_does_not_translate_body_oserror(self):
+        identity = factory.repository_identity(self.repo)
+        cause = ValueError("original cause")
+        failure = OSError(errno.EIO, "mutation body fixture")
+        with self.assertRaises(OSError) as raised, factory.worktree_mutation_lock(self.repo, identity):
+            raise failure from cause
+        self.assertIs(raised.exception, failure)
+        self.assertIs(raised.exception.__cause__, cause)
 
     def test_disposable_reader_waits_to_remove_and_passes_repository_lock_to_git(self):
         self.check_contended_reader_cleanup(replace=False)
@@ -994,7 +1045,7 @@ with patch.object(factory, "publish_record", stop_after_git), patch.object(go_ca
         self.assertFalse(self.release_receipt.exists())
         intent = json.loads(self.release_intent.read_bytes())
         self.assertEqual(intent["phase"], "removing")
-        observed = self.retry_terminal_sync("absent")
+        observed = self.retry_terminal_sync("absent", admin)
         self.assertEqual(observed, dict(
             task="fixture", worktree=str(self.destination), branch=intent["branch"], head=intent["checkout"]["head"],
             already_released=False, phase="absent", intent_id=factory.load_task(self.path)["provisioning"]["owner_token"]))
