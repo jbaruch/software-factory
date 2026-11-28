@@ -236,8 +236,7 @@ async def execute(args, *, spawn=asyncio.create_subprocess_exec, probe=native_cl
         try:
             checkouts.close()  # Only after the native process has stopped.
         except factory.FactoryError as exc:
-            receipt.update(state="failed", error="Cannot remove the reader checkout " + receipt["checkout"]
-                           + "; remove it with git worktree remove --force --force before another attempt: " + str(exc))
+            receipt.update(state="failed", error=str(exc))
         receipt.update(finished_at=clock(), elapsed_seconds=timer() - started)
         factory.save(args.receipt, receipt)
     return receipt

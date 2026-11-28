@@ -118,7 +118,7 @@ class NativeResults(unittest.TestCase):
         servers = patch.object(worker, "configured_mcp_servers", return_value=["tessl", "docker-mcp-toolbox"])
         servers.start()
         self.addCleanup(servers.stop)
-        self.root = Path(directory.name)
+        self.root = Path(directory.name).resolve()
         self.repo = self.root / "repo"
         subprocess.run(["git", "init", "--quiet", "--initial-branch=main", str(self.repo)], check=True)
         for key, value in (("user.name", "Fixture"), ("user.email", "fixture@example.invalid")):

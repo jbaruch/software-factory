@@ -578,8 +578,7 @@ async def execute(args, *, spawn=asyncio.create_subprocess_exec, clock=time.time
         try:
             checkouts.close()
         except factory.FactoryError as exc:
-            cleanup_errors.append("Cannot remove the reader checkout " + str(factory.reader_checkout_path(args.receipt))
-                                  + "; remove it with git worktree remove --force --force after reconciling: " + str(exc))
+            cleanup_errors.append(str(exc))
         if cleanup_errors:
             receipt.update(state="failed", error="; ".join(filter(None, [receipt["error"], *cleanup_errors])))
         receipt.update(finished_at=clock(), elapsed_seconds=timer() - started)

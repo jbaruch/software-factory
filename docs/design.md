@@ -115,8 +115,18 @@ Linked-cache retirement is a cache-only effect under the provisioned owner's
 execution and task locks. Launch intent and cache cleanup also synchronize on
 the linked Git admin directory inode across lines. Before saving intent for a
 provisioned tree, the launcher identifies its state store on that inode's directory.
-Owner release takes the same exclusive physical lock through Git deregistration
-and receipt publication. Direct checkout and cache users require independent
+Owner release holds the admin lock through final readback. Each Factory worktree
+add or remove inherits an exclusive lock on the Git common directory inode.
+The owner holds that same lock continuously through Git exit, endpoint and
+deregistration verification, receipt publication and directory sync, and final
+receipt, owner record and endpoint readback. The removal child also inherits the
+task and admin locks. These locks survive parent death through Git exit. Before
+Git starts, the owner saves the exact checkout witness and expected tip in a
+private intent beside the original completion receipt. Recovery holds the owner
+line and Git common directory locks while reconciling
+missing endpoints. It can record an absence observation without attributing
+removal or reserving either path across lines or stores. Release retains the branch.
+Direct checkout and cache users require independent
 exclusion through release readback. Provisioning and native launch supply the
 original physical bindings for full retirement. An additional launch store
 makes the selected store insufficient for full retirement or release.

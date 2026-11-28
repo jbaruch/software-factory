@@ -11,7 +11,7 @@ These are normal operations examples. Factory invocations without explicit isola
 - **1, JSON on stdout:** a non-success result from `tidy` or `ready_runner.py`, or a failed build or readback from `go-caches --trim-go`.
 - **1, JSON on stdout and `factory: REASON` on stderr:** `*-collect` saved the result but couldn't close the tab, or `go-caches --clean-task` could not complete the selected cleanup.
 - **2:** the command line doesn't parse; argparse prints usage and the error on stderr.
-- **75:** lock contention; stderr says so as `factory: REASON` (`ready-runner: REASON`). `factory.py` returns 75 if its task lock or its line execution lock is held. `ready_runner.py` returns 75 for line execution-lock contention. Follow the diagnostic and retry when the indicated lock clears. Carry the same assignment ID and inputs on native launch retry.
+- **75:** lock contention; stderr says so as `factory: REASON` (`ready-runner: REASON`). `factory.py` returns 75 on task, line execution or physical lock contention. A busy repository worktree mutation refuses a fresh `provision` before it saves intent. `ready_runner.py` returns 75 for line execution-lock contention. Follow the diagnostic and retry when the indicated lock clears. Carry the same assignment ID and inputs on native launch retry.
 
 A command that fails may already have written part of its effect. Check with `show` or `status` before running it again.
 
@@ -129,7 +129,7 @@ Sources are in `skills/factory/runtime/factory.py` unless the row names another 
 | `reset` | Saves a failed writer's leftover edits as a patch and restores its checkout | `{task, assignment, checkout, candidate, patch, next}` | `reset_writer()` |
 | `rebase-worktree` | Saves the change as a patch, moves the worktree onto a new base and selects it | `{task, worktree, previous, candidate, patch, next}` | `rebase_worktree()` |
 | `go-caches --repo PATH` | Inspects linked Go caches. Select `--trim-go /absolute/path/to/go` for native aging or `--clean-task TASK` for attended exclusive retirement | JSON rows with path, allocated KiB, decision and evidence or retain reason. Native aging reports entry counts after readback | `skills/factory/runtime/go_cache.py` `census()` |
-| `release-worktree` | Removes the provisioned worktree during an attended exclusive window and keeps the branch | `{task, worktree, branch, head}` | `release_worktree()` |
+| `release-worktree` | Removes the provisioned worktree during an attended exclusive window and keeps the branch | `{task, worktree, branch, head, already_released}`. Removal returns the tip and `already_released: false`. Verified completion receipt on a no-work retry returns `head: null` and `already_released: true`. Intent-only absence adds `phase: absent` and `intent_id`, returns the expected tip and `already_released: false`, and produces no completion receipt. Branch or dependent retirement requires a verified completion receipt | `release_worktree()` |
 | `delivered` | Confirms the release skill merged the head the release judgment approved, and records its receipt | The receipt; `--acceptance` adds `acceptance` | `skills/factory/runtime/integration.py` `delivered()` |
 | `export-writer` | Exports a settled writer as source history for one-hop transfer; prints source host and SHA-256 | `{source_host, sha256, out}` | `skills/factory/runtime/writer_transfer.py` `export_writer()` |
 | `import-writer` | Imports a writer bundle on the destination host; requires `--rex` and `--server` | Task view | `skills/factory/runtime/writer_transfer.py` `import_writer()` |

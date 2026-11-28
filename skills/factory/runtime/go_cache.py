@@ -28,7 +28,7 @@ TASK = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 
 @contextmanager
-def inode_lock(path, *, shared=False, directory=True):
+def inode_lock(path, *, shared=False, directory=True, wait=False):
     """Use the existing inode. A census must never create missing owner lock files."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_DIRECTORY if directory else 0))
     try:
@@ -38,7 +38,7 @@ def inode_lock(path, *, shared=False, directory=True):
                 and info.st_nlink == 1 and not info.st_mode & 0o077):
             raise factory.FactoryError(f"Inspect unexpected lock inode at {path}")
         try:
-            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if wait else fcntl.LOCK_NB))
         except BlockingIOError:
             raise factory.ExecutionBusy(f"Busy lock at {path}; retry after the current operation") from None
         yield fd
@@ -181,8 +181,8 @@ def binding(record, repo, cache):
     return (work, item["owner_token"], head, ids)
 
 
-def reciprocal_links(cwd, admin, device):
-    pointer = metadata_identity(cwd / ".git", device)
+def reciprocal_links(cwd, admin, device, work_device):
+    pointer = metadata_identity(cwd / ".git", work_device)
     backlink = metadata_identity(admin / "gitdir", device)
     expected_pointer = os.fsencode(f"gitdir: {admin}\n")
     expected_backlink = os.fsencode(cwd / ".git") + b"\n"
@@ -196,16 +196,18 @@ def reciprocal_links(cwd, admin, device):
     return pointer, backlink
 
 
-def checkout_binding(cwd, admin, repository_identity) -> dict | None:
+def checkout_binding(cwd, admin, repository_identity, *, work_device=None) -> dict | None:
     common = Path(repository_identity["common_dir"])
     device = real_directory(common).st_dev
+    if work_device is None:
+        work_device = device
     if admin.parent != common / "worktrees":
         raise factory.FactoryError(f"Restore the original linked Git directory for worktree {cwd}")
     try:
-        work = real_directory(cwd, device)
+        work = real_directory(cwd, work_device)
     except FileNotFoundError:
         # Only ENOENT at both original names under their canonical parents proves absence.
-        real_directory(cwd.parent, device)
+        real_directory(cwd.parent, work_device)
         if os.path.lexists(admin.parent):
             real_directory(admin.parent, device)
         factory.check_deregistered(common.parent, cwd, admin)
@@ -215,7 +217,7 @@ def checkout_binding(cwd, admin, repository_identity) -> dict | None:
             return None
         raise factory.FactoryError(f"Worktree {cwd} is missing but its Git directory survives") from None
     linked = real_directory(admin, device)
-    pointer, backlink = reciprocal_links(cwd, admin, device)
+    pointer, backlink = reciprocal_links(cwd, admin, device, work_device)
     if factory.repository_identity(cwd) != repository_identity:
         raise factory.FactoryError(f"Restore the reciprocal Git pointers and repository identity for worktree {cwd}")
     try:
@@ -505,6 +507,11 @@ def check_release_users(directory, owner, work, admin, witness):
     return user_records
 
 
+def release_started(task_path):
+    return (os.path.lexists(task_path.with_suffix(".worktree-release.json"))
+            or os.path.lexists(task_path.with_suffix(".worktree-release-intent.json")))
+
+
 def check_reuse(directory, owner, original_raw, work, admin, readers):
     task = owner["task"]
 
@@ -535,8 +542,8 @@ def check_reuse(directory, owner, original_raw, work, admin, readers):
             raise factory.FactoryError(f"Reconcile conflicting or orphaned native receipt {path.name}")
 
     rows = {row["task"]: (row, raw) for row, raw in records(directory)}
-    if os.path.lexists(directory / (task + ".worktree-release.json")):
-        raise factory.FactoryError(f"Inspect the surviving writer checkout and its owner release receipt for {task}")
+    if release_started(directory / (task + ".json")):
+        raise factory.FactoryError(f"Inspect the surviving writer checkout and its owner release records for {task}")
     if rows[task][1] != original_raw:
         raise factory.FactoryError("Owner record changed during census; retry")
     check_launch_stores(directory, admin)
@@ -582,8 +589,8 @@ def check_reuse(directory, owner, original_raw, work, admin, readers):
             raise factory.FactoryError(f"Missing original provisioner ownership for reader checkout {cwd}")
         releases[path] = raw
         if observed is not None:
-            if os.path.lexists(receipt_path):
-                raise factory.FactoryError(f"Inspect the surviving reader checkout {cwd} and its owner release receipt")
+            if release_started(path):
+                raise factory.FactoryError(f"Inspect the surviving reader checkout {cwd} and its owner release records")
             continue
         proof, _ = factory.release_proof(receipt_path, released)
         assignment = owner["assignments"][name]
@@ -913,7 +920,7 @@ def age_native_cache(repo, cache, go, mount, result):
             backlink = factory.read_record(admin / "gitdir", exact=True, max_bytes=4096 + 1)
             work = Path(backlink.removesuffix("\n")).parent
             real_directory(work, device)
-            reciprocal_links(work, admin, device)
+            reciprocal_links(work, admin, device, device)
             if factory.git_common_dir(work) != repo / ".git":
                 raise factory.FactoryError("Restore the linked worktree's primary repository before native aging")
             if go.is_relative_to(work) or go.is_relative_to(repo):
