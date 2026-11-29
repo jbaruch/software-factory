@@ -232,10 +232,17 @@ def verify_wrapper_failure(harness, receipt, assignment):
             or not isinstance(identity, dict) or set(identity) != {"st_dev", "st_ino"}
             or any(type(value) is not int or value < 0 for value in identity.values())):
         raise factory.FactoryError("Restore the ordinary reader's scratch-removed receipt and failed wrapper close")
-    last_line = factory.read_record(capture, private=True).rstrip("\n").rsplit("\n", 1)[-1]
+    try:
+        last_line = factory.read_record(capture, private=True).rstrip("\n").rsplit("\n", 1)[-1]
+    except (OSError, UnicodeDecodeError):
+        raise factory.FactoryError("Restore the bound original private wrapper capture") from None
     if last_line != harness + "-worker: " + receipt["error"]:
         raise factory.FactoryError("Restore the original wrapper failure diagnostic in its retained capture")
-    if not factory.process_proven_gone(receipt["native_process"], factory.process_scope(), receipt["exit_code"]):
+    try:
+        scope = factory.process_scope()
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        raise factory.FactoryError("Check local process metadata access and use the original host and process scope") from None
+    if not factory.process_proven_gone(receipt["native_process"], scope, receipt["exit_code"]):
         raise factory.FactoryError("Verify the native reader has stopped in its original process scope")
 
 

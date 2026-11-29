@@ -669,12 +669,14 @@ class Integration(NativeReviewFixture):
         original = [p.read_bytes() for p in paths]
         delivered = self.tasks / "deliver.release.delivered.json"
 
-        def refuses():
-            before = [p.read_bytes() for p in paths]
-            with self.assertRaises(factory.FactoryError):
+        def refuses(message=None):
+            before = {p: p.read_bytes() for p in paths if p.exists()}
+            with self.assertRaises(factory.FactoryError) as error:
                 self.confirm()
+            if message is not None:
+                self.assertEqual(str(error.exception), f"deliver/{key}: cannot omit the uncollected reader: {message}")
             self.assertFalse(delivered.exists())
-            self.assertEqual([p.read_bytes() for p in paths], before)
+            self.assertEqual({p: p.read_bytes() for p in paths if p.exists()}, before)
 
         refuses()  # Even a matching receipt and capture cannot omit an occupied native PID.
         child.communicate()
@@ -694,7 +696,20 @@ class Integration(NativeReviewFixture):
         args.events.write_bytes(original[2])
         factory.save(capture, capture.read_text() + "unexpected final diagnostic\n")
         refuses()
+        capture.unlink()
+        restore = "Restore the bound original private wrapper capture"
+        refuses(restore)
+        factory.save(capture, "")
+        capture.write_bytes(b"\xff")
+        refuses(restore)
         capture.write_bytes(original[3])
+        capture.chmod(0o644)
+        refuses(restore)
+        capture.chmod(0o600)
+        for failure in (PermissionError("process metadata unavailable"), ValueError("invalid boot UUID"),
+                        subprocess.CalledProcessError(1, "sysctl"), subprocess.TimeoutExpired("sysctl", 5)):
+            with self.subTest(failure=type(failure)), patch.object(factory, "process_scope", side_effect=failure):
+                refuses("Check local process metadata access and use the original host and process scope")
         with self.assertRaisesRegex(factory.FactoryError, "missing native result"):
             self.confirm(required=[key])
         self.assertEqual(set(self.confirm()["approvals"]), {"release", "qa"})
