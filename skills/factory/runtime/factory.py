@@ -2136,7 +2136,7 @@ def retire_closed_pr(path, *, pr, transport, lock_fds):
         raise FactoryError(f"Task retired; verify checkout {destination} before retiring local branch {branch}: {exc}") from None
     repository = record["admission"]["repository"]
     ref = "refs/heads/" + branch
-    with worktree_mutation_lock(repository, record["admission"]["repository_identity"]):
+    with worktree_mutation_lock(repository, record["admission"]["repository_identity"]) as common_fd:
         registrations = provisioning_git(repository, "worktree", "list", "--porcelain", "-z")
         if (os.path.lexists(destination) or os.path.lexists(item["git_dir"])
                 or "worktree " + destination in registrations.split("\0")
@@ -2149,9 +2149,11 @@ def retire_closed_pr(path, *, pr, transport, lock_fds):
         if exact and exact != [ref + " " + head]:
             raise FactoryError(f"Checkout release recorded; local branch {branch} advanced from the closed PR head, so it was retained")
         if exact:
-            provisioning_git(repository, "update-ref", "-d", ref, head)
+            # Keep the mutation fence until Git exits even if this controller stops.
+            provisioning_git(repository, "update-ref", "-d", ref, head, pass_fds=(*lock_fds, common_fd))
         after = provisioning_git(repository, "for-each-ref", "--format=%(refname)", ref)
-        if ref in after.splitlines() or release_proof(receipt_path, record)[1] != raw:
+        if (ref in after.splitlines() or os.path.lexists(destination) or os.path.lexists(item["git_dir"])
+                or release_proof(receipt_path, record)[1] != raw):
             raise FactoryError(f"Local branch {branch} retirement could not be verified; inspect the release receipt and ref")
     return dict(task=record["task"], pr=pr, hold=record["hold"], checkout=checkout,
                 branch=dict(name=branch, head=head, status="removed" if exact else "already_absent"),

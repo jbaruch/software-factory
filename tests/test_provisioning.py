@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 from threading import Event
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -114,7 +115,7 @@ class WorktreeProvisioning(ProvisionedRepository):
         again = json.loads(output)
         self.assertEqual((again["already_released"], again["head"], again["worktree"]), (True, None, str(self.destination)))
 
-    def closed_pr_fixture(self):
+    def closed_pr_fixture(self) -> dict[str, Any]:
         self.provision()
         self.git("config", "remote.origin.url", "https://github.com/owner/project.git")
         base = self.git("rev-parse", "HEAD")
