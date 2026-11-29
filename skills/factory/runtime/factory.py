@@ -2144,13 +2144,13 @@ def retire_closed_pr(path, *, pr, transport, lock_fds):
             raise FactoryError(f"Checkout release recorded; local branch {branch} is still registered or its checkout reappeared")
         if release_proof(receipt_path, record)[1] != raw:
             raise FactoryError(f"Checkout release evidence changed; retain local branch {branch}")
-        old = provisioning_git(repository, "for-each-ref", "--format=%(refname) %(objectname)", ref)
-        exact = [line for line in old.splitlines() if line.startswith(ref + " ")]
-        if exact and exact != [ref + " " + head]:
-            raise FactoryError(f"Checkout release recorded; local branch {branch} advanced from the closed PR head, so it was retained")
+        old = provisioning_git(repository, "for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)", ref)
+        exact = [line for line in old.splitlines() if line.startswith(ref + "\t")]
+        if exact and exact != [f"{ref}\t{head}\t"]:
+            raise FactoryError(f"Checkout release recorded; local branch {branch} changed from the closed PR ref, so it was retained")
         if exact:
             # Keep the mutation fence until Git exits even if this controller stops.
-            provisioning_git(repository, "update-ref", "-d", ref, head, pass_fds=(*lock_fds, common_fd))
+            provisioning_git(repository, "update-ref", "--no-deref", "-d", ref, head, pass_fds=(*lock_fds, common_fd))
         after = provisioning_git(repository, "for-each-ref", "--format=%(refname)", ref)
         if (ref in after.splitlines() or os.path.lexists(destination) or os.path.lexists(item["git_dir"])
                 or release_proof(receipt_path, record)[1] != raw):

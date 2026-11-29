@@ -247,10 +247,33 @@ class WorktreeProvisioning(ProvisionedRepository):
                 patch.object(go_cache, "process_check", return_value={}), patch.object(factory, "release_worktree", side_effect=advanced):
             (code, output, error), _ = self.retire(value)
         self.assertEqual(code, 1, output)
-        self.assertIn("local branch " + value["head"]["ref"] + " advanced", error)
+        self.assertIn("local branch " + value["head"]["ref"] + " changed", error)
         self.assertFalse(self.destination.exists())
         self.assertTrue(self.release_receipt.exists())
         self.assertEqual(self.git("rev-parse", value["head"]["ref"]), base)
+
+    def test_retire_retains_branch_turned_into_an_alias_after_release(self):
+        value = self.closed_pr_fixture()
+        release = factory.release_worktree
+        ref = "refs/heads/" + value["head"]["ref"]
+        other = "refs/heads/keep-me"
+        head = value["head"]["sha"]
+
+        def aliased(path, **kwargs):
+            result = release(path, **kwargs)
+            self.git("update-ref", other, head)
+            self.git("symbolic-ref", ref, other)
+            return result
+
+        with patch.object(sys, "stdin", StringIO("fixture\n")) as terminal, patch.object(terminal, "isatty", return_value=True), \
+                patch.object(go_cache, "process_check", return_value={}), patch.object(factory, "release_worktree", side_effect=aliased):
+            (code, output, error), _ = self.retire(value)
+        self.assertEqual(code, 1, output)
+        self.assertIn("local branch " + value["head"]["ref"] + " changed", error)
+        self.assertFalse(self.destination.exists())
+        self.assertTrue(self.release_receipt.exists())
+        self.assertEqual(self.git("symbolic-ref", ref), other)
+        self.assertEqual(self.git("rev-parse", other), head)
 
     def test_retire_refuses_foreign_origin_before_pr_read(self):
         value = self.closed_pr_fixture()

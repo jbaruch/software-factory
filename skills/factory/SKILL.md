@@ -32,4 +32,4 @@ Use `show` for the saved record and `status` for a selected assignment's live pr
 
 ## Step 4 — Record factory delivery
 
-Use the [delivery reference](references/delivery.md) when the task requires a factory delivery record. Use the repository's regular checks and review for ordinary delivery. Finish here.
+Use the [delivery reference](references/delivery.md) when the task requires a factory delivery record. Use the repository's regular checks and review for ordinary delivery. For an authorized discard after a PR closes without merging, use [closed-PR retirement](references/delivery.md#closed-without-merging). Finish here.
