@@ -258,10 +258,10 @@ def main():
             version = (expected / "runtime/VERSION").read_text().strip()
             assert (installed / "VERSION").read_text().strip() == version
             assert fixture.factory.package_contents(installed.parent) == fixture.factory.package_contents(expected, offered=True)
-            assert ("retry-commit" in result.stdout) == (version == "0.39.47")
+            assert ("retry-commit" in result.stdout) == (expected == new)
 
         assert (old / "runtime/VERSION").read_text().strip() == "0.39.46"
-        assert (new / "runtime/VERSION").read_text().strip() == "0.39.47"
+        assert (new / "runtime/VERSION").read_text().strip() == "0.39.48"
         assert not installed.exists()
         offer(old, old)
         cases = []
@@ -382,7 +382,7 @@ def main():
                     released.factory.load_task(path)
                 case.assertEqual(path.read_bytes(), raw)
         v8_controls(old / "runtime")
-    print("Published v8 success replayed, five legacy retries refused, 0.39.46 reset refused both reservations, starting and proofless v9 failures, mixed-history v8 and v9 resets passed, five v8 controls replayed, private 0.39.47 bytes verified, 19 signing checks passed")
+    print("Published v8 success replayed, five legacy retries refused, 0.39.46 reset refused both reservations, starting and proofless v9 failures, mixed-history v8 and v9 resets passed, five v8 controls replayed, private candidate bytes verified, 19 signing checks passed")
 
 
 if __name__ == "__main__":

@@ -4952,6 +4952,10 @@ def called_tool(harness, event):
             or (event.get("type") == "item.completed" and item.get("type") == "file_change"))
 
 
+UNREAD_VERDICT = ("Returned a verdict without a single tool call, so nothing was read or checked; "
+                  "inspect the brief and launch a new attempt")
+
+
 def check_tool_evidence(harness, events, args, coordination=None):
     """A verdict rests on something read and a writer's report on something tried; a judgment's evidence is its frozen brief."""
     if coordination is None and not carries_judgment(args) and not any(called_tool(harness, event) for event in events):
@@ -4960,8 +4964,7 @@ def check_tool_evidence(harness, events, args, coordination=None):
             raise FactoryError("Ended without a single tool call, so nothing was read, edited or tested and the "
                                "report is no result; inspect the brief and launch a new attempt")
         # Two Grok qa runs thought for one turn and returned approved, then blocked, with an "UNTESTED" placeholder.
-        raise FactoryError("Returned a verdict without a single tool call, so nothing was read or checked; "
-                           "inspect the brief and launch a new attempt")
+        raise FactoryError(UNREAD_VERDICT)
 
 
 def writer_arguments(provider, role, write, commit_message, sandbox, base):
@@ -5075,6 +5078,18 @@ def bound_grok_receipt(assignment_id, record, assignment, args, *, private=False
     return receipt
 
 
+def verify_grok_report(events, receipt, args):
+    """Replay Grok's transport result against the fields saved before Factory judged tool use."""
+    import native_grok
+    keys = ("report", "request_id", "usage", "model_usage", "turns")
+    native = native_grok.parse_execution(events, session_id=args.native_session,
+                                        cwd=receipt.get("checkout", receipt["cwd"]), max_turns=args.turns)
+    if json.dumps({key: receipt[key] for key in keys}, sort_keys=True) != json.dumps(
+            {key: native[key] for key in keys}, sort_keys=True):
+        raise FactoryError("Grok receipt differs from its original events; reconcile the retained attempt before recording a result")
+    return native
+
+
 def grok_evidence(assignment_id, record, assignment, *, observe=None, collected=False, current=True, delivery=False, captured=None):
     """Strict original reviewer or writer evidence; history is granted only by actual collection."""
     import grok_worker
@@ -5104,13 +5119,9 @@ def grok_evidence(assignment_id, record, assignment, *, observe=None, collected=
         raise FactoryError("Grok receipt differs from its frozen completed assignment; inspect the original artifacts")
     try:
         events = grok_worker.read_events(args.events, None if captured is None else captured["events"])
-        native = native_grok.parse_execution(events, session_id=args.native_session,
-                                            cwd=receipt.get("checkout", request["cwd"]), max_turns=args.turns)
+        native = verify_grok_report(events, receipt, args)
     except native_grok.GrokProbeError as exc:
         raise FactoryError(str(exc)) from None
-    if json.dumps({key: receipt[key] for key in keys}, sort_keys=True) != json.dumps(
-            {key: native[key] for key in keys}, sort_keys=True):
-        raise FactoryError("Grok receipt differs from its original events; reconcile the retained attempt before recording a result")
     if not collected and (repository_identity(request["cwd"]) != receipt["repository_identity"]
                           or git_dir(request["cwd"]) != args.worktree_git_dir):
         raise FactoryError("Grok worktree binding changed; restore its original repository and Git directory before collection")

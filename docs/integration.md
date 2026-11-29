@@ -150,19 +150,26 @@ judgment must pass strict collection and replay of the original evidence.
 A managed, unselected Codex or Grok reader can also be omitted after Rex records a
 failed close with a nonzero wrapper exit. Its private v8 receipt must match
 the original read-only command, brief, checkout identifiers and assignment
-inputs. The Codex stream must identify the same single thread and end its
-single turn in failure. For Grok, native exit 1 and the original unsuccessful-exit
-receipt must agree with a single turn-limit marker immediately before the final
-event. That event binds the session, reader checkout and exact requested turn
-count, ends with `max_turn_requests` and carries an explicit null structured output.
-The receipt must finish by the recorded close time. A report, registered result
-or writer commitment rules out this path.
+inputs. For a native Codex failure, the stream must identify the same single
+thread and end its single turn in failure. For a native Grok turn-limit failure,
+exit 1 and the original unsuccessful-exit receipt must agree with a single
+turn-limit marker immediately before the final event. That event binds the
+session, reader checkout and exact requested turn count, ends with
+`max_turn_requests` and carries an explicit null structured output.
 
-Omission supplies no approval or release judgment. The wrapper exit
-corroborates native failure, including a signal exit. It cannot identify the
-exact native exit code. These records carry no historical receipt digest.
-Omission neither authenticates every receipt byte nor certifies the state of
-the checkout, scratch directory or process. It uses no such path for cleanup.
+Two Factory wrapper failures use additional proof. A Codex timeout needs the
+explicit execution allowance to have elapsed and one matching, still-open
+native turn. A Grok verdict rejected for lack of tool use needs native exit 0,
+a matching end-turn report and a stream showing no tool call. The raw verdict
+stays in the failed receipt for inspection. Both require a scratch-removed
+receipt, a verified absent native PID in its original process scope, Rex exit 1
+and the matching final wrapper diagnostic in the assignment's retained capture.
+
+The receipt must finish by the recorded close time. A registered result,
+collected report or writer commitment rules out omission. Omission supplies no
+approval or release judgment. The wrapper exit corroborates failure but cannot
+identify the exact native exit code. These records carry no historical receipt
+digest. Omission authorizes no scratch or checkout cleanup.
 
 Collect pending successful attempts before upgrading. The 0.39.29 launcher
 recorded paths without runtime digests. A successor installed at those same

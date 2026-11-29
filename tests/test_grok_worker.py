@@ -875,6 +875,49 @@ class GrokWorker(unittest.TestCase):
         with self.assertRaises(factory.FactoryError):
             omit(self.assignment)
 
+    def test_omit_factory_rejected_unread_verdict(self):
+        self.process = FakeProcess(self.events[1:])
+        with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as child:
+            self.process.pid = child.pid
+            receipt = self.execute()
+            child.communicate()
+        self.assertEqual((receipt["state"], receipt["exit_code"], receipt["error"]),
+                         ("failed", 0, factory.UNREAD_VERDICT))
+        self.assertEqual(receipt["report"]["outcome"], "approved")
+        capture = self.args.brief.with_suffix(".capture.txt")
+        factory.save(capture, "grok-worker: " + factory.UNREAD_VERDICT)
+        self.assignment["closed"] = dict(state="failed", exit={"exit_code": 1}, reason=None,
+            session_id=self.record["session_id"], capture=str(capture), at=1001)
+        factory.save(self.path, self.record)
+        paths = [self.path, self.args.receipt, self.args.events, self.args.brief, capture]
+        original = [p.read_bytes() for p in paths]
+
+        def omit():
+            return integration.verify_omitted_reader("inspect", self.record, self.assignment)
+
+        self.assertIsNone(omit())
+        with self.assertRaisesRegex(factory.FactoryError, "missing native result"):
+            integration.approvals(self.record, "release", ["inspect"])
+        self.assertEqual([p.read_bytes() for p in paths], original)
+        for changes in ({"usage": None}, {"request_id": "different"}, {"model_usage": None}, {"turns": True},
+                        {"report": {"outcome": "blocked", "artifacts": []}}, {"scratch_removed": False},
+                        {"error": grok_worker.UNSUCCESSFUL_EXIT}, {"exit_code": 1}):
+            with self.subTest(changes=changes), self.assertRaises(factory.FactoryError):
+                factory.save(self.args.receipt, {**receipt, **changes})
+                omit()
+        factory.save(self.args.receipt, receipt)
+        for event in (self.events[0], {"type": "max_turns_reached"}, {"type": "error"}):
+            with self.subTest(event=event), self.assertRaises(factory.FactoryError):
+                line = json.dumps(dict(schema_version=1, kind="grok-event-line", data=json.dumps(event)))
+                self.args.events.write_bytes(line.encode() + b"\n" + original[2])
+                omit()
+        self.args.events.write_bytes(original[2])
+        self.assignment["closed"]["capture"] = str(self.root / "other.capture.txt")
+        factory.save(self.root / "other.capture.txt", capture.read_text())
+        with self.assertRaises(factory.FactoryError):
+            omit()
+        self.assertEqual([p.read_bytes() for p in paths], original)
+
     def test_wrong_native_session_refuses_completion(self):
         self.events[-1]["sessionId"] = "another-session"
         self.process = FakeProcess(self.events)

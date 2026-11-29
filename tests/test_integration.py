@@ -640,6 +640,66 @@ class Integration(NativeReviewFixture):
         with self.assertRaisesRegex(factory.FactoryError, "failed Codex reader"):
             integration.verify_omitted_reader(key, record, reader)
 
+    def test_wrapper_timeout_omits_only_an_uncollected_partial_codex_turn(self):
+        key = "timed-reader"
+        process = fixtures.FakeProcess(fixtures.events()[:4], timeout=True, exit_code=1)
+        child = self.enterContext(subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                                   stdin=subprocess.PIPE))
+        process.pid = child.pid
+        execute = codex_worker.execute
+
+        async def timed_execution(args, **options):
+            options.update(timer=iter([0, args.seconds]).__next__, clock=iter([1000, 1000 + args.seconds]).__next__)
+            return await execute(args, **options)
+
+        with (patch.object(fixtures, "FakeProcess", return_value=process),
+              patch.object(codex_worker, "execute", timed_execution)):
+            self.review(key, "qa", failed=True, frozen=False, collect=False)
+        args = self.native.args
+        receipt = json.loads(args.receipt.read_text())
+        record = factory.load_task(self.path)
+        assignment = record["assignments"][key]
+        capture = Path(assignment["brief"]).with_suffix(".capture.txt")
+        factory.save(capture, "codex-worker: " + codex_worker.ALLOWANCE_EXPIRED + "\n")
+        assignment["closed"] = dict(state="failed", exit={"exit_code": 1}, reason=None,
+                                    session_id=record["session_id"], capture=str(capture), at=receipt["finished_at"])
+        factory.save(self.path, record)
+        self.release_skill_merges()
+        paths = [self.path, args.receipt, args.events, capture, Path(assignment["brief"])]
+        original = [p.read_bytes() for p in paths]
+        delivered = self.tasks / "deliver.release.delivered.json"
+
+        def refuses():
+            before = [p.read_bytes() for p in paths]
+            with self.assertRaises(factory.FactoryError):
+                self.confirm()
+            self.assertFalse(delivered.exists())
+            self.assertEqual([p.read_bytes() for p in paths], before)
+
+        refuses()  # Even a matching receipt and capture cannot omit an occupied native PID.
+        child.communicate()
+        for changes in ({"elapsed_seconds": args.seconds - 1}, {"scratch_removed": False},
+                        {"error": codex_worker.CODEX_EXIT_FAILURE}, {"report": {"outcome": "approved"}},
+                        {"thread_id": "different"}, {"exit_code": None}):
+            with self.subTest(changes=changes):
+                factory.save(args.receipt, {**receipt, **changes})
+                refuses()
+        factory.save(args.receipt, receipt)
+        for event in ({"type": "turn.completed"}, {"type": "turn.failed"}, {"type": "turn.started"},
+                      {"type": "thread.started", "thread_id": "another"}, {"type": "unknown"}):
+            with self.subTest(event=event):
+                line = json.dumps(dict(schema_version=1, kind="codex-event-line", data=json.dumps(event)))
+                args.events.write_bytes(original[2] + line.encode() + b"\n")
+                refuses()
+        args.events.write_bytes(original[2])
+        factory.save(capture, capture.read_text() + "unexpected final diagnostic\n")
+        refuses()
+        capture.write_bytes(original[3])
+        with self.assertRaisesRegex(factory.FactoryError, "missing native result"):
+            self.confirm(required=[key])
+        self.assertEqual(set(self.confirm()["approvals"]), {"release", "qa"})
+        self.assertEqual([p.read_bytes() for p in paths], original)
+
     def test_missing_codex_receipt_during_ordinary_collection(self):
         reader = self.review("reader", "qa", frozen=False, collect=False)
         self.native.args.receipt.unlink()

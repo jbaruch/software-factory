@@ -63,7 +63,7 @@ The examples below are for normal operations. Using shared paths activates the r
 For the commit-recovery compatibility pilot, run `tests/conformance_receipt_versions.py`
 with the official 0.39.46 tarball and `--codex` pointing to the installed local
 sandbox. It uses private XDG directories and fake model transport. It installs
-0.39.46, seeds published writer evidence, offers the source 0.39.47, checks
+0.39.46, seeds published writer evidence, offers the current source candidate, checks
 installed VERSION and bytes, and reopens the upgrade through the older wrapper.
 An equal-version offer retains the existing installation.
 
