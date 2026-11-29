@@ -6,6 +6,7 @@ description: "Use when the user or project explicitly requests Software Factory 
 # Factory
 
 This skill is an action router — pick the step that matches the user's intent and execute only that step. Do not run other steps; do not parallelize.
+This restriction applies to workflow steps, not assignments within a step.
 
 Use the smallest factory operation that finishes the request. Follow the project's existing test, review, and release requirements. Add a model call only when its result changes the outcome.
 
@@ -17,7 +18,7 @@ For GitHub-backed work, run the installed capture command once before triage usi
 
 Record the requester's words as original acceptance evidence. Label coordinator inferences as nonbinding assumptions. Apply relevant repository requirements and acceptance criteria established by authorized roles within the requested scope. Start each correction plan by restating the problem in the requester's words and naming the simplest approach.
 
-Use the [ready-plan contract](references/ready-plan.md) for inputs, provider routing, and result states. Run the plan with the controller command in the [command reference](references/commands.md). Inspect its JSON result and reconcile partial effects before retrying. Keep active work within the selected limits. Leave spare capacity idle. Finish here.
+Use the [ready-plan contract](references/ready-plan.md) for inputs, provider routing, and result states. Run the plan with the controller command in the [command reference](references/commands.md). Inspect its JSON result and reconcile partial effects before retrying. Fill available line slots with independent ready work within the selected limits. Name the blocker when useful ready work waits. Finish here.
 
 ## Step 2 — Launch one assignment
 

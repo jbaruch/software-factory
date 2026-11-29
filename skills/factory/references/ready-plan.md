@@ -37,6 +37,7 @@ Every job supplies all fields shown here. Replace the candidate and model with t
 
 ## Fields
 
+- `workers` caps active assignments across the line, not jobs in this plan. Use a consistent ceiling across plans on the same line. Put independent ready jobs in the same plan where practical. Set a one-slot ceiling only for a concrete shared constraint, not for a one-job plan.
 - `candidate`/`requirements` must equal the task's currently selected inputs (`factory.py show --task TASK`). One plan uses one pair per task; a job planned against other inputs reports `stale`, except a writer whose own commit became the selection, which reports its result.
 - `harness` selects `codex`, `claude`, `grok` or `antigravity`. Write it explicitly in new plans. Schema 1 accepts omission as Codex for saved plans. Model and effort belong to the job. Claude and Antigravity jobs take an effort from `low` to `max`. An Antigravity job may set `effort` to null for a model that refuses `--effort`, such as `claude-opus-4-6-thinking`. Grok jobs take one of the model's discovered efforts.
 - `turns` is optional: a Claude or Grok job's turn budget, from 1 to 1000. Without it the job gets the worker's default of 30, so set it for long writers. Codex and Antigravity jobs refuse it.
@@ -62,7 +63,7 @@ Use existing plans and task records to track assignments and outcomes. Route sel
 
 ## Runner flags
 
-`--codex` is always required because it also sandboxes every writer's factory commit. Pass every installed harness binary, even one the plan doesn't use: the result's `harnesses` then says whether each one can take work, in the shape [docs/ready-runner.md](https://github.com/jbaruch/software-factory/blob/main/docs/ready-runner.md) defines. `--claude`, `--grok` and `--antigravity` are required when the plan has jobs for them. The Codex quota gate applies only to Codex jobs. Assignments outside the plan count toward `workers` while their process runs; the result's `active_workers` includes them. Collection and `--from-writer` evidence follow each assignment's harness.
+`--codex` is always required because it also sandboxes every writer's factory commit. Pass every installed harness binary, even one the plan doesn't use: the result's `harnesses` then says whether each one can take work, in the shape [docs/ready-runner.md](https://github.com/jbaruch/software-factory/blob/main/docs/ready-runner.md) defines. `--claude`, `--grok` and `--antigravity` are required when the plan has jobs for them. The Codex quota gate applies only to Codex jobs. The result's `active_workers` counts all occupied slots. Read `worker_occupants` and the waiting job's blocking fields to see which assignments occupy capacity. Collection and `--from-writer` evidence follow each assignment's harness.
 
 ## Verifying a writer's commit
 
