@@ -53,3 +53,18 @@ If the branch conflicts with a moved base before step 1 or during review, run `p
 
    Legacy release and recovery leave the branch with its owner. Require a verified completion receipt before branch or dependent retirement. For ordinary post-merge cleanup, delete the merged branch with `git branch -D factory/TASK/ID` after successful readback and proof from `delivered` that its head merged. A squash merge leaves `git branch -d` unable to tell. After verified completion, the release policy's session-start leftover hook can also delete the branch once origin holds its tip.
 
+
+## Closed without merging
+
+For an operator-authorized discard, run `factory.py retire-closed-pr` with the
+task, exact PR URL and the same installed GitHub release paths. The command uses
+one PR observation to verify the task's closed, unmerged same-repository branch
+and head. It holds new launches without canceling assignments. After users have
+finished and the existing attended exclusion is established, the command uses
+the normal owner release, then removes the exact local branch only after verified
+checkout removal. The remote branch and original task evidence remain.
+
+On refusal, preserve the checkout or branch named in the diagnostic. Reconcile
+live, unknown, dirty or moved state before attempting the same retirement again.
+A closed PR alone does not prove that its local work is gone or that its files
+may be discarded. Do not merge a retired PR to obtain a cleanup receipt.

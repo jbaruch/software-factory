@@ -22,6 +22,7 @@ from unittest.mock import patch
 import go_cache
 import dashboard
 import factory
+import release_evidence
 
 
 class ProvisionedRepository(unittest.TestCase):
@@ -112,6 +113,143 @@ class WorktreeProvisioning(ProvisionedRepository):
         self.assertEqual(result, 0, errors)
         again = json.loads(output)
         self.assertEqual((again["already_released"], again["head"], again["worktree"]), (True, None, str(self.destination)))
+
+    def closed_pr_fixture(self):
+        self.provision()
+        self.git("config", "remote.origin.url", "https://github.com/owner/project.git")
+        base = self.git("rev-parse", "HEAD")
+        candidate = self.git("commit-tree", base + "^{tree}", "-p", base, "-m", "Unmerged fixture")
+        subprocess.run([factory.git_binary(), "-C", str(self.destination), "reset", "--hard", candidate],
+                       env=factory.git_environment(), check=True, capture_output=True)
+        factory.set_inputs(self.path, candidate=candidate, requirements="requirements-v1")
+        url = "https://github.com/owner/project/pull/7"
+        branch = "factory/fixture/backend"
+        remote = {"id": 1, "full_name": "owner/project"}
+        return dict(number=7, html_url=url, state="closed", merged=False,
+                    base=dict(repo=remote, ref="main", sha=base),
+                    head=dict(repo=remote, ref=branch, sha=candidate))
+
+    def retire(self, value):
+        with patch.object(release_evidence, "GitHub") as gh:
+            transport = gh.return_value
+            transport.binding.return_value = {}
+            transport.api.return_value = value
+            response = self.cli("retire-closed-pr", "--task", "fixture", "--pr", value["html_url"],
+                                "--gh", "/fixture/gh", "--release-scripts", "/fixture/release")
+        return response, transport.api.call_args_list
+
+    def test_retire_closed_unmerged_pr_removes_exact_checkout_and_local_branch(self):
+        value = self.closed_pr_fixture()
+        record = factory.load_task(self.path)
+        admin = factory.git_dir(self.destination)
+        with patch.object(sys, "stdin", StringIO("fixture\n")) as terminal, patch.object(terminal, "isatty", return_value=True), \
+                patch.object(go_cache, "process_check", return_value={}):
+            (code, output, error), reads = self.retire(value)
+        self.assertEqual(code, 0, error)
+        self.assertEqual([args.args for args in reads], [("repos/owner/project/pulls/7",)])
+        receipt = json.loads(output)
+        self.assertEqual(receipt["branch"], dict(name=value["head"]["ref"], head=value["head"]["sha"], status="removed"))
+        self.assertEqual(receipt["remote_branch"], "unchanged")
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(admin.exists())
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)", "refs/heads/" + value["head"]["ref"]), "")
+        held = factory.load_task(self.path)
+        self.assertEqual(held["assignments"], record["assignments"])
+        self.assertEqual(held["provisioning"], record["provisioning"])
+        self.assertIn(value["html_url"], held["hold"])
+        saved, raw = factory.release_proof(self.release_receipt, held)
+        self.assertEqual(saved["head"], value["head"]["sha"])
+
+        (code, output, error), _ = self.retire(value)
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["branch"]["status"], "already_absent")
+        self.assertEqual(self.release_receipt.read_bytes(), raw)
+        self.assertEqual(factory.load_task(self.path), held)
+
+    def test_retire_requires_closed_same_owner_pr_at_exact_branch_and_head(self):
+        value = self.closed_pr_fixture()
+        original = self.path.read_bytes()
+        for changes in ({"state": "open"}, {"merged": True},
+                        {"head": {**value["head"], "ref": "different-branch"}},
+                        {"head": {**value["head"], "sha": value["base"]["sha"]}},
+                        {"head": {**value["head"], "repo": {"id": 2}}}):
+            with self.subTest(changes=changes):
+                (code, output, error), _ = self.retire({**value, **changes})
+                self.assertEqual(code, 1, output)
+                self.assertIn("exact task branch and candidate", error)
+                self.assertEqual(self.path.read_bytes(), original)
+                self.assertTrue(self.destination.is_dir())
+                self.assertFalse(self.release_receipt.exists())
+                self.assertEqual(self.git("rev-parse", value["head"]["ref"]), value["head"]["sha"])
+
+    def test_retire_preserves_checkout_on_no_attendance_and_preserves_dirty_files(self):
+        value = self.closed_pr_fixture()
+        with patch.object(sys, "stdin", StringIO()), patch.object(go_cache, "process_check", return_value={}):
+            (code, output, error), _ = self.retire(value)
+        self.assertEqual(code, 1, output)
+        self.assertIn("attended exclusive maintenance window", error)
+        self.assertIn(str(self.destination), error)
+        self.assertIn(value["head"]["ref"], error)
+        self.assertIn(value["html_url"], factory.load_task(self.path)["hold"])
+        self.assertTrue(self.destination.is_dir())
+        self.assertFalse(self.release_receipt.exists())
+
+        with patch.object(go_cache, "process_check", side_effect=factory.FactoryError("Observed active checkout user")):
+            (code, output, error), _ = self.retire(value)
+        self.assertEqual(code, 1, output)
+        self.assertIn("Observed active checkout user", error)
+        self.assertTrue(self.destination.is_dir())
+        self.assertFalse(self.release_receipt.exists())
+
+        dirty = self.destination / "unpublished"
+        dirty.write_text("Work the closed PR does not preserve")
+        with patch.object(sys, "stdin", StringIO("fixture\n")) as terminal, patch.object(terminal, "isatty", return_value=True), \
+                patch.object(go_cache, "process_check", return_value={}):
+            (code, output, error), _ = self.retire(value)
+        self.assertEqual(code, 1, output)
+        self.assertIn("uncommitted inputs", error)
+        self.assertEqual(dirty.read_text(), "Work the closed PR does not preserve")
+        self.assertFalse(self.release_receipt.exists())
+        self.assertEqual(self.git("rev-parse", value["head"]["ref"]), value["head"]["sha"])
+
+    def test_retire_preserves_branch_without_verified_checkout_release(self):
+        value = self.closed_pr_fixture()
+        with patch.object(factory, "release_worktree", return_value={"phase": "absent"}):
+            (code, output, error), _ = self.retire(value)
+        self.assertEqual(code, 1, output)
+        self.assertIn("no complete removal receipt", error)
+        self.assertEqual(self.git("rev-parse", value["head"]["ref"]), value["head"]["sha"])
+
+    def test_retire_preserves_checkout_if_local_head_differs_from_closed_pr(self):
+        value = self.closed_pr_fixture()
+        base = value["base"]["sha"]
+        subprocess.run([factory.git_binary(), "-C", str(self.destination), "reset", "--hard", base],
+                       env=factory.git_environment(), check=True, capture_output=True)
+        (code, output, error), _ = self.retire(value)
+        self.assertEqual(code, 1, output)
+        self.assertIn("checkout head differs", error)
+        self.assertTrue(self.destination.is_dir())
+        self.assertFalse(self.release_receipt.exists())
+        self.assertEqual(self.git("rev-parse", value["head"]["ref"]), base)
+
+    def test_retire_preserves_branch_that_advanced_after_checkout_release(self):
+        value = self.closed_pr_fixture()
+        release = factory.release_worktree
+        base = value["base"]["sha"]
+
+        def advanced(path, **kwargs):
+            result = release(path, **kwargs)
+            self.git("update-ref", "refs/heads/" + value["head"]["ref"], base, value["head"]["sha"])
+            return result
+
+        with patch.object(sys, "stdin", StringIO("fixture\n")) as terminal, patch.object(terminal, "isatty", return_value=True), \
+                patch.object(go_cache, "process_check", return_value={}), patch.object(factory, "release_worktree", side_effect=advanced):
+            (code, output, error), _ = self.retire(value)
+        self.assertEqual(code, 1, output)
+        self.assertIn("local branch " + value["head"]["ref"] + " advanced", error)
+        self.assertFalse(self.destination.exists())
+        self.assertTrue(self.release_receipt.exists())
+        self.assertEqual(self.git("rev-parse", value["head"]["ref"]), base)
 
     def test_fresh_release_refuses_changed_receipt_bytes(self):
         self.provision()
