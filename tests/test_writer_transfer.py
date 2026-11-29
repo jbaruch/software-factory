@@ -195,7 +195,7 @@ class TestExport(TransferBase):
     def test_export_success_produces_valid_bundle(self):
         """Export produces a bundle with the correct digest and structure."""
         out_path, source_host, sha256 = self._do_export()
-        self.assertEqual(self._src_record()["schema_version"], 13)
+        self.assertEqual(self._src_record()["schema_version"], 14)
         self.assertTrue(out_path.exists())
         raw = out_path.read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), sha256)
@@ -331,6 +331,8 @@ class TestExport(TransferBase):
                     writer["brief"] = alternate
                 else:
                     command[command.index("--" + name) + 1] = alternate
+                # Exercise export's artifact bindings even with an intact request digest.
+                writer["native_launch"]["request"] = factory.request_digest(writer["request"])
                 factory.save(self.src_path, record)
                 with self.subTest(file=name, historical=historical), self.source_unchanged():
                     self.assert_export_error("w1", "bindings", "Restore the original")
@@ -361,7 +363,7 @@ class TestExport(TransferBase):
         brief, events, receipt = self.evidence_paths
         read = factory.read_record
         for path, damage, diagnostic in (
-                (receipt, b'{"fixture payload": 1}', ("Native receipt", "inspect the original artifacts")),
+                (receipt, b'{"fixture payload": 1}', ("Native receipt version", "preserve and inspect the receipt")),
                 (events, b'{"fixture payload": 1}', ("event record", "inspect the original stream")),
                 (brief, b"fixture payload", (brief, "frozen digest", "Restore the original file"))):
             original = path.read_bytes()
@@ -735,7 +737,8 @@ class TestGatesAfterImport(TransferBase):
         case.repo = self.dst_repo
         with factory.chdir(case.repo):
             runtime, observed, attempts = case.refused_writer(measured_writer=True, imported_task=self.dst_path)
-            self.assertEqual(self._dst_record()["schema_version"], 12)
+            self.assertEqual(self._dst_record()["schema_version"], 15)
+            self.assertNotIn("commit_retry", self._dst_record()["assignments"]["qa"])
             with patch.object(factory, "connect", return_value=case.rex), patch.object(factory, "status", return_value=observed):
                 target = factory.retry_writer_commit(self.dst_path, "qa", runtime)
             record = self._dst_record()

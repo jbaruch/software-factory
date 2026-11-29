@@ -2584,6 +2584,120 @@ factory.git_run = git_at_stage
         self.assertEqual(exported["contributors"], [{"id": "qa", "context": "thread-fixture"}])
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_failed_reservation_save_prevents_pane_creation(self):
+        self.writer()
+        save = factory.save
+
+        def refuse(path, value, **options):
+            if path == self.path and value.get("schema_version") == 14:
+                self.assertEqual(value["assignments"]["qa"]["state"], "launching")
+                raise OSError("reservation save failed")
+            return save(path, value, **options)
+
+        with patch.object(factory, "save", side_effect=refuse), self.assertRaisesRegex(OSError, "reservation save failed"):
+            self.launch_assignment(write=True, commit_message=self.args.commit_message, execute=False)
+        self.assertEqual(factory.load_task(self.path)["schema_version"], 11)
+        self.assertFalse(any(call[0] == "new" or call[:2] == ("window", "new") for call in FakeRex.calls))
+        self.assertFalse(self.spawns)
+
+    def test_successor_reservation_reads_only_frozen_assignment(self):
+        self.writer()
+        record, assignment = self.launch_assignment(write=True, commit_message=self.args.commit_message, execute=False)
+        self.assertFalse(self.args.receipt.exists())
+        assignment.update(state="abandoned", abandoned=dict(reason="Launch rejected", at=1000))
+        del assignment["window_id"], assignment["block_id"]
+        for tag in (13, 14):
+            record["schema_version"] = tag
+            factory.save(self.path, record)
+            before = self.path.read_bytes()
+            with patch.object(factory, "local_runtime_digest", side_effect=AssertionError("measured installation")), \
+                    patch.object(factory, "role_spec", side_effect=AssertionError("read installed role")), \
+                    patch.object(factory, "connect", side_effect=AssertionError("queried Rex")):
+                self.assertEqual(factory.load_task(self.path), record)
+            self.assertEqual(self.path.read_bytes(), before)
+        for change in ("attestation", "digest", "job", "mode"):
+            damaged = copy.deepcopy(record)
+            item = damaged["assignments"]["qa"]
+            if change == "attestation":
+                del item["native_launch"]
+            elif change == "digest":
+                item["native_launch"]["request"] = "0" * 64
+            else:
+                argv = item["request"]["command"]
+                if change == "job":
+                    argv[argv.index("--job") + 1] = "other/qa"
+                else:
+                    del argv[argv.index("--commit-message"):argv.index("--commit-message") + 2]
+                item["native_launch"]["request"] = factory.request_digest(item["request"])
+            factory.save(self.path, damaged)
+            before = self.path.read_bytes()
+            with self.subTest(change=change), self.assertRaisesRegex(factory.FactoryError, "attested Codex commit writer reservation"):
+                factory.load_task(self.path)
+            self.assertEqual(self.path.read_bytes(), before)
+
+    def test_reset_requires_bound_v9_before_rex_or_checkout(self):
+        self.writer(exit_code=1)
+        record, assignment = self.launch_assignment(write=True, commit_message=self.args.commit_message)
+        failed = json.loads(self.args.receipt.read_bytes())
+        self.assertEqual((record["schema_version"], failed["schema_version"], failed["state"]), (14, 9, "failed"))
+        self.assertNotIn("commit_retry_evidence", failed)
+        self.assertNotIn("commit_retry", assignment)
+        ignored = self.repo / "ignored"
+        (self.repo / ".git/info/exclude").write_text("ignored\n")
+        ignored.write_text("keep this edit\n")
+        paths = (self.path, self.args.receipt, self.args.events, self.repo / "feature.py", ignored,
+                 self.args.worktree_git_dir / "HEAD", self.args.worktree_git_dir / "index")
+        cli = ["--state-dir", str(self.root), "reset", "--task", "task", "--id", "qa"]
+        for change in ({"schema_version": 8}, {"schema_version": 10}, {"schema_version": True},
+                       {"schema_version": 9.0}, {"kind": "grok-execution"}):
+            factory.save(self.args.receipt, {**failed, **change, "state": "starting"})
+            before = [p.read_bytes() for p in paths]
+            out, err = StringIO(), StringIO()
+            with self.subTest(change=change), patch.object(factory, "connect", side_effect=AssertionError("Rex")), \
+                    patch.object(factory, "check_repository", side_effect=AssertionError("checkout inspection")), \
+                    patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected child")), \
+                    redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(factory.main(cli), 1)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), "factory: Receipt version does not match the bound producer; preserve the receipt and checkout\n")
+            self.assertFalse(factory.reset_patch(self.args.receipt).exists())
+            self.assertEqual([p.read_bytes() for p in paths], before)
+        factory.save(self.args.receipt, {**failed, "state": "starting"})
+        with patch.object(factory, "Rex", FakeRex), self.assertRaisesRegex(factory.FactoryError, "receipt is unfinished"):
+            factory.reset_writer(self.path, assignment_id="qa")
+        with patch.object(factory, "Rex", FakeRex), patch.object(FakeRex, "instance", "restarted"):
+            restored = factory.reset_writer(self.path, assignment_id="qa")
+        self.assertIn("+answer = 42", Path(restored["patch"]).read_text())
+        self.assertEqual(json.loads(self.args.receipt.read_bytes())["state"], "starting")
+
+    def test_pre_tidy_retry_observation_must_match_retained_exit(self):
+        runtime, observed, _ = self.refused_writer(measured_writer=True)
+        with patch.object(factory, "status", return_value=observed), patch.object(factory, "connect", return_value=self.rex):
+            factory.retry_writer_commit(self.path, "qa", runtime)
+        record = factory.load_task(self.path)
+        assignment = record["assignments"]["qa"]
+        self.assertNotIn("closed", assignment["commit_retry"]["observed"])
+        assignment["closed"] = dict(state="failed", exit=observed["exit"], reason=None,
+                                    session_id=observed["session_id"], capture=None, at=1000)
+        factory.save(self.path, record)
+        self.assertEqual(factory.load_task(self.path), record)
+        cli = ["--state-dir", str(self.root), "codex-collect", "--task", "task", "--id", "qa"]
+        with patch.object(factory, "connect", side_effect=AssertionError("Rex")), redirect_stdout(StringIO()):
+            self.assertEqual(factory.main(cli), 0)
+        assignment["closed"]["exit"] = {"exit_code": 2}
+        factory.save(self.path, record)
+        paths = (self.path, self.args.receipt, self.args.events, self.args.receipt.with_suffix(".before-retry.json"),
+                 self.args.receipt.with_suffix(".report.txt"), self.args.worktree_git_dir / "index", self.repo / "feature.py")
+        before = [p.read_bytes() for p in paths]
+        with self.assertRaisesRegex(factory.FactoryError, "original failed Rex observation"):
+            factory.load_task(self.path)
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err), patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected child")):
+            self.assertEqual(factory.main(cli), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("original failed Rex observation", err.getvalue())
+        self.assertEqual([p.read_bytes() for p in paths], before)
+
     def test_crash_after_intent_spends_retry_before_receipt_marker(self):
         runtime, observed, attempts = self.refused_writer(measured_writer=True)
         paths = [self.args.receipt, self.args.events, self.repo / ".git/index"]

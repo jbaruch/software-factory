@@ -202,6 +202,6 @@ python3 -B "$SKILL_DIR/runtime/factory.py" \
   --from-host src-host-id --sha256 aabbcc...
 ```
 
-**Verify the destination is fresh before import** — `show --task DST` must have no assignments and no `writer_origin`. After import, `show` returns a schema-12 task view. A local Codex commit retry advances it to schema 15 with the same digest-bound archive. Imported history alone cannot authorize a retry. Run `resume --task DST` to allow launches, then verify with a plain read-only plan (no `--from-writer`).
+**Verify the destination is fresh before import** — `show --task DST` must have no assignments and no `writer_origin`. After import, `show` returns a schema-12 task view. Reserving a local v9 Codex commit writer advances it to schema 15 with the same digest-bound archive before Rex creates its pane. Imported history alone cannot authorize a retry. Run `resume --task DST` to allow launches, then verify with a plain read-only plan (no `--from-writer`).
 
 The SHA-256 digest authenticates the operator-pinned bytes; it is not a host signature and cannot protect against a dishonest source host. The destination proves Git objects, repository, requirements and all new approvals independently.

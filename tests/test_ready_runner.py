@@ -487,7 +487,10 @@ class ReadyRunner(unittest.TestCase):
                          (self.directory / "task.verify.codex.json").read_bytes())
 
     def test_from_writer_interpreter_hint_requires_unambiguous_collected_command(self):
-        record = self.completed_writer()
+        # Historical interpreter hints apply to the original v8/v13 command contract.
+        with patch.object(codex_worker, "receipt_version", return_value=8):
+            record = self.completed_writer()
+        self.assertEqual(record["schema_version"], 13)
         path = self.directory / "task.json"
         command = record["assignments"]["implement"]["request"]["command"]
         alternate = "/fixture/alternate/python3.11"

@@ -147,7 +147,7 @@ runtime's `new_task`, `admit`, `launch`, `hold_task`, `extend_allowance`,
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version` | `11` for ordinary tasks, `13` after a bound native launch, `12` for imported writer history, `14` or `15` at first local commit retry intent (ordinary or imported respectively) |
+| `schema_version` | `11` for ordinary tasks, `13` after a bound native launch, `12` for imported writer history, `14` or `15` from the first local v9 managed Codex commit-writer reservation (ordinary or imported respectively) |
 | `task` | Task slug matching the JSON filename |
 | `admission` | `null`, or goal, repository, repository identity, initial candidate, acceptance references and correction/investigation limits |
 | `inputs` | `null` without admission; otherwise the selected candidate commit and requirements revision |
@@ -161,19 +161,23 @@ runtime's `new_task`, `admit`, `launch`, `hold_task`, `extend_allowance`,
 | `assignments` | Assignment IDs mapped to immutable request inputs, launch state, brief path, unique window marker, returned pane IDs, the Rex server `rex_instance` each new launch ran on and, once its tab is tidied, `closed` |
 
 A new managed assignment records `native_launch` in the reservation that consumes
-its attempt. That same owner write advances an ordinary task from 11 to 13.
+its launch attempt. Before Rex creates the pane, the same write records the
+request digest, measured runtime and task version. The first local Codex writer
+whose frozen mode produces v9 advances an ordinary v11/v13 task to v14 or an
+imported v12 task to v15 with its digest-verified archive. Other native launches
+retain the v11-to-v13 transition. The successor tag survives an abandoned launch.
 
-At the first commit-only retry, the task owner saves the new schema and
-`assignments[id].commit_retry` under the same lock in one atomic write.
-Ordinary v13 advances to v14. Imported v12 advances to v15 and retains its
-digest-verified archive. Only a local, launched, attested Codex commit writer
+At the first commit-only retry, the task owner backs up the original receipt,
+verifies its bytes and saves `assignments[id].commit_retry` under lock.
+Only a local, launched, attested Codex commit writer
 with no collected result can spend this intent. Its exact fields are `original`,
 the lowercase SHA-256 of the backed-up failed receipt bytes, and `observed`,
 the failed Rex status with matching role, session, window, block and nonzero
 integer wrapper exit (including a tidied status). A crash after this save
 spends the attempt even before the receipt marker. Strict collection keeps
 the intent. The owner refuses intent on older tags and refuses unknown tags
-before migration or replay. Tasks without intent retain v11–13.
+before migration or replay. A successor without intent must retain the bound
+managed writer reservation. Reading an older task preserves its version.
 
 Before reserving a native launch, Factory identifies the launch interpreter by its path, resolved executable,
 version, prefixes and bytes of the launcher, mapped image and C API provider.

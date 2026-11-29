@@ -982,11 +982,13 @@ class AntigravityApprovals(unittest.TestCase):
         self.assertEqual((receipt["state"], receipt["conversation_id"]), ("failed", context))
         command = assignment["request"]["command"]
         path = Path(command[command.index("--receipt") + 1])
+        factory.reset_writer(f.path, assignment_id="failed")
         receipt["schema_version"] = 2
         del receipt["events_digest"]
         factory.save(path, receipt)
         original = path.read_bytes()
-        factory.reset_writer(f.path, assignment_id="failed")
+        with self.assertRaisesRegex(factory.FactoryError, "does not match the bound producer"):
+            factory.reset_writer(f.path, assignment_id="failed")
         f.release_skill_merges()
         self.assertIn("independent of contributors", f.delivered_cli(review="release", required="agy-qa")[2])
         self.assertEqual(f.delivered_cli(review="release", required="qa")[0], 0)

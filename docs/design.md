@@ -150,7 +150,8 @@ new semantic judgment.
 
 Native workers and collectors ship together in one runtime. Managed Codex commit writers produce
 version-9 receipts from launch. A deployment or rollback reading these receipts
-must retain a v9 reader and a task owner that understands retry intent at v14/v15. Current
+must retain a v9 reader and a task owner that understands the v14/v15 reservation
+written before pane creation. Only the later durable retry intent spends the commit attempt. Current
 collectors continue to read supported older receipts in place. No backfill is needed.
 
 ## Measurement and self-improvement
