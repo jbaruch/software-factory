@@ -457,7 +457,7 @@ class Runner:
                             for identity, assignment in record["assignments"].items():
                                 phases[(source.stem, identity)] = dict(state="unknown", reason=str(exc))
                                 if assignment["state"] != "abandoned" and assignment.get("closed") is None:
-                                    active.append((source.stem, assignment))
+                                    active.append((source.stem, identity, assignment, "unknown"))
                             continue
                     protected = set()
                     for identity, assignment in record["assignments"].items():
@@ -469,7 +469,7 @@ class Runner:
                         except RuntimeObservationError as exc:
                             reason = str(exc)
                         protected.add(identity)
-                        active.append((source.stem, assignment))
+                        active.append((source.stem, identity, assignment, "unknown"))
                         phases[key] = dict(state="unknown", reason=reason)
                     observable = {identity: assignment for identity, assignment in record["assignments"].items()
                                   if identity not in protected}
@@ -486,7 +486,7 @@ class Runner:
                                 continue
                             phases.setdefault(key, dict(state="unknown", reason=str(exc)))
                             if assignment.get("closed") is None:
-                                active.append((source.stem, assignment))
+                                active.append((source.stem, identity, assignment, "unknown"))
                         continue
                     for identity, assignment in observable.items():
                         key = (source.stem, identity)
@@ -499,7 +499,7 @@ class Runner:
                             terminal = observed["state"] in TERMINAL
                             phase = dict(state=observed["state"])
                             if observed["state"] in {"running", "unknown"}:
-                                active.append((source.stem, assignment))
+                                active.append((source.stem, identity, assignment, observed["state"]))
                             if observed["state"] == "lost":
                                 phase["reason"] = observed["reason"]
                             if observed["state"] == "failed" and assignment["result"] is None:
@@ -523,8 +523,8 @@ class Runner:
                             phases.setdefault(key, dict(state="unknown", reason=f"Will retry runtime observation on the next tick: {exc}"))
                         except factory.FactoryError as exc:
                             phases.setdefault(key, dict(state="blocked" if terminal else "unknown", reason=str(exc)))
-                            if not terminal and not any(task == source.stem and item is assignment for task, item in active):
-                                active.append((source.stem, assignment))
+                            if not terminal and not any(task == source.stem and item is assignment for task, _, item, _ in active):
+                                active.append((source.stem, identity, assignment, "unknown"))
                     try:
                         # Finished tabs close after collection; their final status and output stay in the task.
                         self.metrics["tabs_closed"] += len(factory.tidy(
@@ -698,6 +698,9 @@ class Runner:
                 phases[key] = dict(state="conflict", reason=str(exc))
                 continue
             reason = None
+            blocking_workers = []
+            capacity_limit = None
+            active_tasks = {task for task, _, _, _ in active}
             if record["hold"] is not None:
                 reason = "Task is paused: " + record["hold"]
             elif any(dependency not in record["assignments"] and not any(
@@ -714,14 +717,23 @@ class Runner:
                 reason = "Task-store occupancy is unavailable; repair the listed state before launching"
             elif len(active) >= limits["workers"]:
                 reason = "Worker limit is occupied, including unknown processes"
-            elif job["task"] not in {task for task, _ in active} and len({task for task, _ in active}) >= limits["tasks"]:
+                blocking_workers = active
+                capacity_limit = dict(name="workers", used=len(active), limit=limits["workers"])
+            elif job["task"] not in active_tasks and len(active_tasks) >= limits["tasks"]:
                 reason = "Active task limit is occupied"
+                blocking_workers = active
+                capacity_limit = dict(name="tasks", used=len(active_tasks), limit=limits["tasks"])
             else:
                 request = dict(role=job["role"], purpose=job["purpose"], cwd=job["cwd"],
                     command=[sys.executable, "-E", "-s", str(factory.ROOT / (job["harness"] + "_worker.py"))]
                             + (["--write"] if job["write"] else []))
-                if not reserved({"request": request}) and sum(not reserved(item, occupancy_runtime) for _, item in active) >= limits["workers"] - limits["reserve_workers"]:
+                ordinary_limit = limits["workers"] - limits["reserve_workers"]
+                ordinary = ([] if reserved({"request": request}) else
+                            [entry for entry in active if not reserved(entry[2], occupancy_runtime)])
+                if len(ordinary) >= ordinary_limit:
                     reason = "Ordinary worker slots are occupied; verification/recovery reserve remains available"
+                    blocking_workers = ordinary
+                    capacity_limit = dict(name="ordinary_workers", used=len(ordinary), limit=ordinary_limit)
                 else:
                     try:
                         checkout = factory.git_dir(job["cwd"])
@@ -730,9 +742,12 @@ class Runner:
                         phases[key] = dict(state="blocked", reason=str(exc))
                         continue
                     try:
-                        if any((job["write"] or writer(item, occupancy_runtime)) and factory.git_dir(item["request"]["cwd"]) == checkout
-                               for _, item in active):
+                        conflict = next((entry for entry in active
+                                         if (job["write"] or writer(entry[2], occupancy_runtime))
+                                         and factory.git_dir(entry[2]["request"]["cwd"]) == checkout), None)
+                        if conflict is not None:
                             reason = "An active writer/reader owns this checkout; use an independent worktree"
+                            blocking_workers = [conflict]
                     except factory.FactoryError as exc:
                         reason = "Worktree occupancy is unavailable: " + str(exc)
             if reason is None and job["harness"] == "codex":
@@ -741,6 +756,10 @@ class Runner:
                          limits["minimum_remaining_percent"], job) if self.capacity is not None else "Capacity is unavailable")
             if reason is not None:
                 phases[key] = dict(state="waiting", reason=reason)
+                if blocking_workers:
+                    phases[key]["blocking_workers"] = [dict(task=task, id=identity) for task, identity, _, _ in blocking_workers]
+                if capacity_limit is not None:
+                    phases[key]["capacity_limit"] = capacity_limit
                 continue
             try:
                 with factory.task_lock(self.directory, job["task"], patience=LOCK_PATIENCE) as path:
@@ -752,7 +771,7 @@ class Runner:
                         role=job["role"], goal=job["goal"], cwd=job["cwd"], command=command,
                         binary=self.rex, server=self.server, purpose=job["purpose"], dependencies=job["after"])
                     records[job["task"]] = current
-                    active.append((job["task"], assignment))
+                    active.append((job["task"], job["id"], assignment, "running"))
                     self.metrics["launched"] += 1
                     phases[key] = dict(state="running")
             except (factory.FactoryError, OSError, ValueError) as exc:
@@ -763,11 +782,11 @@ class Runner:
                     phases[key] = dict(state="unknown", reason=str(exc))
                     issues.append(dict(task=job["task"], reason=str(read_error), line=self.line))
                     records.pop(job["task"], None)
-                    active.append((job["task"], {"request": request}))
+                    active.append((job["task"], job["id"], {"request": request}, "unknown"))
                     continue
                 records[job["task"]] = saved
                 if job["id"] in saved["assignments"]:
-                    active.append((job["task"], saved["assignments"][job["id"]]))
+                    active.append((job["task"], job["id"], saved["assignments"][job["id"]], "unknown"))
                     phases[key] = dict(state="unknown", reason=str(exc))
                 elif isinstance(exc, factory.ExecutionBusy):
                     phases[key] = dict(state="waiting", reason=str(exc))
@@ -777,8 +796,15 @@ class Runner:
         rows = [dict(task=job["task"], id=job["id"], **phases[(job["task"], job["id"])]) for job in jobs]
         complete = all(row["state"] in {"completed", "approved"} for row in rows)
         settled = all(row["state"] in {"completed", "approved", "findings", "blocked", "failed", "lost", "abandoned", "stale", "conflict"} for row in rows)
+        occupants = [dict(task=task, id=identity, cwd=item["request"]["cwd"], block_id=item.get("block_id"),
+                          harness=(factory.native_harness(item["request"]["command"])
+                                   or factory.local_launch_harness(item, measure_runtime=occupancy_runtime)),
+                          state="launching" if item.get("state") == "launching" else state)
+                     for task, identity, item, state in active]
         return dict(schema_version=1, result="complete" if complete else "needs_action" if settled else "pending",
-                    jobs=rows, active_workers=len(active), issues=issues, tidy_issues=list(self.tidy_issues),
+                    jobs=rows, active_workers=len(active), worker_occupants=occupants,
+                    worker_limits={key: limits[key] for key in ("workers", "tasks", "reserve_workers")},
+                    issues=issues, tidy_issues=list(self.tidy_issues),
                     metrics=dict(self.metrics),
                     capacity=self.capacity, capacity_error=self.capacity_error)
 

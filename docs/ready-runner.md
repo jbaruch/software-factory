@@ -111,6 +111,14 @@ Collection continues during holds. Plans never reset budgets or mutate holds.
 Generated results contain `result`, per-job `state`/optional `reason`, current
 `active_workers`, state `issues`, safe `capacity`/`capacity_error`, measured
 `elapsed_seconds` and `metrics` (polls, quota probes, launches and collections).
+The same observation reports `worker_limits` (`workers`, `tasks` and
+`reserve_workers`) and `worker_occupants` for the line. Each counted entry
+names the task, assignment ID and recorded working directory. It reports the
+harness and Rex block when known, or null, and a state of `running`, `launching`
+or `unknown`. A waiting job may list `blocking_workers` (task and assignment ID)
+and `capacity_limit` (name, used and limit) at its scheduling decision.
+The result describes the last observed tick, including when the controller
+returns `pending_at_budget`.
 `complete` means only that every planned assignment has a current successful
 report and successful process observation. It is not task acceptance. Other
 results are `needs_action`, `pending` for a one-cycle observation, and

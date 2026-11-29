@@ -1352,6 +1352,8 @@ class ReadyRunner(unittest.TestCase):
         frozen = factory.load_task(path)["assignments"]["first"]["request"]
         result = self.tick(self.controller(self.plan([self.job(), self.job("second")], reserve=0)))
         self.assertEqual(self.states(result), {("task", "first"): "running", ("task", "second"): "running"})
+        self.assertEqual([(row["id"], row["harness"]) for row in result["worker_occupants"]],
+                         [("first", "codex"), ("second", "codex")])
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors:
             self.assertEqual(factory.main(["--state-dir", str(self.directory), "cancel",
                 "--task", "task", "--id", "first"]), 0, errors.getvalue())
@@ -1652,6 +1654,40 @@ class ReadyRunner(unittest.TestCase):
         self.assertEqual(self.states(reserved)[("verify", "first")], "running")
         self.assertEqual(self.states(reserved)[("other", "first")], "waiting")
         self.assertIn("reserve", reserved["jobs"][2]["reason"])
+        self.assertEqual(reserved["jobs"][2]["capacity_limit"], dict(name="ordinary_workers", used=1, limit=1))
+        self.assertEqual(reserved["jobs"][2]["blocking_workers"], [dict(task="task", id="first")])
+
+    def test_single_job_plans_explain_the_line_limit_and_can_run_independent_writers(self):
+        self.admit("peer")
+        checkout = self.root / "peer-worktree"
+        subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "--quiet", "--detach", str(checkout), self.candidate],
+                       check=True)
+        writer = self.job("writer", write=True, commit_message="Deliver the first fixture")
+        peer = self.job("writer", task="peer", cwd=str(checkout), write=True, commit_message="Deliver the second fixture")
+        first = self.tick(self.controller(self.plan([writer], workers=1, reserve=0)))
+        self.assertEqual(first["metrics"]["launched"], 1)
+        saved = factory.load_task(self.directory / "task.json")["assignments"]["writer"]
+        owner = dict(task="task", id="writer", cwd=str(self.repo), harness="codex",
+                     state="running", block_id=saved["block_id"])
+
+        controller = self.controller(self.plan([peer], workers=1, reserve=0))
+        times = iter([0.0, 0.0, 5.0])
+        waiting = runner.run(controller, seconds=5, timer=lambda: next(times), sleep=lambda _: None)
+        self.assertEqual(waiting["result"], "pending_at_budget")
+        self.assertEqual(waiting["active_workers"], 1)
+        self.assertEqual(waiting["worker_limits"], dict(workers=1, tasks=4, reserve_workers=0))
+        self.assertEqual(waiting["worker_occupants"], [owner])
+        self.assertEqual(waiting["jobs"][0]["capacity_limit"], dict(name="workers", used=1, limit=1))
+        self.assertEqual(waiting["jobs"][0]["blocking_workers"], [dict(task="task", id="writer")])
+        self.assertEqual(waiting["metrics"]["launched"], 0)
+
+        concurrent = self.tick(self.controller(self.plan([peer], workers=2, reserve=0)))
+        self.assertEqual(concurrent["active_workers"], 2)
+        self.assertEqual(concurrent["jobs"][0]["state"], "running")
+        second = factory.load_task(self.directory / "peer.json")["assignments"]["writer"]
+        self.assertEqual(concurrent["worker_occupants"], [
+            owner, dict(task="peer", id="writer", cwd=str(checkout), harness="codex",
+                        state="running", block_id=second["block_id"])])
 
     def test_equal_priority_tasks_share_initial_launch_slots(self):
         self.admit("other")
@@ -1667,6 +1703,9 @@ class ReadyRunner(unittest.TestCase):
         self.assertEqual(self.states(result), {("task", "first"): "running",
             ("task", "second"): "running", ("other", "first"): "waiting"})
         self.assertIn("task limit", result["jobs"][2]["reason"])
+        self.assertEqual(result["jobs"][2]["capacity_limit"], dict(name="tasks", used=1, limit=1))
+        self.assertEqual(result["jobs"][2]["blocking_workers"], [dict(task="task", id="first")])
+        self.assertEqual([row["id"] for row in result["worker_occupants"]], ["first", "second"])
 
     def test_native_writer_prevents_concurrent_verification_in_its_checkout(self):
         docs = self.document_subdirectory()
@@ -1708,8 +1747,14 @@ class ReadyRunner(unittest.TestCase):
         limited = self.tick(self.controller(self.plan([self.job()], workers=1, reserve=0)))
         self.assertEqual(limited["active_workers"], 1)
         self.assertIn("occupied", limited["jobs"][0]["reason"])
+        self.assertEqual(limited["worker_occupants"], [
+            dict(task="other", id="manual", cwd=str(self.repo), harness=None,
+                 state="unknown", block_id=assignment["block_id"])])
+        self.assertEqual(limited["jobs"][0]["blocking_workers"], [dict(task="other", id="manual")])
         checkout = self.tick(self.controller(self.plan([self.job()], workers=2, reserve=0)))
         self.assertIn("checkout", checkout["jobs"][0]["reason"])
+        self.assertEqual(checkout["jobs"][0]["blocking_workers"], [dict(task="other", id="manual")])
+        self.assertNotIn("capacity_limit", checkout["jobs"][0])
         self.assertEqual(self.probes, 0)
 
     def test_failed_receipt_does_not_reserve_an_already_exited_process(self):
@@ -1721,6 +1766,7 @@ class ReadyRunner(unittest.TestCase):
         result = self.tick(controller)
         self.assertEqual(self.states(result), {("task", "first"): "blocked", ("other", "first"): "running"})
         self.assertEqual(result["active_workers"], 1)
+        self.assertEqual([row["task"] for row in result["worker_occupants"]], ["other"])
 
     def restart_rex(self):
         PlanRex.instance = "restarted-instance"
@@ -1938,6 +1984,8 @@ class ReadyRunner(unittest.TestCase):
         with patch.object(PlanRex, "call", reject):
             first = self.tick(controller)
         self.assertEqual(first["active_workers"], 1)
+        self.assertEqual(first["worker_occupants"], [
+            dict(task="task", id="first", cwd=str(self.repo), harness="codex", state="launching", block_id=None)])
         self.assertIn("factory.py abandon", self.tick(controller)["jobs"][0]["reason"])
         with factory.task_lock(self.directory, "task") as path:
             record = factory.load_task(path)
