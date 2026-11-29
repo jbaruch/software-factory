@@ -1,6 +1,6 @@
 """Task admission and explicit native Rex launches."""
 import argparse
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, chdir, contextmanager, nullcontext
 from contextvars import ContextVar
 import errno
 import ctypes
@@ -435,16 +435,18 @@ def validate_task(path, record, *, persist_migration=False):
 def validate_task_record(path, record):
     """Check the owner's full schema, upgrading legacy fields in memory."""
     version = record.get("schema_version", 0)
-    if type(version) is not int or version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
-        raise FactoryError("Unsupported task schema; update the factory before continuing")
-    if version == 12:
+    if type(version) is not int:
+        raise FactoryError("Damaged task schema; preserve and inspect the original task record")
+    if version not in range(16):
+        raise FactoryError("Unsupported task schema; inspect the original task record and update the factory before continuing")
+    if version in (12, 15):
         import writer_transfer
-        if "writer_origin" not in record:
+        if version == 12 and "writer_origin" not in record:
             raise FactoryError("Schema 12 requires writer_origin. Restore the original imported record, or verify the "
                                "original ordinary schema-12 producer before offline conversion to schema 13")
         writer_transfer.validate_origin(record.get("writer_origin"), path)
-    if version != 12 and "writer_origin" in record:
-        raise FactoryError("Task has writer_origin at schema other than 12; restore the original task record")
+    if version not in (12, 15) and "writer_origin" in record:
+        raise FactoryError("Task has writer_origin outside an imported schema; restore the original task record")
     if (version < 6 or version == 7) and "provisioning" in record:
         raise FactoryError("Legacy task has newer fields; restore its schema version before continuing")
     if version < 11 and "acceptance" in record:
@@ -456,6 +458,9 @@ def validate_task_record(path, record):
     if (record.get("task") != path.stem or not isinstance(record.get("assignments"), dict)
             or not all(key in record for key in ("rex", "session_id", "session_label"))):
         raise FactoryError("Incomplete task record; restore the original state before continuing")
+    has_retry = any(isinstance(item, dict) and "commit_retry" in item for item in record["assignments"].values())
+    if has_retry and version not in (14, 15):
+        raise FactoryError("Commit retry intent differs from the task schema; restore the original task record")
     if version < 2 and ("inputs" in record or any(
             isinstance(item, dict) and ("result" in item or (
                 isinstance(item.get("request"), dict)
@@ -578,6 +583,9 @@ def validate_task_record(path, record):
             window_ids.add(assignment["window_id"])
             block_ids.add(assignment["block_id"])
         earlier.add(assignment_id)
+    if version in (14, 15) and not has_retry and not any(
+            managed_commit_reservation(record, key, item) for key, item in record["assignments"].items()):
+        raise FactoryError("Missing attested Codex commit writer reservation; preserve and inspect the original task")
     if version < 2:
         record["inputs"] = (dict(candidate=admission["initial_candidate"],
                                  requirements=admission["initial_candidate"])
@@ -588,7 +596,7 @@ def validate_task_record(path, record):
     if ("inputs" not in record or (record["inputs"] is not None if admission is None
                                    else not valid_inputs(record["inputs"]))):
         raise FactoryError("Invalid task inputs; restore the original state before continuing")
-    for assignment in record["assignments"].values():
+    for assignment_id, assignment in record["assignments"].items():
         if "result" not in assignment:
             raise FactoryError("Missing assignment result field; restore the original state before continuing")
         if version < 9:
@@ -606,6 +614,8 @@ def validate_task_record(path, record):
             raise FactoryError("Legacy assignment has newer fields; restore its schema version before continuing")
         if "closed" in assignment and not valid_closed(assignment):
             raise FactoryError("Invalid closed tab record; restore the original task record")
+        if "commit_retry" in assignment:
+            validate_retry_intent(record, assignment_id, assignment)
         result = assignment["result"]
         if result is not None and (not isinstance(result, dict)
                 or assignment["state"] != "launched"
@@ -648,7 +658,6 @@ def validate_task_record(path, record):
     if version < 11:
         # Version 11 adds the optional `acceptance` capture; a migrated record has none until `inputs` captures one.
         record["schema_version"] = 11
-    # Schema 12 records have writer_origin and are written by import-writer; they are not migrated up from 11.
 
 
 def valid_closed(assignment):
@@ -921,16 +930,7 @@ def pinned_commit(repository, revision, identity):
     return candidate
 
 
-def check_checkout(repository, cwd, candidate, *, expected_identity=None, expected_git_dir=None, pending_links=None, read_only=False):
-    if expected_identity is not None and (not valid_repository_identity(expected_identity)
-            or repository_identity(repository) != expected_identity):
-        raise FactoryError("Assignment repository identity differs; restore the original Git-local marker and common directory")
-    if expected_git_dir is not None and git_dir(cwd) != Path(expected_git_dir):
-        raise FactoryError("Assignment worktree differs; restore its original Git directory and use the assigned checkout")
-    if git_commit(repository, candidate) != candidate:
-        raise FactoryError("Stored candidate is not an exact commit; select task inputs before launching")
-    if git_common_dir(repository) != git_common_dir(cwd) or git_commit(cwd, "HEAD") != candidate:
-        raise FactoryError("Assignment checkout differs from the selected candidate; use its worktree at that commit")
+def check_parent_index(cwd, candidate):
     monitor = git_run(cwd, "config", "--get", "core.fsmonitor")
     if monitor.returncode not in (0, 1):
         raise FactoryError("Cannot inspect fsmonitor configuration; restore Git config access before launching")
@@ -951,6 +951,19 @@ def check_checkout(repository, cwd, candidate, *, expected_identity=None, expect
         raise FactoryError("Cannot inspect assignment checkout; repair Git access before launching")
     if changed.returncode:
         raise FactoryError("Assignment checkout has uncommitted inputs (including ignored files); use a clean worktree and keep runtime state/output outside it")
+
+
+def check_checkout(repository, cwd, candidate, *, expected_identity=None, expected_git_dir=None, pending_links=None, read_only=False):
+    if expected_identity is not None and (not valid_repository_identity(expected_identity)
+            or repository_identity(repository) != expected_identity):
+        raise FactoryError("Assignment repository identity differs; restore the original Git-local marker and common directory")
+    if expected_git_dir is not None and git_dir(cwd) != Path(expected_git_dir):
+        raise FactoryError("Assignment worktree differs; restore its original Git directory and use the assigned checkout")
+    if git_commit(repository, candidate) != candidate:
+        raise FactoryError("Stored candidate is not an exact commit; select task inputs before launching")
+    if git_common_dir(repository) != git_common_dir(cwd) or git_commit(cwd, "HEAD") != candidate:
+        raise FactoryError("Assignment checkout differs from the selected candidate; use its worktree at that commit")
+    check_parent_index(cwd, candidate)
     identities = check_tracked_bytes(cwd, candidate, pending_links, read_only=read_only)
     configured = git_run(cwd, "config", "--path", "--get", "core.worktree")
     if configured.returncode not in (0, 1):
@@ -1704,14 +1717,15 @@ def reset_writer(path, *, assignment_id):
     Rex can also confirm failure or loss when a writer's receipt never finished.
     Caller holds the owner's execution and task locks.
     """
-    record = load_task(path)
+    record = load_task(path, persist_migration=False)
     assignment = record["assignments"].get(assignment_id)
     if record["admission"] is None or assignment is None:
         raise FactoryError("Reset needs an admitted task and an existing assignment")
     command = assignment["request"]["command"]
     # A failed reader can be reset too: a Grok reader that ran in place left MCP output in a shared checkout (#85).
     command = native_argument_view(command)
-    if native_harness(command) is None or "--receipt" not in command:
+    harness = native_harness(command, interpreter=command[0])
+    if harness is None or "--receipt" not in command:
         raise FactoryError("Only a native assignment's checkout can be reset")
     receipt = Path(command[command.index("--receipt") + 1])
     try:
@@ -1719,6 +1733,33 @@ def reset_writer(path, *, assignment_id):
         state, commit = saved.get("state"), saved.get("commit")
     except (OSError, ValueError, UnicodeError, AttributeError):
         raise FactoryError("Cannot read the writer's original receipt; restore it before resetting") from None
+    refusal = "Receipt version does not match the bound producer; preserve the receipt and checkout"
+    version = saved.get("schema_version")
+    if (type(version) is not int or version not in (SCRATCH_RECEIPT_VERSION, CODEX_COMMIT_RECEIPT_VERSION)
+            or saved.get("kind") != harness + "-execution"):
+        raise FactoryError(refusal)
+    producer = launch_runtime(assignment)
+    worker = importlib.import_module(harness + "_worker")
+    args = parse_saved_args(worker.parser(), command[4:] if command[1:3] == ["-E", "-s"] else command[2:])
+    expected = worker.receipt_version(args.write, args.commit_message) if harness == "codex" else SCRATCH_RECEIPT_VERSION
+    if "native_launch" not in assignment:
+        # Earlier native requests bind the local worker and its receipt directly.
+        # This contract cannot identify a managed Codex writer across the v8/v9 change.
+        if (expected != SCRATCH_RECEIPT_VERSION or native_harness(command) != harness
+                or saved.get("interpreter") != interpreter_identity(sys.executable)
+                or saved.get("job") != args.job or args.job != record["task"] + "/" + assignment_id
+                or saved.get("brief_sha256") != assignment["request"]["instructions_sha256"]
+                or saved.get("inputs") != assignment["request"]["inputs"]
+                or saved.get("writer", False) is not args.write):
+            raise FactoryError(refusal)
+    elif not producer or producer != local_runtime_digest():
+        if version != SCRATCH_RECEIPT_VERSION or not producer or producer != native_runtime_digest(published_v8=True):
+            raise FactoryError(refusal)
+        expected = SCRATCH_RECEIPT_VERSION
+    if version != expected or (version == CODEX_COMMIT_RECEIPT_VERSION and record["schema_version"] not in (14, 15)):
+        raise FactoryError(refusal)
+    if harness == "codex":
+        check_codex_retry_fields(saved, args, assignment)
     if state == "starting":
         # A restart or interrupt can leave the receipt at starting (#133, #260).
         if assignment["state"] != "launched" or status(connect(record), record, assignment)["state"] not in {"lost", "failed"}:
@@ -2315,7 +2356,7 @@ def extend_allowance(path, *, purpose, additional, expected_limit, request_id, r
             or judge is not None and (not isinstance(judge, str) or not judge)):
         raise FactoryError("Supply a correction/investigation purpose, positive --additional, nonnegative --expected-limit, request ID and approval reason")
     record = load_task(path)
-    if record["schema_version"] == 12:
+    if record["schema_version"] in (12, 15):
         import writer_transfer
         writer_transfer.verified_origin(record)
     limits = allowance_limits(record)
@@ -2560,6 +2601,7 @@ TIME_MACHINE_EXCLUSION = ("com.apple.metadata:com_apple_backup_excludeItem",
 
 SCRATCH_ROOT = "/tmp" if os.path.isdir("/tmp") else None  # The test bootstrap points it at a per-run directory.
 SCRATCH_RECEIPT_VERSION = 8
+CODEX_COMMIT_RECEIPT_VERSION = 9
 SCRATCH_RECEIPT_FIELDS = {"scratch", "scratch_identity", "scratch_removed", "native_process"}
 ABANDONED_SCRATCH_COMMAND = "abandoned-scratch"
 
@@ -3220,6 +3262,8 @@ def _abandoned_scratch(state_dir, budget):
                         or brief_path.name != f"{record['task']}.{assignment_id}.md"):
                     continue
                 receipt = decode_json(read_record(path, private=True))
+                if harness == "codex" and isinstance(receipt, dict):
+                    check_codex_retry_fields(receipt, args, assignment)
             except (FactoryError, OSError, ValueError, RuntimeError):
                 continue  # An ambiguous launch or unreadable receipt cannot establish eligibility.
             pins = dict(candidate=args.candidate, requirements=args.requirements)
@@ -3228,7 +3272,8 @@ def _abandoned_scratch(state_dir, budget):
                     or receipt.get("job") != args.job or receipt.get("inputs") != pins
                     or assignment["request"].get("inputs") != pins
                     or type(receipt.get("schema_version")) is not int
-                    or receipt["schema_version"] != SCRATCH_RECEIPT_VERSION
+                    or (receipt["schema_version"] != SCRATCH_RECEIPT_VERSION
+                        and (harness != "codex" or receipt["schema_version"] != CODEX_COMMIT_RECEIPT_VERSION))
                     or receipt.get("state") not in ("completed", "failed", "lost")
                     or any(type(receipt.get(key)) not in (int, float)
                            or not 0 <= receipt[key] <= sys.float_info.max for key in ("created_at", "finished_at"))
@@ -3605,7 +3650,7 @@ def launch(path, *, task, assignment_id, role, goal, cwd, command,
         raise FactoryError("Command executable must be an absolute executable file")
     record = load_task(path, persist_migration=False) if os.path.lexists(path) else new_task(task)
     existing = record["assignments"].get(assignment_id)
-    if record["schema_version"] == 12:
+    if record["schema_version"] in (12, 15):
         import writer_transfer
         origin = writer_transfer.verified_origin(record)
         if (existing is None and not any(a["state"] == "launched" for a in record["assignments"].values())
@@ -3647,11 +3692,13 @@ def launch(path, *, task, assignment_id, role, goal, cwd, command,
             runtime = native_runtime_digest(interpreter)
             check_native_history(record, runtime)
     frozen_command = command
+    managed_commit = False
     if not existing and native_harness(command):
         command = native_argument_view(command)
         if native_harness(command) == "codex":
             import codex_worker
-            parse_saved_args(codex_worker.parser(), command[4:] if command[1:3] == ["-E", "-s"] else command[2:])
+            parsed = parse_saved_args(codex_worker.parser(), command[4:] if command[1:3] == ["-E", "-s"] else command[2:])
+            managed_commit = codex_worker.receipt_version(parsed.write, parsed.commit_message) == CODEX_COMMIT_RECEIPT_VERSION
     writer_root = (git_worktree(cwd) if runtime is not None and native_write_option(frozen_command) else None)
     physical = interpreter_identity(writer_root) if writer_root is not None else None
     pending_links = {} if writer_root is not None else None
@@ -3869,9 +3916,13 @@ def launch(path, *, task, assignment_id, role, goal, cwd, command,
                 displaced.update(known or ())
         assignment["writer_source"] = dict(**source, displaced=sorted(displaced))
     if runtime is not None:
-        if record["schema_version"] == 11:
-            record["schema_version"] = 13
         assignment["native_launch"] = dict(runtime=runtime, request=request_digest(request))
+        if managed_commit:
+            if not managed_commit_reservation(record, assignment_id, assignment):
+                raise FactoryError("Bind the managed commit writer to its original task, assignment and role")
+            record["schema_version"] = 15 if "writer_origin" in record else 14
+        elif record["schema_version"] == 11:
+            record["schema_version"] = 13
     record["assignments"][assignment_id] = assignment
     # Another line may target this same checkout. Publish launch intent under its inode
     # lock so cache maintenance either sees this assignment or finishes before launch.
@@ -4163,7 +4214,8 @@ def check_advanced_reader(assignment, args, receipt, repository):
 def bound_codex_receipt(assignment_id, record, assignment, args, *, failed, captured=None):
     """Match the worker record to the command and the assignment's own inputs."""
     try:
-        receipt = decode_json(read_record(args.receipt, private=failed and not args.write) if captured is None else captured["receipt"])
+        receipt = decode_json(read_record(args.receipt, private="commit_retry" in assignment or failed and not args.write)
+                              if captured is None else captured["receipt"])
     except FileNotFoundError:
         if failed and not args.write:
             raise FactoryError("Restore the original v8 Codex receipt from the archive before omission. "
@@ -4174,8 +4226,9 @@ def bound_codex_receipt(assignment_id, record, assignment, args, *, failed, capt
     if isinstance(receipt, dict) and type(receipt.get("schema_version")) is int and receipt["schema_version"] in (1, 2, 3):
         raise FactoryError("Legacy native receipt lacks the current repository/worktree binding; inspect the original attempt without relaunching it")
     if (not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int
-            or receipt["schema_version"] not in (4, 5, 6, 7, SCRATCH_RECEIPT_VERSION)
-            or receipt.get("kind") != "codex-execution" or receipt.get("state") != ("failed" if failed else "completed")
+            or receipt["schema_version"] not in (4, 5, 6, 7, SCRATCH_RECEIPT_VERSION, CODEX_COMMIT_RECEIPT_VERSION)):
+        raise FactoryError("Native receipt version does not match a supported contract; preserve and inspect the receipt before selecting a compatible reader")
+    if (receipt.get("kind") != "codex-execution" or receipt.get("state") != ("failed" if failed else "completed")
             or any(type(receipt.get(key)) not in (int, float)
                    or not 0 <= receipt[key] <= sys.float_info.max
                    for key in ("created_at", "finished_at", "elapsed_seconds"))
@@ -4200,7 +4253,307 @@ def bound_codex_receipt(assignment_id, record, assignment, args, *, failed, capt
                 or (not args.write and receipt.get("candidate") != receipt["inputs"]["candidate"])))
             or receipt.get("events") != str(args.events)):
         raise FactoryError("Native receipt does not match this assignment; inspect the original artifacts")
+    check_codex_retry_fields(receipt, args, assignment)
     return receipt
+
+
+def sha256_hex(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def check_codex_retry_fields(receipt, args, assignment):
+    proof_key, marker = "commit_retry_evidence", "before_commit_retry"
+    if receipt.get("schema_version") != CODEX_COMMIT_RECEIPT_VERSION:
+        if proof_key in receipt or marker in receipt:
+            version = receipt.get("schema_version")
+            reason = ("Legacy Codex receipt carries retry evidence" if type(version) is int and 4 <= version <= 8
+                      else "Unsupported Codex receipt version carries retry evidence")
+            raise FactoryError(reason + ". Retry is unavailable. Preserve and inspect the checkout, index, receipt and events with a compatible reader")
+        return
+    if (type(receipt["schema_version"]) is not int or receipt.get("kind") != "codex-execution"
+            or receipt.get("writer") is not True or not args.write or args.commit_message is None):
+        raise FactoryError("Codex receipt v9 requires the original managed commit writer. Retry is unavailable. Preserve and inspect the checkout, index, receipt and events with a v9-capable reader")
+    if marker in receipt:
+        intent = assignment.get("commit_retry")
+        if (not sha256_hex(receipt[marker]) or not isinstance(intent, dict)
+                or intent.get("original") != receipt[marker] or proof_key not in receipt):
+            raise FactoryError("Recovered receipt lacks matching original commit retry intent")
+    if proof_key not in receipt:
+        return
+    proof = receipt[proof_key]
+    if (not isinstance(proof, dict)
+            or set(proof) != {"refusal", "hook_policy", "scanner_sha256", "index", "files", "expected_tree"}
+            or not all(sha256_hex(proof[key]) for key in ("scanner_sha256", "index", "files"))
+            or not isinstance(proof["refusal"], str) or not proof["refusal"].startswith("Unsupported pre-commit")
+            or not valid_inputs(receipt.get("inputs"))
+            or marker not in receipt and not retryable_commit(receipt, args)):
+        raise FactoryError("Original pre-staging retry evidence is unproven. Preserve and inspect the checkout, index, receipt and events")
+    tree = proof["expected_tree"]
+    parent = receipt["inputs"]["candidate"]
+    if not isinstance(tree, str) or len(tree) != len(parent) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree):
+        raise FactoryError("Original normalized tree is unproven. Preserve and inspect the checkout, index, receipt and events")
+    hook = proof["hook_policy"]
+    if (not isinstance(hook, dict) or set(hook) != {"git", "hook", "cache", "mode", "hook_sha256", "config_sha256"}
+            or not all(sha256_hex(hook[key]) for key in ("git", "hook_sha256"))
+            or hook["config_sha256"] is not None and not sha256_hex(hook["config_sha256"])
+            or type(hook["mode"]) is not int or not 0 <= hook["mode"] <= 0o7777
+            or not all(isinstance(hook[key], str) and Path(hook[key]).is_absolute() for key in ("hook", "cache"))):
+        raise FactoryError("Original hook policy is unproven. Preserve and inspect the checkout, index, receipt and events")
+    if marker in receipt:
+        raw = read_record_bytes(args.receipt.with_suffix(".before-retry.json"), private=True)
+        if hashlib.sha256(raw).hexdigest() != receipt["before_commit_retry"]:
+            raise FactoryError("Preserved original native receipt changed")
+        failed = decode_json(raw.decode())
+        if not isinstance(failed, dict) or set(failed) != receipt.keys() - {marker}:
+            raise FactoryError("Recovered writer differs from its original native receipt")
+        # JSON preserves type distinctions that Python dict equality loses (false == 0).
+        immutable = failed.keys() - {"state", "error", "candidate", "commit"}
+        if (json.dumps({key: failed[key] for key in immutable}, sort_keys=True)
+                != json.dumps({key: receipt[key] for key in immutable}, sort_keys=True)
+                or not retryable_commit(failed, args)):
+            raise FactoryError("Recovered writer differs from its original native receipt")
+        if receipt.get("state") == "completed" and (not isinstance(receipt.get("commit"), dict)
+                or receipt["commit"].get("state") != "created"
+                or receipt["commit"].get("staged_tree") != failed["commit_retry_evidence"]["expected_tree"]):
+            raise FactoryError("Recovered commit tree differs from the original writer evidence")
+
+
+def retryable_commit(receipt, args):
+    policy = receipt.get("commit_retry_evidence")
+    error = receipt.get("error")
+    return (receipt.get("schema_version") == CODEX_COMMIT_RECEIPT_VERSION
+            and args.write and args.commit_message is not None and receipt.get("state") == "failed"
+            and isinstance(policy, dict) and isinstance(error, str)
+            and error.startswith("Unsupported pre-commit") and error == policy.get("refusal")
+            and "candidate" in receipt and receipt["candidate"] is None
+            and type(receipt.get("exit_code")) is int and receipt["exit_code"] == 0
+            and isinstance(receipt.get("report"), dict) and receipt["report"].get("outcome") == "completed"
+            and "before_commit_retry" not in receipt and receipt.get("commit") == dict(
+                state="preparing", parent=receipt["inputs"]["candidate"], message=args.commit_message,
+                staged_tree=None, candidate=None))
+
+
+def proven_failed_exit(record, assignment, observed):
+    return (isinstance(observed, dict) and observed.get("state") == "failed"
+            and set(observed) - {"closed"} == {"state", "role", "session_id", "block_id", "window_id", "exit"}
+            and ("closed" not in observed or observed["closed"] is True and "closed" in assignment)
+            and ("closed" not in assignment or valid_closed(assignment) and assignment["closed"]["state"] == "failed"
+                 and json.dumps(assignment["closed"]["exit"], sort_keys=True) == json.dumps(observed.get("exit"), sort_keys=True))
+            and observed.get("role") == assignment["request"]["role"]
+            and observed.get("session_id") == (assignment.get("closed") or record)["session_id"]
+            and assignment.get("state") == "launched" and observed.get("block_id") == assignment["block_id"]
+            and observed.get("window_id") == assignment["window_id"]
+            and isinstance(observed.get("exit"), dict) and type(observed["exit"].get("exit_code")) is int
+            and observed["exit"]["exit_code"] != 0)
+
+
+def managed_commit_reservation(record, assignment_id, assignment):
+    request = assignment["request"]
+    if not launch_runtime(assignment) or worker_hint(request["command"]) != "codex":
+        return False
+    from codex_worker import parser
+    command = native_argument_view(request["command"])
+    args = parse_saved_args(parser(), command[4:] if command[1:3] == ["-E", "-s"] else command[2:])
+    if (not args.write or args.commit_message is None or args.role != request["role"]
+            or args.job != record["task"] + "/" + assignment_id or not valid_inputs(request.get("inputs"))):
+        return False
+    check_commit_message(args.commit_message, write=args.write)
+    return True
+
+
+def validate_retry_intent(record, assignment_id, assignment):
+    intent = assignment["commit_retry"]
+    if (record["schema_version"] not in (14, 15) or not isinstance(intent, dict)
+            or set(intent) != {"original", "observed"} or not sha256_hex(intent["original"])
+            or not proven_failed_exit(record, assignment, intent["observed"])
+            or not managed_commit_reservation(record, assignment_id, assignment)):
+        raise FactoryError("Commit retry requires the original failed Rex observation and attested writer intent")
+    check_role_write(assignment["request"]["role"])
+    if record["schema_version"] == 15:
+        import writer_transfer
+        writer_transfer.verified_origin(record)
+    elif "writer_origin" in record:
+        raise FactoryError("Ordinary commit retry intent cannot carry imported writer_origin")
+
+
+SCANNER_UNAVAILABLE = "Secret scanner unavailable; inspect the retained staged tree and restore offline Gitleaks before another attempt"
+HOOK_CHANGED_INDEX = "Pre-commit changed its private index; inspect staged inputs before an explicit local commit"
+SPENT_COMMIT = "The commit attempt is spent. Preserve the checkout, index, HEAD, events, intent and both receipts"
+
+
+def _commit_in_snapshot(snapshot, frozen, digest):
+    """Child of the lock owner, with -I -S and a fresh module table."""
+    # Before 3.14, -S defers venv prefix resolution to site. Restore only
+    # the prefix of this actual executable and verify it in the launch digest.
+    prefix = Path(sys.executable).parent.parent
+    if sys.version_info < (3, 14) and (prefix / "pyvenv.cfg").is_file():
+        sys.prefix = sys.exec_prefix = str(prefix)
+    if native_runtime_digest(root=Path(snapshot), launch_root=Path(frozen)) != digest:
+        raise FactoryError("Original interpreter or runtime changed before commit")
+    del sys.modules["factory"]
+    sys.path[0] = snapshot
+    factory = importlib.import_module("factory")
+    commit = importlib.import_module("factory_commit")
+    payload = json.load(sys.stdin)
+    args = argparse.Namespace(**payload["args"])
+    for field in ("codex", "cwd", "repo", "brief", "receipt", "events", "worktree_git_dir"):
+        setattr(args, field, Path(getattr(args, field)))
+    receipt = payload["receipt"]
+    if factory.decode_json(factory.read_record(args.receipt, private=True)) != receipt:
+        raise FactoryError("Commit retry intent changed before execution")
+    try:
+        commit.prepare_writer(args, args.codex.resolve(), (Path(factory.git_worktree(".")), factory.git_common_dir("."), args.worktree_git_dir))
+        args._gitleaks = commit.scanner_binary(args)
+        candidate = commit.commit_completed(args, receipt, receipt["repository_identity"])
+    except (factory.FactoryError, OSError) as exc:
+        error = str(exc)
+        # The measured commit implementation can predate this controller.
+        cause = error.removesuffix(commit.SANDBOX_HINT)
+        if cause == SCANNER_UNAVAILABLE:
+            error = f"Secret scanner unavailable. {SPENT_COMMIT} for inspection."
+        elif cause == HOOK_CHANGED_INDEX:
+            error = f"Pre-commit changed its private index. {SPENT_COMMIT} for inspection."
+        receipt.update(state="failed", error=error)
+        factory.save(args.receipt, receipt)
+        print(error, file=sys.stderr)
+        return 1
+    receipt.update(candidate=candidate, state="completed", error=None)
+    factory.save(args.receipt, receipt)
+    return 0
+
+
+def retry_writer_commit(path, assignment_id, runtime=None):
+    """Caller holds the original task and line locks. Consume only the commit attempt."""
+    import factory_commit
+    import go_cache
+
+    runtime = Path(runtime).resolve() if runtime is not None else None
+    record = load_task(path, persist_migration=False)
+    assignment = record["assignments"].get(assignment_id)
+    spent = SPENT_COMMIT + ". Inspect the retry receipt for the recorded outcome."
+    if assignment and "commit_retry" in assignment:
+        if assignment["result"] is None:
+            try:
+                codex_evidence(assignment_id, record, assignment, observe=lambda: assignment["commit_retry"]["observed"])
+            except (FactoryError, OSError, ValueError):
+                raise FactoryError(spent) from None
+            raise FactoryError(spent + " Use offline codex-collect for the proved completed commit.")
+        raise FactoryError(spent)
+    if not assignment or assignment["state"] != "launched" or assignment["result"] is not None:
+        raise FactoryError("Commit retry requires the original launched writer with no collected result")
+    if record["inputs"] != assignment["request"]["inputs"]:
+        raise FactoryError("Restore the original active writer inputs before retrying its commit")
+    if record["hold"]:
+        raise FactoryError("The task is held. No new commit attempt occurred. Preserve the retained evidence while held.")
+    launch = launch_runtime(assignment)
+    if not isinstance(launch, str):
+        raise FactoryError("Commit retry requires an unused attempt and a verified original launch digest")
+    if record["schema_version"] in (12, 15):
+        import writer_transfer
+        writer_transfer.verified_origin(record)
+    rex = None if assignment.get("closed") else connect(record)
+    observation = status(rex, record, assignment)
+    args, original, _ = codex_evidence(assignment_id, record, assignment, retry_commit=True,
+                                       observe=lambda: observation)
+    if not proven_failed_exit(record, assignment, observation):
+        raise FactoryError("Retry requires the original failed Rex exit and pane identity")
+    check_role_write(args.role)
+    if (original.get("interpreter") != interpreter_identity(sys.executable)
+            or original["interpreter"] != (assignment.get("interpreter") or {}).get("file")):
+        raise FactoryError("Restore the writer's original Python interpreter before retrying its commit")
+    if (os.path.lexists(reset_patch(args.receipt))
+            or not process_proven_gone(original.get("native_process"), process_scope(), original["exit_code"])):
+        raise FactoryError("Retry requires a stopped native writer with its original retained edits")
+    check_repository(record["admission"])
+    source = assignment.get("writer_source")
+    args.candidate = original["inputs"]["candidate"]
+    args.brief = Path(assignment["brief"])
+    args.job = original["job"]
+    identity = original["repository_identity"]
+    for key, other in record["assignments"].items():
+        if key == assignment_id or other["state"] == "abandoned":
+            continue
+        cwd = Path(other["request"]["cwd"])
+        if cwd.is_dir() and git_dir(cwd) == args.worktree_git_dir:
+            observer = None if other.get("closed") else rex or connect(record)
+            if other["state"] != "launched" or status(observer, record, other)["state"] not in TERMINAL_STATES:
+                raise FactoryError("Another assignment may still use the retained checkout")
+    with go_cache.inode_lock(args.worktree_git_dir), chdir(args.cwd):
+        root = Path(git_worktree("."))
+        if (not source or not args.cwd.is_absolute() or Path.cwd() != args.cwd or source["root"] != str(root) or source["identity"] != interpreter_identity(root)
+                or git_dir(".") != args.worktree_git_dir or repository_identity(".") != identity
+                or git_commit(".", "HEAD") != args.candidate):
+            raise FactoryError("Restore the original physical writer checkout at its admitted parent")
+        factory_commit.prepare_writer(args, args.codex.resolve(), (root, git_common_dir("."), args.worktree_git_dir))
+        policy = original["commit_retry_evidence"]
+        factory_commit.checked_precommit(args, policy["hook_policy"], required=True)
+        if (args.worktree_git_dir / "HEAD").lstat().st_ctime > original["finished_at"]:
+            raise FactoryError("The writer's HEAD changed since completion; inspect its original branch")
+        index = args.worktree_git_dir / "index"
+        if (os.path.lexists(args.worktree_git_dir / "index.lock") or index.is_symlink() or not index.is_file()
+                or index.stat().st_ctime > original["finished_at"]):
+            raise FactoryError("Retained writer index changed; inspect the original staging state")
+        command = assignment["request"]["command"]
+        frozen = Path(command[3] if command[1:3] == ["-E", "-s"] else command[1]).parent
+        if Path(command[0]).resolve(strict=True) != Path(sys.executable).resolve(strict=True):
+            raise FactoryError("Use the original launch Python to verify its runtime")
+        with tempfile.TemporaryDirectory(prefix="sf-commit-runtime-") as directory:
+            snapshot = Path(directory).resolve()
+            if any(snapshot.is_relative_to(tree) for tree in (root, git_common_dir("."), args.worktree_git_dir)):
+                raise FactoryError("Use private temporary storage outside the assigned checkout")
+            source_runtime = frozen if runtime is None else Path(runtime)
+            # Only these source files enter Python's import path. Discard bytecode,
+            # native extensions, packages and every other unmeasured archive entry.
+            for module in source_runtime.glob("*.py"):
+                (snapshot / module.name).write_bytes(read_record_bytes(module))
+            if not (snapshot / "factory_commit.py").is_file() or native_runtime_digest(root=snapshot, launch_root=frozen) != launch:
+                raise FactoryError("Original runtime bytes or interpreter differ from the frozen launch digest")
+            # Ask the authenticated producer which schema it writes for this command.
+            probe = ("import sys; sys.path.insert(0, sys.argv[1]); import codex_worker; "
+                     "print(codex_worker.receipt_version(True, sys.argv[2]))")
+            version = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe, str(snapshot), args.commit_message],
+                                     capture_output=True, check=False)
+            if version.returncode or version.stdout.strip() != str(CODEX_COMMIT_RECEIPT_VERSION).encode():
+                raise FactoryError("Measured writer does not produce v9 commit receipts; retry is unavailable. Preserve and inspect the checkout, index, receipt and events")
+            if record["schema_version"] not in (14, 15):
+                raise FactoryError("Commit retry lacks its original versioned reservation; preserve and inspect the checkout, index, receipt and events")
+            manifest = read_record_bytes(source_runtime / "config/scanner.json")
+            if hashlib.sha256(manifest).hexdigest() != policy.get("scanner_sha256"):
+                raise FactoryError("Original runtime scanner manifest differs from admission")
+            (snapshot / "config").mkdir()
+            (snapshot / "config/scanner.json").write_bytes(manifest)
+            proof = factory_commit.capture_retry_evidence(args, identity, policy["hook_policy"], factory_commit.isolated_git)
+            for key, label in (("index", "index"), ("files", "files"), ("expected_tree", "staged tree")):
+                if proof[key] != policy[key]:
+                    raise FactoryError(f"Retained writer {label} changed; preserve the checkout, index, receipt and events for inspection")
+            raw = read_record_bytes(args.receipt, private=True)
+            if decode_json(raw.decode()) != original:
+                raise FactoryError("Native receipt changed before recovery")
+            digest = hashlib.sha256(raw).hexdigest()
+            backup = args.receipt.with_suffix(".before-retry.json")
+            if not os.path.lexists(backup):
+                with publish_record(backup, exclusive=True) as stream:
+                    stream.buffer.write(raw)
+            if read_record_bytes(backup, private=True) != raw:
+                raise FactoryError("Preserved native receipt differs from the original failure")
+            assignment["commit_retry"] = dict(observed=observation, original=digest)
+            validate_retry_intent(record, assignment_id, assignment)
+            save(path, record)
+            receipt = {**original, "before_commit_retry": digest}
+            save(args.receipt, receipt)
+            # Recheck the interpreter in the executing process, then import only
+            # the authenticated snapshot for the original preparation and commit.
+            bootstrap = ("import sys; sys.path.insert(0, sys.argv[1]); import factory; "
+                         "sys.exit(factory._commit_in_snapshot(*sys.argv[2:]))")
+            result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", bootstrap,
+                str(ROOT), str(snapshot), str(frozen), launch], input=json.dumps(dict(args=vars(args), receipt=receipt), default=str),
+                text=True, check=False, capture_output=True)
+            if result.returncode:
+                raise FactoryError(spent)
+            receipt = decode_json(read_record(args.receipt, private=True))
+            candidate = receipt["candidate"]
+    collect_codex(path, assignment_id, rex, record, assignment)
+    return dict(task=record["task"], assignment=assignment_id, candidate=candidate)
 
 
 def failed_codex_thread(events):
@@ -4212,22 +4565,36 @@ def failed_codex_thread(events):
     return None
 
 
-def codex_evidence(assignment_id, record, assignment, *, observe=None, collected=False, current=True, failed_identity=None, delivery=False, captured=None):
+def codex_evidence(assignment_id, record, assignment, *, observe=None, collected=False, current=True, failed_identity=None, delivery=False, captured=None, retry_commit=False):
     """Verify original native evidence; offline callers require a collected current result."""
     from codex_worker import parse_events, parser, read_events
     from factory_commit import check_commit_receipt
 
     args = evidence_worker_args("codex", parser(), assignment_id, record, assignment,
-                                replay=delivery, captured=captured)
+                                replay=delivery, captured=captured, retry_commit=retry_commit)
     if args.role is not None and args.role != assignment["request"]["role"]:
         raise FactoryError("Saved worker role differs from its assignment; inspect the original request before collection")
     if not failed_identity and (observe is None or collected) and (assignment["result"] is None or (current and not result_current(record, assignment["result"]))):
         raise FactoryError("Collect a current native result before using its answer as coordination evidence")
     if collected and assignment.get("native_collected") is not True:
         raise FactoryError("Native evidence lacks proven strict collection; explicitly collect it with its original checkout available")
-    if observe is not None and observe()["state"] not in ({"failed", "exited", "lost"} if failed_identity else {"exited", "lost"}):
+    consumed = assignment.get("commit_retry")
+    if "commit_retry" in assignment:
+        validate_retry_intent(record, assignment_id, assignment)
+        observed = consumed["observed"]["state"]
+    else:
+        observed = observe()["state"] if observe is not None else None
+    if observe is not None and observed not in {"exited", "lost", "failed"}:
         raise FactoryError("Native worker has not exited successfully; inspect status/capture before collection")
-    receipt = bound_codex_receipt(assignment_id, record, assignment, args, failed=bool(failed_identity), captured=captured)
+    receipt = bound_codex_receipt(assignment_id, record, assignment, args, failed=bool(failed_identity or retry_commit), captured=captured)
+    recovered = "before_commit_retry" in receipt
+    if consumed is not None and not recovered:
+        raise FactoryError("Restore the recovered receipt for the consumed commit attempt")
+    allowed = {"failed"} if retry_commit or recovered else {"exited", "lost"}
+    if failed_identity:
+        allowed = {"failed", "exited", "lost"}
+    if observe is not None and observed not in allowed:
+        raise FactoryError("Native worker has not exited successfully; inspect status/capture before collection")
     if failed_identity:
         events = read_events(args.events, None if captured is None else captured["events"])
         thread = failed_codex_thread(events)
@@ -4256,14 +4623,20 @@ def codex_evidence(assignment_id, record, assignment, *, observe=None, collected
             coordination_evidence.check_investigation(coordination["request"], record)
             coordination_evidence.validate_judge_capacity(coordination.get("judge_capacity"), args.codex,
                 args.model, args.effort, coordination.get("judge_model"), receipt["created_at"])
-    if receipt["schema_version"] not in (7, SCRATCH_RECEIPT_VERSION) and (receipt["schema_version"] == 6) != (coordination is not None):
+    if receipt["schema_version"] not in (7, SCRATCH_RECEIPT_VERSION, CODEX_COMMIT_RECEIPT_VERSION) and (receipt["schema_version"] == 6) != (coordination is not None):
         raise FactoryError("Native receipt format differs from its bounded coordination assignment")
     events = read_events(args.events, None if captured is None else captured["events"])
     native = parse_events(events, coordination)
+    if (retry_commit or recovered) and events[-1].get("type") != "turn.completed":
+        raise FactoryError("Retry requires the original terminal turn.completed event")
     if any(receipt.get(key) != native[key] for key in ("thread_id", "report", "usage")):
         raise FactoryError("Native receipt differs from its original events; reconcile before recording results")
     args.cwd = Path(assignment["request"]["cwd"])  # Resolve the frozen launch placeholder.
-    if observe is not None or collected:
+    if retry_commit:
+        if not retryable_commit(receipt, args):
+            raise FactoryError("Retry requires the original pre-staging installation failure and completed writer report. "
+                               "Preserve the checkout, index, receipt and events for inspection.")
+    elif observe is not None or collected:
         # Only a fully collected result may outlive its original checkout.
         # Initial collection still binds the worktree, and a writer's produced HEAD.
         check_commit_receipt(receipt, args, record["admission"]["repository"],
@@ -4303,7 +4676,7 @@ def save_report(receipt, report):
 def collect_report(harness, path, assignment_id, rex, record, assignment):
     original = assignment.get("native_collected") is True
     args, receipt, native = evidence_reader(harness)(assignment_id, record, assignment,
-        collected=original and harness != "codex", current=False, observe=lambda: status(rex, record, assignment))
+        collected=original and (harness != "codex" or "commit_retry" in assignment), current=False, observe=lambda: status(rex, record, assignment))
     set_result(record, assignment_id=assignment_id, candidate=receipt["candidate"],
         requirements=receipt["inputs"]["requirements"], outcome=native["report"]["outcome"],
         artifacts=list(dict.fromkeys([str(args.receipt), *native["report"]["artifacts"]])))
@@ -5002,13 +5375,49 @@ def loaded_python_files():
     raise FactoryError("Cannot identify the mapped Python executable image and library; restore the original installation")
 
 
-def native_runtime_digest(interpreter=None):
+# The published 0.39.46 Python sources, in the launch attestation's order.
+# Reset can recognize its exact v8 producer after an in-place upgrade, even on
+# a task with a later v9 writer. Interpreter bytes and paths are still measured.
+PUBLISHED_V8_SOURCES = {
+    "antigravity_worker.py": "f12f0cf4dd38ea431779b95008522f864a6421410927ace153b3118114d8a7ed",
+    "capture_acceptance.py": "be23dcad9faaef9755fde85e18cfcda99c7f1daa86aac50607104d7521232530",
+    "checkout_exec.py": "78788877907580a73df391a71c1d0e71fec0527a468b022fa14ec394e4ee4fac",
+    "claude_worker.py": "656f264d8577af24749f19a5540c868ab2ff22f49cc75271b972e82ba8c3ca89",
+    "codex_capacity.py": "4583ed1fca374f849803e8dc93ecca8f2e1c02ca3dee3e63b66d5567853e5422",
+    "codex_worker.py": "d4aaee35c6db74071d01207c6d47dac759d1e865c47740b7ad5a486b1ab4b02c",
+    "contracts.py": "a565ef262ee080f0891a3c6c89f7697099da92a670b0313103490f08c82065f8",
+    "coordination_evidence.py": "650338d56a5581003cc57c30444ef60ec12957588b68a8246f2fa29e4a07b747",
+    "dashboard.py": "fe0e7c8b8d300b4bf56003d06e4561a075b62c682c9e45610f0398dade29ecac",
+    "factory.py": "ac019f9bca3abe3e51188ef41f98e87da928f2835826994b57658cc888fdc0c7",
+    "factory_commit.py": "e00398220d5f359d723bc9c86161643bf25ab9374043bd09128a5c720ff6e686",
+    "go_cache.py": "8e90ed4439a6ab71056fbcfbcbca896b5f2733449a296688892e97a238bd9617",
+    "go_command.py": "e0cb35107062c50f9a2f1c0558259f46294b6555d817267e66893cb95262cb9f",
+    "grok_worker.py": "d91edae32b26fd9fba2a48fe595221c4e9dbdcf3e93da1ab6441add1cc0c2a36",
+    "integration.py": "143410c78eea2fdffd5472b353e4e0aa6d6cb61ef9a90b2d38110c4518cb2541",
+    "jev.py": "969a62040833f3fcde37d57a454695305f29058030b448731ad09436a2a83664",
+    "native_antigravity.py": "8625a48c3b87f7b775f254dbe8427a634fc786fa9222749391f0b637d66c1742",
+    "native_catalog.py": "7e7c9b30d3157071d915bb6051fcbf41142838ad73cfbf3bf89384a27e169350",
+    "native_claude.py": "d1d181096c841361b3ead98c93117bfe1cda5ff41d0d4350d4b6754a990fe7a2",
+    "native_codex.py": "b8d512810b1c866ab0fa633ababcb9eec95aec4feb42181a3177772e056b1505",
+    "native_grok.py": "15e3eff83d7829e8e9595954d8738d16dbaf0662431583d0f47a5547de7ded60",
+    "native_usage.py": "b1442348199da4d1e67e3212090ba77e0614fc567f5ff39d82ed5c926774c628",
+    "ready_controller.py": "54e3be0046d192fbfae855bb7baea3db8f5498fc8cb87524e6549b4f85cfc348",
+    "ready_runner.py": "509d9547353b76c134468fb386fd02bcaa6eeb77136b2dc16756d2e28cf2fa16",
+    "release_evidence.py": "aa533615d3961716745faf29cf0272ae92abd94da403c15db955dbc276c62c63",
+    "review_evidence.py": "9e6a14d97c2e38aaf2732e9f98a8db0691d774ff2b57cce47e06747bd1b0de83",
+    "runtime_entry.py": "ac2b02062a2519f9be8452b3899450eb2f2939ba6fdcce7fab0e2c3322f344c7",
+    "writer_transfer.py": "176034ce49c516b38d484cac0561810e62effada786ac4eee6c2f4acd217c7e4",
+}
+
+
+def native_runtime_digest(interpreter=None, *, root=None, launch_root=None, published_v8=False):
     """Bind physical paths and content, independent of equivalent launcher and prefix aliases."""
     import sysconfig
+    root = ROOT if root is None else root
     try:
         executable = Path(interpreter or sys.executable).resolve(strict=True)
         image, library = loaded_python_files()
-        if not all((ROOT / (name + "_worker.py")).is_file() for name in NATIVE_HARNESSES):
+        if not all((root / (name + "_worker.py")).is_file() for name in NATIVE_HARNESSES):
             raise FactoryError("Restore the complete native worker installation before starting another assignment")
         files = [executable, image, library]
         framework = sysconfig.get_config_var("PYTHONFRAMEWORK")
@@ -5027,17 +5436,23 @@ def native_runtime_digest(interpreter=None):
                     raise
             else:
                 files.append(configured.resolve(strict=True))
-        files = list(dict.fromkeys([*files, *sorted(ROOT.glob("*.py"))]))
+        sources = [root / name for name in PUBLISHED_V8_SOURCES] if published_v8 else sorted(root.glob("*.py"))
+        launch_root = root if launch_root is None else launch_root
+        files = list(dict.fromkeys(files))
         digest = hashlib.sha256()
         for value in (sys.version, str(Path(sys.prefix).resolve(strict=True)), str(Path(sys.base_prefix).resolve(strict=True)),
-                      str(executable), str(image), str(library), str(ROOT), *(str(path) for path in files)):
+                      str(executable), str(image), str(library), str(launch_root), *(str(path) for path in files),
+                      *(str(launch_root / path.name) for path in sources)):
             digest.update(value.encode() + b"\0")
-        for path in files:
+        for path in files if published_v8 else [*files, *sources]:
             fd = os.open(path.resolve(strict=True), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as stream:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise FactoryError("Restore the regular interpreter and runtime files before native admission")
                 digest.update(hashlib.file_digest(stream, "sha256").digest())
+        if published_v8:
+            for fingerprint in PUBLISHED_V8_SOURCES.values():
+                digest.update(bytes.fromhex(fingerprint))
         return digest.hexdigest()
     except (AttributeError, OSError, ValueError, RuntimeError):
         raise FactoryError("Cannot identify the launch interpreter and Factory sources; restore them before starting") from None
@@ -5121,9 +5536,12 @@ def parse_saved_args(parser, tail):
     return parser.parse_args(tail)
 
 
-def evidence_worker_args(harness, parser, assignment_id, record, assignment, *, replay, captured=None):
+def evidence_worker_args(harness, parser, assignment_id, record, assignment, *, replay, captured=None, retry_commit=False):
     request = assignment["request"]
     command = request["command"]
+    if (harness == "codex" and (retry_commit or isinstance(assignment.get("commit_retry"), dict))
+            and launch_runtime(assignment) and native_write_option(command)):
+        replay = True
     if replay:
         # A released writer's frozen session can still exclude that contributor.
         # Its receipt must be proved separately and can never establish collection.
@@ -5137,8 +5555,9 @@ def evidence_worker_args(harness, parser, assignment_id, record, assignment, *, 
         if native_harness(command) == harness and "native_launch" in assignment and launch_runtime(assignment) is None:
             raise FactoryError("Saved native request differs from admission; restore the original assignment arguments "
                                "without relaunching it")
-        raise FactoryError(f"{record['task']}/{assignment_id}: not a native {harness.title()} worker of this runtime; "
-                           "preserve the recorded attempt and ask the task owner to inspect its original execution evidence")
+        else:
+            raise FactoryError(f"{record['task']}/{assignment_id}: not a native {harness.title()} worker of this runtime; "
+                               "preserve the recorded attempt and ask the task owner to inspect its original execution evidence")
     command = native_argument_view(command)
     tail = command[4:] if command[1:3] == ["-E", "-s"] else command[2:]
     if harness == "codex":
@@ -5519,6 +5938,10 @@ def main(argv=None):
     reset = sub.add_parser("reset", help="Save a failed writer's leftover edits as a patch and restore its checkout")
     reset.add_argument("--task", required=True)
     reset.add_argument("--id", required=True, help="The failed writer assignment")
+    retry = sub.add_parser("retry-commit", help="Retry only a completed Codex writer's refused pre-commit installation")
+    retry.add_argument("--task", required=True)
+    retry.add_argument("--id", required=True)
+    retry.add_argument("--original-runtime", type=Path, help="Local directory of preserved launch runtime sources")
     provision = sub.add_parser("provision", help="Provision or reconcile one explicitly named writer worktree")
     provision.add_argument("--task", required=True)
     provision.add_argument("--id", required=True, help="Stable worktree name; branch is factory/TASK/ID")
@@ -5665,7 +6088,7 @@ def main(argv=None):
                 transport = release_evidence.GitHub(args.gh, args.release_scripts, prepared["admission"]["repository"])
                 frozen_release = release_evidence.capture(prepared, args.release_pr, transport, cwd=args.cwd)
         locked = args.action in {"start", "codex-start", "grok-start", "claude-start", "antigravity-start", "provision", "reset",
-                                 "rebase-worktree", "line"}
+                                 "rebase-worktree", "retry-commit", "line"}
         state_dir = args.state_dir.resolve()
         line = peek_line(state_dir / (args.task + ".json")) or DEFAULT_LINE
         with (execution_lock(state_dir, line) if locked else nullcontext()), \
@@ -5680,6 +6103,9 @@ def main(argv=None):
                 return 0
             if args.action == "release-worktree":
                 print(json.dumps(release_worktree(path, lock_fds=(task_fd,)), indent=2))
+                return 0
+            if args.action == "retry-commit":
+                print(json.dumps(retry_writer_commit(path, args.id, args.original_runtime), indent=2))
                 return 0
             if args.action == "reset":
                 print(json.dumps(reset_writer(path, assignment_id=args.id), indent=2))
@@ -5774,7 +6200,7 @@ def main(argv=None):
                 if args.id not in record["assignments"]:
                     raise FactoryError(f"Unknown assignment {args.id!r}; use show --task {args.task} to find its ID")
                 assignment = record["assignments"][args.id]
-                if args.action in {"status", "capture"} and (
+                if (args.action == "codex-collect" and "commit_retry" in assignment) or args.action in {"status", "capture"} and (
                         assignment["state"] == "abandoned" or assignment.get("closed") is not None):
                     # Answered from the task record alone, even while Rex is unavailable.
                     check_pins(record, args.rex, args.server)
@@ -5790,7 +6216,8 @@ def main(argv=None):
                 try:
                     # A collected result no longer needs its tab; the line's session closes only under its lock.
                     with try_execution_lock(args.state_dir.resolve(), task_line(record)) as held:
-                        tidy(path, rex, record, only={args.id}, close_session=held)
+                        if rex is not None:
+                            tidy(path, rex, record, only={args.id}, close_session=held)
                 except (FactoryError, OSError) as exc:
                     # The result is already saved; show it, then fail so the open tab is noticed.
                     print(json.dumps(task_view(record), indent=2))

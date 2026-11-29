@@ -60,6 +60,13 @@ In a project that installed the factory with ACR, run these commands from the re
 
 The examples below are for normal operations. Using shared paths activates the runtime for other projects and requires a coordinated upgrade window.
 
+For the commit-recovery compatibility pilot, run `tests/conformance_receipt_versions.py`
+with the official 0.39.46 tarball and `--codex` pointing to the installed local
+sandbox. It uses private XDG directories and fake model transport. It installs
+0.39.46, seeds published writer evidence, offers the source 0.39.47, checks
+installed VERSION and bytes, and reopens the upgrade through the older wrapper.
+An equal-version offer retains the existing installation.
+
 Upgrades exchange the complete active and staged directories under the install lock and the active runtime's VERSION lock. The native worker, Factory CLI and ready runner hold VERSION from module loading through completion. Let active workers and collectors finish and stop idle ready runners before upgrading.
 
 If an older installer stopped with no active skill and a retired tree under `.installing-*/retired`, recover it before invoking an older bootstrap. Run this command from the corrected Factory's `runtime` directory, supplying the runtime path from the verified original ACR-realized package.
@@ -111,6 +118,8 @@ If no unique matching pane is visible, the launch remains uncertain and is not r
 When the operator knows Rex rejected the request, for example with a CLI usage error after a Rex update, `factory.py abandon --task TASK --id ID --reason TEXT` records that decision instead of deleting state. It refuses while a pane carrying the launch marker exists in the line's session; reconcile it with `status`. The abandoned assignment keeps its history and allowance use, reports `abandoned`, never launches again and blocks dependents. Launch the work again under a new ID. If a pane with that marker appears later anyway, close it by hand.
 
 `factory.py cancel --task TASK --id ID` stops a running native assignment, for example one launched on a brief known to be wrong. It sends Ctrl-C to the assignment's pane. The worker's `asyncio.run` turns that SIGINT into cancelling its execution, and the terminal delivers the same SIGINT to the native child. The worker then saves its receipt as `failed` with a cancel error, stops the child as it does at a timeout, and exits. Inspect it with `status` or `capture`, `reset` a writer's checkout as for any failed attempt, and launch the replacement under a new ID. It refuses a pending, finished or non-native assignment. A Ctrl-C typed into the pane by hand records the same failure.
+
+Reset first checks the receipt kind and integer version against the attested producer and frozen assignment mode. Preserve the receipt and checkout for inspection if the producer cannot be identified.
 
 If an interruption leaves the receipt at `starting`, `reset` can still save the writer's edits and restore its checkout when Rex reports the original attempt `failed` or `lost`. The receipt remains as recorded.
 

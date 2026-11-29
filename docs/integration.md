@@ -94,7 +94,7 @@ omits HEAD occupancy; initial collection still requires the produced candidate a
 the original checkout HEAD. Original native requests, results, holds and consumed
 allowances remain; `delivered` adds no ledger, migration or mutable approval flag.
 
-An imported writer origin (schema 12, `writer_origin`) contributes its used attempts and judge rounds to the destination task's allowance accounting; local assignments add to those totals. Both `approvals` and `delivered_accepted` combine local contributors with the identities in the digest-verified private archive. Each gate refuses a missing or altered archive or a task origin that differs from its archived history. An imported origin cannot satisfy `--from-writer` or native-collection dependencies; verification uses a plain read-only plan on the selected inputs with `after=[]`.
+An imported writer origin (schema 12 or 15, `writer_origin`) contributes its used attempts and judge rounds to the destination task's allowance accounting; local assignments add to those totals. Both `approvals` and `delivered_accepted` combine local contributors with the identities in the digest-verified private archive. Each gate refuses a missing or altered archive or a task origin that differs from its archived history. An imported origin cannot satisfy `--from-writer` or native-collection dependencies; verification uses a plain read-only plan on the selected inputs with `after=[]`.
 
 Canonical shell helpers run through installed `bash`, without requiring helper
 executable mode. The admitted root's ignored,
@@ -211,9 +211,9 @@ by `release-pr247` for PR #247. The recorded head is
 the refusal. Historical release confirmation still requires original proof.
 
 The combined candidate applies corrected #256, this #257 replay, then #259.
-Repeat the schema 11–13 and imported-contributor controls on that head. Exercise
-v8 writer retention and its same-scope process witness with the read-only cache
-census. Replay the clean advanced reader through first collection and verify
+Repeat the schema 11–15 and imported-contributor controls on that head. Exercise
+retention and same-scope PID checks for v8 receipts and managed Codex commit-writer
+v9 receipts through the read-only cache census. Replay the clean advanced reader through first collection and verify
 that its dependent cache remains ineligible for retirement. Use
 `integration.collected_native` and `release_evidence.validate_delivery` with
 Claude v5 evidence. Preserve the launch attestation and the physical checkout

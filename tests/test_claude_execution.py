@@ -880,7 +880,8 @@ class ClaudeWorker(unittest.TestCase):
     def test_reset_recovers_cancelled_writer_with_starting_receipt(self):
         args = self.launch_writer()
         writer = factory.load_task(self.path)["assignments"]["implement"]
-        factory.save(args.receipt, {"state": "starting", "finished_at": 1000, "exit_code": 0})
+        factory.save(args.receipt, {"schema_version": 8, "kind": "claude-execution",
+                                    "state": "starting", "finished_at": 1000, "exit_code": 0})
         before = args.receipt.read_bytes()
         (self.repo / "NOTES.md").write_text("Interrupted edit\n")
 

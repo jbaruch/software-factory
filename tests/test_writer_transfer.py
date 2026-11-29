@@ -195,7 +195,7 @@ class TestExport(TransferBase):
     def test_export_success_produces_valid_bundle(self):
         """Export produces a bundle with the correct digest and structure."""
         out_path, source_host, sha256 = self._do_export()
-        self.assertEqual(self._src_record()["schema_version"], 13)
+        self.assertEqual(self._src_record()["schema_version"], 14)
         self.assertTrue(out_path.exists())
         raw = out_path.read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), sha256)
@@ -266,7 +266,7 @@ class TestExport(TransferBase):
 
     def test_export_refuses_unsupported_schema_without_saving(self):
         record = self._src_record()
-        record["schema_version"] = 14
+        record["schema_version"] = 16
         self.src_path.write_bytes(json.dumps(record).encode())
         with self.source_unchanged(), patch.object(factory, "save", wraps=factory.save) as save:
             self.assert_export_error("schema 11")
@@ -331,6 +331,8 @@ class TestExport(TransferBase):
                     writer["brief"] = alternate
                 else:
                     command[command.index("--" + name) + 1] = alternate
+                # Exercise export's artifact bindings even with an intact request digest.
+                writer["native_launch"]["request"] = factory.request_digest(writer["request"])
                 factory.save(self.src_path, record)
                 with self.subTest(file=name, historical=historical), self.source_unchanged():
                     self.assert_export_error("w1", "bindings", "Restore the original")
@@ -361,7 +363,7 @@ class TestExport(TransferBase):
         brief, events, receipt = self.evidence_paths
         read = factory.read_record
         for path, damage, diagnostic in (
-                (receipt, b'{"fixture payload": 1}', ("Native receipt", "inspect the original artifacts")),
+                (receipt, b'{"fixture payload": 1}', ("Native receipt version", "preserve and inspect the receipt")),
                 (events, b'{"fixture payload": 1}', ("event record", "inspect the original stream")),
                 (brief, b"fixture payload", (brief, "frozen digest", "Restore the original file"))):
             original = path.read_bytes()
@@ -723,6 +725,41 @@ class TestGatesAfterImport(TransferBase):
         self.out_path, self.source_host, self.sha256 = self._do_export()
         self._do_import(self.out_path, self.sha256)
 
+    def test_local_commit_retry_preserves_imported_bundle_and_usage(self):
+        from test_codex_worker import NativeResults
+        self.resume()
+        original = self._dst_record()
+        archive = Path(original["writer_origin"]["archive"])
+        raw = archive.read_bytes()
+        case = NativeResults()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.repo = self.dst_repo
+        with factory.chdir(case.repo):
+            runtime, observed, attempts = case.refused_writer(measured_writer=True, imported_task=self.dst_path)
+            self.assertEqual(self._dst_record()["schema_version"], 15)
+            self.assertNotIn("commit_retry", self._dst_record()["assignments"]["qa"])
+            with patch.object(factory, "connect", return_value=case.rex), patch.object(factory, "status", return_value=observed):
+                target = factory.retry_writer_commit(self.dst_path, "qa", runtime)
+            record = self._dst_record()
+            self.assertEqual(record["schema_version"], 15)
+            self.assertEqual(record["writer_origin"], original["writer_origin"])
+            self.assertEqual(factory.task_view(record)["allowances"], factory.task_view(original)["allowances"])
+            self.assertEqual(record["assignments"]["qa"]["result"]["candidate"], target["candidate"])
+            self.assertEqual(record["assignments"]["qa"]["commit_retry"]["original"],
+                             hashlib.sha256(case.args.receipt.with_suffix(".before-retry.json").read_bytes()).hexdigest())
+            self.assertTrue(record["assignments"]["qa"]["native_collected"])
+            self.assertEqual(attempts.read_text().splitlines(), ["commit"])
+            self.assertEqual(len(case.spawns), 1)
+            self.assertEqual(archive.read_bytes(), raw)
+            self.assertEqual(self._do_import(self.out_path, self.sha256), record)
+            archive.write_bytes(raw + b" ")
+            task = self.dst_path.read_bytes()
+            with self.assertRaisesRegex(factory.FactoryError, "archive has been altered"):
+                self._dst_record()
+            self.assertEqual(self.dst_path.read_bytes(), task)
+            archive.write_bytes(raw)
+
     def test_launch_rejects_origin_type_and_valid_looking_field_drift(self):
         self.resume()
         record = self._dst_record()
@@ -762,7 +799,7 @@ class TestGatesAfterImport(TransferBase):
 
     def test_load_task_refuses_writer_origin_on_ordinary_schemas(self):
         imported = self._dst_record()
-        for version in (11, 13):
+        for version in (11, 13, 14):
             with self.subTest(version=version), factory.task_lock(self.dst_state, "dst-task") as path:
                 factory.save(path, {**imported, "schema_version": version})
                 before = path.read_bytes()

@@ -1512,6 +1512,35 @@ raise SystemExit(factory.main())
                     self.assertEqual(row["decision"], "retained", row)
                     self.assertIn("cannot be verified", row["reason"])
 
+    def test_commit_receipt_versions_preserve_read_only_pid_and_exit_checks(self):
+        closed = self.assignment["closed"]
+        for version in (8, 9):
+            for state, code in (("exited", 0), ("failed", 1)):
+                for receipt_state in ("completed", "failed"):
+                    with self.subTest(version=version, state=state, receipt_state=receipt_state):
+                        closed.update(state=state, exit={"exit_code": code})
+                        factory.save(self.path, self.record)
+                        factory.save(self.receipt, {**self.native, "schema_version": version,
+                            "native_process": {"pid": 201, "start_time": 400, "scope": "fixture"},
+                            "state": receipt_state})
+                        before = self.protected()
+                        contents = {p: p.read_bytes() for p in self.cache.rglob("*") if p.is_file()}
+                        with patch.object(factory, "process_scope", return_value="fixture"), patch.object(
+                                factory.os, "getpgid", side_effect=ProcessLookupError):
+                            row = self.inspect()
+                            if (state == "exited") != (receipt_state == "completed"):
+                                self.assertIn("inconsistent terminal receipt and Rex exit", row["reason"])
+                            else:
+                                interval, _, selected, evidence = go_cache.terminal_attempt(
+                                    self.record, self.state, self.destination, self.admin, "writer", self.assignment)
+                                self.assertEqual(interval, (self.native["created_at"], closed["at"]))
+                                self.assertEqual(selected, state == "exited")
+                                self.assertEqual(evidence, (self.receipt, self.receipt.read_bytes()))
+                                if selected:
+                                    self.assertEqual(row["decision"], "eligible", row)
+                        self.assertEqual(self.protected(), before)
+                        self.assertEqual({p: p.read_bytes() for p in self.cache.rglob("*") if p.is_file()}, contents)
+
     def test_original_process_receipt_requires_its_own_runtime_and_pid_proof(self):
         self.native.update(schema_version=7, native_process=None)
         factory.save(self.receipt, self.native)
