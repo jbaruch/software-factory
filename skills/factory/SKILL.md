@@ -1,6 +1,6 @@
 ---
 name: factory
-description: "Use when the user or project explicitly requests Software Factory work. Coordinate selected assignments, launch one specialist, continue or inspect a factory task, or record factory delivery."
+description: "Use when the user or project explicitly requests Software Factory work. Coordinate selected assignments, launch one specialist, continue or inspect a factory task, record factory delivery, or retire a closed unmerged PR."
 ---
 
 # Factory
@@ -32,4 +32,8 @@ Use `show` for the saved record and `status` for a selected assignment's live pr
 
 ## Step 4 — Record factory delivery
 
-Use the [delivery reference](references/delivery.md) when the task requires a factory delivery record or an authorized discard after a PR closes without merging. Use the repository's regular checks and review for ordinary delivery. Finish here.
+Use the [delivery reference](references/delivery.md) when the task requires a factory delivery record. Use the repository's regular checks and review for ordinary delivery. Finish here.
+
+## Step 5 — Retire a closed unmerged PR
+
+For an authorized discard, follow the closed-PR retirement section of the [delivery reference](references/delivery.md) with the exact task and PR URL. Report the verified release or the resource retained and its blocker. Finish here.
