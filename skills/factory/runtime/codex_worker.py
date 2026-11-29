@@ -103,21 +103,31 @@ def _walk_events(events):
     return thread, phase, message, usage
 
 
-def verify_failed_reader_events(events, expected_thread) -> None:
+def verify_failed_reader_events(events, expected_thread, error) -> None:
     """Verify the original failed turn without interpreting any report."""
     for event in events:
         if not isinstance(event, dict) or not isinstance(kind := event.get("type"), str):
             raise WorkerError("Restore the original failed Codex reader event objects")
         if event.get("thread_id", expected_thread) != expected_thread:
             raise WorkerError("Reconcile the failed Codex reader thread with its receipt")
-        if kind.startswith("turn.") and kind not in {"turn.started", "turn.completed", "turn.failed"}:
+        if error == ALLOWANCE_EXPIRED:
+            if kind in ("item.started", "item.completed"):
+                item = event.get("item")
+                if not isinstance(item, dict) or not isinstance(item.get("type"), str) or not item["type"]:
+                    raise WorkerError("Restore the original partial Codex reader item")
+            elif kind not in ("thread.started", "turn.started", "error"):
+                raise WorkerError("Restore the original partial Codex reader turn")
+        elif kind.startswith("turn.") and kind not in {"turn.started", "turn.completed", "turn.failed"}:
             raise WorkerError("Inspect the unsupported turn in the failed Codex reader events")
-    if not events or events[0]["type"] != "thread.started" or events[-1]["type"] != "turn.failed":
-        raise WorkerError("Restore the original terminal failed Codex reader events")
-    end = -1
-    if events[-2]["type"] == "error" and isinstance(events[-2].get("message"), str) and events[-2]["message"]:
-        end = -2
-    thread, phase, _, _ = _walk_events(events[:end])
+    # A native failure ends the turn. A wrapper timeout leaves the original turn active.
+    if error != ALLOWANCE_EXPIRED:
+        if not events or events[0]["type"] != "thread.started" or events[-1]["type"] != "turn.failed":
+            raise WorkerError("Restore the original terminal failed Codex reader events")
+        end = -1
+        if events[-2]["type"] == "error" and isinstance(events[-2].get("message"), str) and events[-2]["message"]:
+            end = -2
+        events = events[:end]
+    thread, phase, _, _ = _walk_events(events)
     if thread != expected_thread or phase != "active":
         raise WorkerError("Reconcile the failed Codex reader with its original active turn")
 
@@ -172,6 +182,7 @@ def read_events(path, content=None):
     return events
 
 
+ALLOWANCE_EXPIRED = "Native execution allowance expired; inspect the existing attempt"
 CODEX_EXIT_FAILURE = "Native Codex exited unsuccessfully; inspect the retained events and Rex pane"
 CODEX_SAFETY_REFUSAL = "Native Codex reported a provider safety refusal; inspect the retained native error"
 
@@ -569,7 +580,7 @@ async def execute(args, *, spawn=asyncio.create_subprocess_exec, clock=time.time
             factory.check_report_index(workdir, reader_admin_stat=reader_admin_stat)
         receipt.update(candidate=candidate, state="completed")
     except TimeoutError:
-        receipt.update(state="failed", error="Native execution allowance expired; inspect the existing attempt")
+        receipt.update(state="failed", error=ALLOWANCE_EXPIRED)
     except asyncio.CancelledError:
         receipt.update(state="failed", error=cancelled())
     except OSError:

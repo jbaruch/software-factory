@@ -3,6 +3,7 @@ import importlib
 import os
 from pathlib import Path
 import re
+import subprocess
 
 import factory
 import release_evidence as evidence
@@ -215,10 +216,34 @@ def verify_failed_reader_receipt(receipt, fields, assignment, args):
             or any(type(receipt["interpreter"].get(k)) is not int for k in ("st_dev", "st_ino"))
             or receipt["interpreter"] != interpreter.get("file")):
         raise factory.FactoryError("Reconcile the failed reader receipt with its launch and Rex close")
-    if (receipt["state"] != "failed" or type(receipt["exit_code"]) is not int or receipt["exit_code"] == 0
-            or any(receipt[k] is not None for k in ("report", "usage", "candidate"))
+    if (receipt["state"] != "failed" or type(receipt["exit_code"]) is not int
+            or receipt["candidate"] is not None
             or receipt["retained_files"] != {} or os.path.lexists(args.receipt.with_suffix(".report.txt"))):
         raise factory.FactoryError("Restore the original terminal failed reader receipt and events")
+
+
+def verify_wrapper_failure(harness, receipt, assignment):
+    """Bind a wrapper-only failure to its retained final diagnostic and stopped child."""
+    closed = assignment["closed"]
+    capture = Path(assignment["brief"]).with_suffix(".capture.txt")
+    identity = receipt["scratch_identity"]
+    if (assignment["request"]["role"] in ("judge", "release") or closed["exit"]["exit_code"] != 1
+            or closed["capture"] != str(capture) or receipt["scratch_removed"] is not True
+            or not isinstance(identity, dict) or set(identity) != {"st_dev", "st_ino"}
+            or any(type(value) is not int or value < 0 for value in identity.values())):
+        raise factory.FactoryError("Restore the ordinary reader's scratch-removed receipt and failed wrapper close")
+    try:
+        last_line = factory.read_record(capture, private=True).rstrip("\n").rsplit("\n", 1)[-1]
+    except (OSError, UnicodeDecodeError):
+        raise factory.FactoryError("Restore the bound original private wrapper capture") from None
+    if last_line != harness + "-worker: " + receipt["error"]:
+        raise factory.FactoryError("Restore the original wrapper failure diagnostic in its retained capture")
+    try:
+        scope = factory.process_scope()
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        raise factory.FactoryError("Check local process metadata access and use the original host and process scope") from None
+    if not factory.process_proven_gone(receipt["native_process"], scope, receipt["exit_code"]):
+        raise factory.FactoryError("Verify the native reader has stopped in its original process scope")
 
 
 def verify_omitted_reader(key, record, assignment):
@@ -256,8 +281,15 @@ def verify_omitted_reader(key, record, assignment):
                           "finished_at", "elapsed_seconds", "exit_code", "thread_id", "report", "usage", "candidate",
                           "events", "error", "commit"}
                 verify_failed_reader_receipt(receipt, fields, assignment, args)
-                worker.verify_failed_reader_events(events, receipt["thread_id"])
-                if receipt["commit"] is not None or receipt["error"] != worker.exit_diagnostic(events):
+                worker.verify_failed_reader_events(events, receipt["thread_id"], receipt["error"])
+                if (receipt["commit"] is not None or receipt["exit_code"] == 0
+                        or receipt["report"] is not None or receipt["usage"] is not None):
+                    raise factory.FactoryError("Restore the original terminal failed Codex reader receipt and events")
+                if receipt["error"] == worker.ALLOWANCE_EXPIRED:
+                    if "--seconds" not in command or receipt["elapsed_seconds"] < args.seconds:
+                        raise factory.FactoryError("Reconcile the Codex timeout with its original execution allowance")
+                    verify_wrapper_failure(harness, receipt, assignment)
+                elif receipt["error"] != worker.exit_diagnostic(events):
                     raise factory.FactoryError("Restore the original terminal failed Codex reader receipt and events")
             else:
                 if "--turns" not in command or "--seconds" not in command:
@@ -265,12 +297,19 @@ def verify_omitted_reader(key, record, assignment):
                 receipt = factory.bound_grok_receipt(key, record, assignment, args, private=True)
                 fields = (STARTING_FIELDS["grok"] - {"writer", "sandbox", "commit"}) | {"checkout"}
                 verify_failed_reader_receipt(receipt, fields, assignment, args)
+                if receipt["exit_code"] == 0 and receipt["error"] == factory.UNREAD_VERDICT:
+                    factory.verify_grok_report(events, receipt, args)
+                    if any(factory.called_tool("grok", event) or event["type"] not in
+                           {"available_commands", "text", "thought", "usage", "end"} for event in events):
+                        raise factory.FactoryError("Restore the original Grok verdict stream with no evidence read")
+                    verify_wrapper_failure(harness, receipt, assignment)
+                    return
                 if (receipt["exit_code"] != 1 or receipt["error"] != worker.UNSUCCESSFUL_EXIT
-                        or any(receipt[k] is not None for k in ("request_id", "model_usage", "turns"))):
+                        or any(receipt[k] is not None for k in ("report", "usage", "request_id", "model_usage", "turns"))):
                     raise factory.FactoryError("Restore the original failed Grok turn-limit receipt and events")
                 native_grok.verify_turn_limit(events, session_id=args.native_session, cwd=receipt["checkout"],
                                              max_turns=args.turns)
-        except (factory.FactoryError, native_grok.GrokProbeError, OSError, ValueError) as exc:
+        except (factory.FactoryError, native_grok.GrokProbeError, OSError, ValueError, subprocess.SubprocessError) as exc:
             raise factory.FactoryError(f"{record['task']}/{key}: cannot omit the uncollected reader: {exc}") from None
         return
     if harness != "claude":
