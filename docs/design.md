@@ -148,8 +148,9 @@ new semantic judgment.
 
 ### Native receipt versioning
 
-Native workers and collectors ship together in one runtime. Once workers produce
-version-8 receipts, rollback must keep a version-8-capable reader. Current
+Native workers and collectors ship together in one runtime. Managed Codex commit writers produce
+version-9 receipts from launch. A deployment or rollback reading these receipts
+must retain a v9 reader and a task owner that understands retry intent at v14/v15. Current
 collectors continue to read supported older receipts in place. No backfill is needed.
 
 ## Measurement and self-improvement

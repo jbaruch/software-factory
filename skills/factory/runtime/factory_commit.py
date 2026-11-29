@@ -1159,6 +1159,7 @@ def commit_completed(args, receipt, identity, *, git_scope=isolated_git, scan=sc
             checked_precommit(args, evidence["hook_policy"], required=retry or args._precommit_selected)
         except factory.FactoryError as exc:
             if ("before_commit_retry" not in receipt and receipt.get("kind") == "codex-execution"
+                    and receipt.get("schema_version") == factory.CODEX_COMMIT_RECEIPT_VERSION
                     and "scanner_sha256" in args._commit_policy and str(exc).startswith("Unsupported pre-commit")):
                 try:
                     proof = capture_retry_evidence(args, identity, evidence["hook_policy"], git_scope)

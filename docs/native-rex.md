@@ -60,6 +60,13 @@ In a project that installed the factory with ACR, run these commands from the re
 
 The examples below are for normal operations. Using shared paths activates the runtime for other projects and requires a coordinated upgrade window.
 
+For the commit-recovery compatibility pilot, run `tests/conformance_receipt_versions.py`
+with the official 0.39.46 tarball and `--codex` pointing to the installed local
+sandbox. It uses private XDG directories and fake model transport. It installs
+0.39.46, seeds published writer evidence, offers the source 0.39.47, checks
+installed VERSION and bytes, and reopens the upgrade through the older wrapper.
+An equal-version offer retains the existing installation.
+
 Upgrades exchange the complete active and staged directories under the install lock and the active runtime's VERSION lock. The native worker, Factory CLI and ready runner hold VERSION from module loading through completion. Let active workers and collectors finish and stop idle ready runners before upgrading.
 
 If an older installer stopped with no active skill and a retired tree under `.installing-*/retired`, recover it before invoking an older bootstrap. Run this command from the corrected Factory's `runtime` directory, supplying the runtime path from the verified original ACR-realized package.

@@ -325,7 +325,9 @@ def terminal_attempt(record, directory, work, admin, name, assignment, *, ordina
     versions = {"codex": (4, 5, 6), "claude": (1, 2, 3, 4, 5), "grok": (2, 3, 4), "antigravity": (1, 2, 3, 4)}
     if type(version) is not int:
         raise factory.FactoryError(f"{job}: restore the original versioned native receipt")
-    if version == getattr(factory, "SCRATCH_RECEIPT_VERSION", None):
+    if harness == "codex":
+        factory.check_codex_retry_fields(receipt, args, assignment)
+    if version == factory.SCRATCH_RECEIPT_VERSION or harness == "codex" and version == factory.CODEX_COMMIT_RECEIPT_VERSION:
         # The runtime owning #256 supplies both the scope and the exact PID check.
         # This maintenance command never classifies or accesses session scratch.
         gone = getattr(factory, "process_proven_gone")
@@ -483,6 +485,8 @@ def check_release_users(directory, owner, work, admin, witness):
                         or receipt.get("cwd") != req["cwd"] or receipt.get("worktree_git_dir") != str(admin)
                         or receipt.get("repository_identity") != repo or receipt.get("inputs") != req["inputs"]):
                     raise factory.FactoryError(f"Restore the original stopped attempt for {task}/{name} before release")
+                if harness == "codex":
+                    factory.check_codex_retry_fields(receipt, args, assignment)
                 if not lost:
                     metadata_identity(reset, directory.stat().st_dev)
                 user_records[receipt_path] = raw_receipt

@@ -348,6 +348,10 @@ def mcp_overrides(names):
     return [part for name in names for part in ("-c", f"mcp_servers.{name}.enabled=false")]
 
 
+def receipt_version(write, commit_message):
+    return factory.CODEX_COMMIT_RECEIPT_VERSION if write and commit_message is not None else factory.SCRATCH_RECEIPT_VERSION
+
+
 async def execute(args, *, spawn=asyncio.create_subprocess_exec, clock=time.time, timer=time.monotonic,
                   git_scope=None, scan=None, mcp_servers=None):
     git_scope = git_scope or factory_commit.isolated_git
@@ -406,7 +410,7 @@ async def execute(args, *, spawn=asyncio.create_subprocess_exec, clock=time.time
         factory_commit.prepare_commit(args, scan=scan)
     schema = args.receipt.with_suffix(".schema.json")
     # The receipt is this native effect's before-start intent, separate from the Rex launch.
-    receipt: dict = dict(schema_version=factory.SCRATCH_RECEIPT_VERSION, kind="codex-execution", job=args.job, state="starting",
+    receipt: dict = dict(schema_version=receipt_version(args.write, args.commit_message), kind="codex-execution", job=args.job, state="starting",
                    scratch=None, scratch_identity=None, scratch_removed=None, native_process=None,
                    interpreter=factory.interpreter_identity(sys.executable), retained_files={},
                    inputs=dict(candidate=args.candidate, requirements=args.requirements),

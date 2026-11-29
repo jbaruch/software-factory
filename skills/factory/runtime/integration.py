@@ -192,7 +192,7 @@ def _all_contributors(record):
         command = assignment["request"]["command"]
         if factory.native_write_option(command):
             contributors.add(contributor_context(key, record, assignment))
-    if record.get("schema_version") == 12 or "writer_origin" in record:
+    if record.get("schema_version") in (12, 15) or "writer_origin" in record:
         origin = writer_transfer.verified_origin(record)
         contributors.update(c["context"] for c in origin["contributors"])
     return contributors

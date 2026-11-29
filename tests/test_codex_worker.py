@@ -4,6 +4,7 @@ import asyncio
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 import copy
 import hashlib
+import importlib
 from io import BytesIO, StringIO
 import json
 import os
@@ -40,6 +41,17 @@ def events(outcome="approved"):
 
 
 REAL_CONFIGURED_MCP_SERVERS = worker.configured_mcp_servers
+
+
+@contextmanager
+def archived_worker(runtime):
+    """Load a disposable producer or reader from its own module set."""
+    with patch.dict(sys.modules), patch.object(sys, "path", [str(runtime), *sys.path]):
+        for source in runtime.glob("*.py"):
+            sys.modules.pop(source.stem, None)
+        producer = importlib.import_module("codex_worker")
+        producer.factory.SCRATCH_ROOT = factory.SCRATCH_ROOT
+        yield producer
 
 
 class FakeProcess:
@@ -2103,19 +2115,25 @@ class NativeResults(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), before)
         self.assertFalse((self.root / "task.review.md").exists())
 
-    def launch_assignment(self, codex=sys.executable, *, write=False, commit_message=None, execute=True, legacy=False):
-        self.path = self.root / "task.json"
-        factory.admit(self.path, task="task", goal="Verify the change", repository=str(self.repo),
-                      acceptance=["docs/acceptance.md"])
-        command = factory.codex_command(self.path, task="task", assignment_id="qa", codex=codex,
+    def launch_assignment(self, codex=sys.executable, *, write=False, commit_message=None, execute=True, legacy=False, imported_task=None):
+        self.path = imported_task or self.root / "task.json"
+        if imported_task:
+            imported = factory.load_task(self.path)
+            host = imported["writer_origin"]["destination_host"]
+            factory.set_inputs(self.path, candidate=self.candidate, requirements=imported["inputs"]["requirements"])
+        else:
+            host = "test-host"
+            factory.admit(self.path, task=self.path.stem, goal="Verify the change", repository=str(self.repo),
+                          acceptance=["docs/acceptance.md"])
+        command = factory.codex_command(self.path, task=self.path.stem, assignment_id="qa", codex=codex,
                                         model="fixture-model", effort="high", cwd=str(self.repo),
                                         write=write, commit_message=commit_message, role="backend" if write else "qa")
         if legacy:
             del command[1:3]
         FakeRex.sessions, FakeRex.calls = [], []
-        FakeRex.fail_after_create, FakeRex.host = False, "test-host"
+        FakeRex.fail_after_create, FakeRex.host = False, host
         with patch.object(factory, "Rex", FakeRex):
-            record, assignment = factory.launch(self.path, task="task", assignment_id="qa", role="backend" if write else "qa",
+            record, assignment = factory.launch(self.path, task=self.path.stem, assignment_id="qa", role="backend" if write else "qa",
                 goal="Review the change", cwd=str(self.repo), command=command, purpose="work",
                 binary=sys.executable, server="unix:///test.sock")
         actual = next(call for call in FakeRex.calls if call[0] == "new")
@@ -2283,7 +2301,7 @@ class NativeResults(unittest.TestCase):
 
     def refused_writer(self, sandbox=None, *, hook_exit=0, secret=False, ignored=False, disappear=False,
                        external_ignore=None, stage_change=None, crlf=False, normalized=None, ignore_stat=False,
-                       hook_command="", runtime_fixture=""):
+                       hook_command="", runtime_fixture="", measured_writer=False, config=False, imported_task=None):
         """QA's disposable local hook and reaped stdout process. Only the explicit
         conformance invocation supplies an installed Codex sandbox and scanner."""
         self.writer()
@@ -2295,7 +2313,11 @@ class NativeResults(unittest.TestCase):
         hook.write_text("#!/bin/sh\nset -eu\npre-commit --version\n" + confinement + hook_command + f"exit {hook_exit}\n")
         hook.chmod(0o700)
         self.assertEqual(factory.git_run(".", "config", "core.hooksPath", ".git/hooks").returncode, 0)
-        (self.repo / ".gitignore").write_text("cache/\n")
+        if not imported_task:
+            (self.repo / ".gitignore").write_text("cache/\n")
+        if config:
+            (self.repo / ".pre-commit-config.yaml").write_text("repos: []\n")
+            self.assertEqual(factory.git_run(".", "add", ".pre-commit-config.yaml").returncode, 0)
         if normalized:
             (self.repo / "removed").write_text("delete this file\n")
             self.assertEqual(factory.git_run(".", "add", "removed").returncode, 0)
@@ -2303,8 +2325,9 @@ class NativeResults(unittest.TestCase):
                 "feature.py text eol=lf\n" if normalized == "crlf" else "feature.py -text\n")
             self.assertEqual(factory.git_run(".", "config", "core.fileMode",
                                             "false" if normalized == "mode" else "true").returncode, 0)
-        self.assertEqual(factory.git_run(".", "add", ".gitignore").returncode, 0)
-        self.assertEqual(factory.git_run(".", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Base").returncode, 0)
+        if not imported_task:
+            self.assertEqual(factory.git_run(".", "add", ".gitignore").returncode, 0)
+            self.assertEqual(factory.git_run(".", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "Base").returncode, 0)
         self.candidate = factory.git_commit(".", "HEAD")
         if ignore_stat:
             self.assertEqual(factory.git_run(".", "config", "core.ignoreStat", "true").returncode, 0)
@@ -2322,7 +2345,9 @@ class NativeResults(unittest.TestCase):
             scan = "unexpected_scan" if stage_change else "lambda *a, **kw: None"
             stream.write(f"""
 original_commit = commit_completed
-def commit_completed(args, receipt, identity):
+def commit_completed(args, receipt, identity, **options):
+    if "before_commit_retry" not in receipt:
+        return original_commit(args, receipt, identity, **options)
     with Path({str(attempts)!r}).open("a") as counter:
         counter.write("commit\\n")
     return original_commit(args, receipt, identity{"" if sandbox else ", git_scope=lambda *a, **kw: nullcontext(), scan=" + scan})
@@ -2355,8 +2380,8 @@ factory.git_run = git_at_stage
             stream.write(runtime_fixture)
         with patch.object(factory, "ROOT", installed):
             record, assignment = self.launch_assignment(sandbox or sys.executable, write=True,
-                commit_message=self.args.commit_message, execute=False)
-        preserved = installed.rename(self.root / "preserved")
+                commit_message=self.args.commit_message, execute=False, imported_task=imported_task)
+        shutil.copytree(factory.ROOT.parent / "references", installed.parent / "references")
         tool = self.root.resolve() / "hook-tool"
         subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", "--without-pip", tool], check=True)
         script = tool / "bin/pre-commit"
@@ -2398,10 +2423,17 @@ factory.git_run = git_at_stage
             return await asyncio.create_subprocess_exec(sys.executable, "-c", f"print({payload!r},end='')",
                 stdin=subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, start_new_session=True)
         missing = script if disappear else tool / "pyvenv.cfg"
-        with redirect_stdout(StringIO()):
-            receipt = asyncio.run(worker.execute(self.args, spawn=spawn,
-                git_scope=factory_commit.isolated_git if sandbox else self.git_scope,
-                scan=factory_commit.scan_staged if sandbox else self.scan))
+        with archived_worker(installed) if measured_writer else nullcontext(worker) as producer, redirect_stdout(StringIO()):
+            def record_version(path, value, **options):
+                if path == self.args.receipt:
+                    self.assertEqual(value["schema_version"], 9, value["state"])
+                return save(path, value, **options)
+            save = producer.factory.save
+            with patch.object(producer.factory, "save", side_effect=record_version):
+                receipt = asyncio.run(producer.execute(self.args, spawn=spawn, mcp_servers=lambda *_: [],
+                    git_scope=producer.factory_commit.isolated_git if sandbox else self.git_scope,
+                    scan=producer.factory_commit.scan_staged if sandbox else self.scan))
+        preserved = installed.rename(self.root / "preserved")
         if not sandbox:
             scope = patch.object(factory_commit, "isolated_git", self.git_scope)
             scope.start()
@@ -2415,6 +2447,7 @@ factory.git_run = git_at_stage
             self.assertEqual(receipt["error"], "Unsupported pre-commit installation: restore its admitted entry point on PATH"
                              if disappear else factory_commit.UNSUPPORTED_PRECOMMIT)
             self.assertTrue(factory.retryable_commit(receipt, self.args))
+        self.assertEqual(receipt["schema_version"], 9)
         self.assertEqual(receipt["commit"]["state"], "preparing")
         (tool / "unavailable").rename(missing)
         observed = dict(state="failed", role="backend", block_id=assignment["block_id"], window_id=assignment["window_id"],
@@ -2424,10 +2457,10 @@ factory.git_run = git_at_stage
     def recover_and_route(self, sandbox=None, *, normalized=None, ignore_stat=False):
         import integration
         import ready_runner
-        preserved, observed, attempts = self.refused_writer(sandbox, normalized=normalized, ignore_stat=ignore_stat)
+        preserved, observed, attempts = self.refused_writer(sandbox, normalized=normalized, ignore_stat=ignore_stat, measured_writer=True, config=ignore_stat)
         hook_policy = json.loads(self.args.receipt.read_bytes())["commit_retry_evidence"]["hook_policy"]
         self.assertEqual(set(hook_policy), {"git", "hook", "mode", "cache", "hook_sha256", "config_sha256"})
-        self.assertIsNone(hook_policy["config_sha256"])
+        self.assertEqual(hook_policy["config_sha256"], hashlib.sha256(b"repos: []\n").hexdigest() if ignore_stat else None)
         # Noncanonical whitespace ensures the backup is exact native bytes.
         raw = self.args.receipt.read_bytes().replace(b"\n", b"\r\n")
         self.args.receipt.write_bytes(raw)
@@ -2451,7 +2484,9 @@ factory.git_run = git_at_stage
                 if path == self.args.receipt and "before_commit_retry" in value:
                     self.assertFalse(attempts.exists())
                     self.assertEqual(path.with_suffix(".before-retry.json").read_bytes(), raw)
-                    intent = factory.load_task(self.path)["assignments"]["qa"]["commit_retry"]
+                    task = factory.load_task(self.path)
+                    self.assertEqual(task["schema_version"], 15 if "writer_origin" in before else 14)
+                    intent = task["assignments"]["qa"]["commit_retry"]
                     self.assertEqual(intent, dict(observed=observed, original=hashlib.sha256(raw).hexdigest()))
                     module.write_bytes(b"raise AssertionError('unmeasured commit code executed')\n")
             # Lose collection after the real commit, exactly at the reported boundary.
@@ -2506,8 +2541,8 @@ factory.git_run = git_at_stage
         old["before_commit_retry"] = {key: json.loads(raw)[key] for key in ("state", "error", "candidate", "commit")}
         old.pop("commit_retry_evidence")
         captured = dict(receipt=json.dumps(old), brief=self.args.brief.read_text(), events=events_before.decode())
-        self.assertEqual(integration.collected_native("qa", record, historical, current=False, observe_exit=False,
-                                                     captured=captured)[2]["candidate"], candidate)
+        with self.assertRaisesRegex(factory.FactoryError, "matching original commit retry intent"):
+            integration.collected_native("qa", record, historical, current=False, observe_exit=False, captured=captured)
         runner = ready_runner.Runner.__new__(ready_runner.Runner)
         runner.from_writer, runner.rex, runner.server = "qa", sys.executable, "unix:///test.sock"
         runner.supplied_plan = {"jobs": [{"task": "task", "id": "verifier"}]}
@@ -2522,6 +2557,81 @@ factory.git_run = git_at_stage
 
     def test_retry_completed_writer_commit_uses_original_events_index_and_hook(self):
         self.recover_and_route(normalized="crlf")
+
+    def test_export_recovered_v14_writer_keeps_bundle_v1(self):
+        import writer_transfer
+        runtime, observed, _ = self.refused_writer(measured_writer=True, config=True)
+        original = factory.load_task(self.path)
+        assignment = original["assignments"]["qa"]
+        assignment["closed"] = dict(state="failed", exit=observed["exit"], reason=None,
+                                    session_id=observed["session_id"], capture=None, at=1000)
+        factory.save(self.path, original)
+        target = factory.retry_writer_commit(self.path, "qa", runtime)
+        task = factory.hold_task(self.path, "Transfer fixture", request_id="export", expected_revision=None)
+        self.assertEqual(task["schema_version"], 14)
+        self.assertTrue(task["assignments"]["qa"]["commit_retry"]["observed"]["closed"])
+        factory.git_run(".", "remote", "add", "origin", "https://github.com/fixture/project.git").check_returncode()
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        out = Path(directory) / "transfer.bundle"
+        before = self.path.read_bytes()
+        _, digest = writer_transfer.export_writer(self.path, assignment_id="qa", to_host="other-host",
+                                                  to_task="dst", out_path=str(out))
+        raw = out.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), digest)
+        exported = json.loads(raw)
+        self.assertEqual(exported["schema_version"], 1)
+        self.assertEqual(exported["candidate"], target["candidate"])
+        self.assertEqual(exported["contributors"], [{"id": "qa", "context": "thread-fixture"}])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_crash_after_intent_spends_retry_before_receipt_marker(self):
+        runtime, observed, attempts = self.refused_writer(measured_writer=True)
+        paths = [self.args.receipt, self.args.events, self.repo / ".git/index"]
+        before = [p.read_bytes() for p in paths]
+        original = hashlib.sha256(before[0]).hexdigest()
+        save = factory.save
+
+        def crash(path, value, **options):
+            save(path, value, **options)
+            if path == self.path and value["schema_version"] == 14:
+                raise OSError("interrupted after intent")
+
+        with patch.object(factory, "status", return_value=observed), patch.object(factory, "connect", return_value=self.rex):
+            with patch.object(factory, "save", side_effect=crash), self.assertRaisesRegex(OSError, "after intent"):
+                factory.retry_writer_commit(self.path, "qa", runtime)
+            with self.assertRaisesRegex(factory.FactoryError, "attempt is spent"):
+                factory.retry_writer_commit(self.path, "qa", runtime)
+        record = factory.load_task(self.path)
+        self.assertEqual(record["schema_version"], 14)
+        intent = record["assignments"]["qa"]["commit_retry"]
+        self.assertEqual(intent, {"original": original, "observed": observed})
+        self.assertEqual(self.args.receipt.with_suffix(".before-retry.json").read_bytes(), before[0])
+        self.assertEqual([p.read_bytes() for p in paths], before)
+        self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
+        self.assertFalse(attempts.exists())
+        self.assertEqual(len(self.spawns), 1)
+
+        for tag in (0, 10, 11, 12, 13, 15, 16):
+            with self.subTest(tag=tag):
+                factory.save(self.path, {**record, "schema_version": tag})
+                raw = self.path.read_bytes()
+                with self.assertRaises(factory.FactoryError):
+                    factory.load_task(self.path)
+                self.assertEqual(self.path.read_bytes(), raw)
+        assignment = record["assignments"]["qa"]
+        for bad in (None, {**intent, "extra": False}, {**intent, "original": original[:-1]},
+                    {**intent, "original": original.upper()},
+                    *({**intent, "observed": {**observed, key: value}} for key, value in (
+                        ("role", "qa"), ("session_id", "other"), ("window_id", "other"), ("block_id", "other"),
+                        ("closed", False), ("state", "exited"), ("exit", {"exit_code": True}),
+                        ("exit", {"exit_code": 0}), ("exit", {"exit_code": 1.5})))):
+            with self.subTest(bad=bad):
+                assignment["commit_retry"] = bad
+                factory.save(self.path, record)
+                raw = self.path.read_bytes()
+                with self.assertRaisesRegex(factory.FactoryError, "intent"):
+                    factory.load_task(self.path)
+                self.assertEqual(self.path.read_bytes(), raw)
 
     def test_refused_retry_preserves_legacy_task_and_native_receipt(self):
         runtime, _, attempts = self.refused_writer()
@@ -2779,7 +2889,7 @@ factory.git_run = git_at_stage
             with self.subTest(body=body):
                 self.assertIsNone(factory_commit.precommit_selection(self.repo / "hook", b"#!/bin/sh\n" + body.encode()))
 
-    def test_legacy_retry_requires_original_config_and_positive_selection(self):
+    def test_v9_retry_requires_exact_proof_and_positive_hook_selection(self):
         runtime, observed, attempts = self.refused_writer()
         receipt = json.loads(self.args.receipt.read_bytes())
         policy = receipt["commit_retry_evidence"]["hook_policy"]
@@ -2801,8 +2911,19 @@ factory.git_run = git_at_stage
                 self.assertEqual([path.read_bytes() for path in evidence], before)
                 self.assertEqual(factory.git_commit(".", "HEAD"), self.candidate)
 
+            proof = receipt["commit_retry_evidence"]
+            for change in ({"extra": None}, {"index": "a" * 63}, {"files": "A" * 64},
+                           {"scanner_sha256": False}, {"expected_tree": "a" * 64}):
+                receipt["commit_retry_evidence"] = {**proof, **change}
+                refuse("unproven")
+            receipt["commit_retry_evidence"] = proof
+            for change in ({"git": 0}, {"hook_sha256": "0" * 63}, {"mode": True}, {"mode": 0o100700},
+                           {"config_sha256": ""}, {"hook": "relative"}, {"cache": "relative"}, {"extra": None}):
+                proof["hook_policy"] = {**policy, **change}
+                refuse("hook policy is unproven")
+            proof["hook_policy"] = policy
             del policy["config_sha256"]
-            refuse("policy changed")
+            refuse("hook policy is unproven")
             hook.write_text("#!/bin/sh\n# pre-commit run\nexit 0\n")
             policy.update(hook_sha256=hashlib.sha256(hook.read_bytes()).hexdigest(), config_sha256=None)
             refuse("does not select a supported")
@@ -2838,7 +2959,7 @@ factory.git_run = git_at_stage
             del legacy["expected_tree"]
             factory.save(self.args.receipt, {**receipt, "commit_retry_evidence": legacy})
             old_receipt, old_task = self.args.receipt.read_bytes(), self.path.read_bytes()
-            refuse("Original normalized tree is unproven")
+            refuse("retry evidence is unproven")
             self.assertEqual(self.args.receipt.read_bytes(), old_receipt)
             self.assertEqual(self.path.read_bytes(), old_task)
             self.assertFalse(self.args.receipt.with_suffix(".before-retry.json").exists())

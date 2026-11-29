@@ -122,6 +122,26 @@ class AbandonedScratch(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue()), [dict(scratch=str(scratch), receipt=str(receipt))])
         self.assertEqual(snapshot(), before)
 
+    def test_v9_inventory_requires_the_frozen_codex_commit_mode(self):
+        scratch = self.scratch()
+        for harness in ("codex", "claude", "grok", "antigravity"):
+            receipt = self.receipt(scratch, harness=harness)
+            path = self.state / "task.json"
+            record = factory.load_task(path)
+            native = json.loads(receipt.read_bytes())
+            command = record["assignments"]["qa"]["request"]["command"]
+            for options in ([], ["--write"], ["--write", "--commit-message", "Apply change"]):
+                for version in (8, 9, 10):
+                    with self.subTest(harness=harness, options=options, version=version):
+                        factory.save(receipt, {**native, "schema_version": version, "writer": bool(options)})
+                        saved = record["assignments"]["qa"]["request"]
+                        saved["command"] = [*command, *options]
+                        factory.save(path, record)
+                        before = (path.read_bytes(), receipt.read_bytes(), scratch.stat().st_ino)
+                        expected = version == 8 or version == 9 and harness == "codex" and "--commit-message" in options
+                        self.assertEqual(bool(self.listed()), expected)
+                        self.assertEqual((path.read_bytes(), receipt.read_bytes(), scratch.stat().st_ino), before)
+
     def test_accepts_only_provider_supported_empty_reports_and_rejects_blank_entries(self):
         scratch = self.scratch()
         for harness in factory.NATIVE_HARNESSES:

@@ -143,11 +143,11 @@ no-follow/nonblocking open and descriptor-based regular-file checks, plus owner,
 single-link and private-permission checks with `private=True`. The default reader
 behavior is unchanged. External consumers must not edit or migrate these records. The
 runtime's `new_task`, `admit`, `launch`, `hold_task`, `extend_allowance`,
-`provision_worktree`, `record_result`, `collect_codex` and `collect_claude` functions own the following fields.
+`provision_worktree`, `record_result`, `retry_writer_commit`, `collect_codex` and `collect_claude` functions own the following fields.
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version` | `11` for ordinary tasks, `13` after a bound native launch, `12` for imported writer history |
+| `schema_version` | `11` for ordinary tasks, `13` after a bound native launch, `12` for imported writer history, `14` or `15` at first local commit retry intent (ordinary or imported respectively) |
 | `task` | Task slug matching the JSON filename |
 | `admission` | `null`, or goal, repository, repository identity, initial candidate, acceptance references and correction/investigation limits |
 | `inputs` | `null` without admission; otherwise the selected candidate commit and requirements revision |
@@ -162,8 +162,20 @@ runtime's `new_task`, `admit`, `launch`, `hold_task`, `extend_allowance`,
 
 A new managed assignment records `native_launch` in the reservation that consumes
 its attempt. That same owner write advances an ordinary task from 11 to 13.
-An imported task keeps schema 12 and its original archive. Before reserving the
-attempt, Factory identifies the launch interpreter by its path, resolved executable,
+
+At the first commit-only retry, the task owner saves the new schema and
+`assignments[id].commit_retry` under the same lock in one atomic write.
+Ordinary v13 advances to v14. Imported v12 advances to v15 and retains its
+digest-verified archive. Only a local, launched, attested Codex commit writer
+with no collected result can spend this intent. Its exact fields are `original`,
+the lowercase SHA-256 of the backed-up failed receipt bytes, and `observed`,
+the failed Rex status with matching role, session, window, block and nonzero
+integer wrapper exit (including a tidied status). A crash after this save
+spends the attempt even before the receipt marker. Strict collection keeps
+the intent. The owner refuses intent on older tags and refuses unknown tags
+before migration or replay. Tasks without intent retain v11–13.
+
+Before reserving a native launch, Factory identifies the launch interpreter by its path, resolved executable,
 version, prefixes and bytes of the launcher, mapped image and C API provider.
 It also hashes the configured shared library or framework when installed. On
 Linux the executable itself can provide the C API. The runtime digest also covers
@@ -212,7 +224,7 @@ fields `schema_version` (1, copied from the bundle), `archive` (absolute path), 
 (sorted source assignment IDs and their contexts), `used` (correction and investigation
 counts), and `judge_rounds`. Launch and approval check these values against the private
 archive at the operator-pinned digest. Observation preserves schema 11 byte for
-byte. An origin at any other schema, or an invalid or missing origin at schema 12,
+byte. An origin outside schema 12 or 15, or an invalid or missing origin on either,
 refuses. The earlier private #257 producer also used 12 for ordinary tasks.
 A missing origin, a matching version string or a launch digest alone cannot
 distinguish its output from a damaged import. Preserve the original. An offline

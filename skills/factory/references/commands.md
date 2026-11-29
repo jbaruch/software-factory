@@ -165,7 +165,7 @@ An incomplete or mismatched snapshot refuses input selection. Report the missing
 
 Transfer a settled writer's provenance from SOURCE_HOST (task `SRC`) to DEST_HOST (task `DST`). Both commands use bundle `schema_version` 1. The bundle file must be outside the state directory, written to a path only the operator can read.
 
-**On the source host** (hold the ordinary schema 11 or 13 task):
+**On the source host** (hold the ordinary schema 11, 13 or 14 task):
 
 ```sh
 # Export; prints source_host and sha256 — record both values.
@@ -202,6 +202,6 @@ python3 -B "$SKILL_DIR/runtime/factory.py" \
   --from-host src-host-id --sha256 aabbcc...
 ```
 
-**Verify the destination is fresh before import** — `show --task DST` must have no assignments and no `writer_origin`. After import, `show` returns a schema-12 task view. Run `resume --task DST` to allow launches, then verify with a plain read-only plan (no `--from-writer`).
+**Verify the destination is fresh before import** — `show --task DST` must have no assignments and no `writer_origin`. After import, `show` returns a schema-12 task view. A local Codex commit retry advances it to schema 15 with the same digest-bound archive. Imported history alone cannot authorize a retry. Run `resume --task DST` to allow launches, then verify with a plain read-only plan (no `--from-writer`).
 
 The SHA-256 digest authenticates the operator-pinned bytes; it is not a host signature and cannot protect against a dishonest source host. The destination proves Git objects, repository, requirements and all new approvals independently.

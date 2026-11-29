@@ -154,7 +154,7 @@ def export_writer(path, *, assignment_id, to_host, to_task, out_path):
             "Restore the original record before retrying.") from None
     _require(isinstance(record, dict),
              f"Expected a JSON object in source task record {str(path)!r}. Restore the original record before retrying.")
-    _require(record.get("schema_version") in (11, 13), "Export requires an ordinary schema 11 or 13 source")
+    _require(record.get("schema_version") in (11, 13, 14), "Export requires an ordinary schema 11, 13 or 14 source")
     _require("writer_origin" not in record, "Source already has writer_origin; it cannot be re-exported")
     factory.validate_task_record(path, record)
 
@@ -548,7 +548,7 @@ def validate_origin(origin, path):
 def verified_origin(record) -> dict:
     """Recheck archived source history at a gate, including for an already loaded record."""
     origin = record.get("writer_origin")
-    if record.get("schema_version") != 12 or not isinstance(origin, dict) or not isinstance(origin.get("archive"), str):
+    if record.get("schema_version") not in (12, 15) or not isinstance(origin, dict) or not isinstance(origin.get("archive"), str):
         raise factory.FactoryError("Invalid writer_origin; restore the original imported record")
     archive = Path(origin["archive"])
     validate_origin(origin, archive.parent / (record["task"] + ".json"))

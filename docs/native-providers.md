@@ -2,8 +2,9 @@
 
 ## Native scratch receipts
 
-All four native workers write version-8 execution receipts. Each preserves the
-provider's previous writer, reader and coordination contracts. The workers save
+Native workers write version-8 execution receipts except for Codex with both
+`--write` and `--commit-message`, which writes version 9 from its first
+`starting` receipt. Both versions preserve the provider's previous writer, reader and coordination contracts. The workers save
 `scratch` and its `scratch_identity` (`st_dev` and `st_ino`) before launching.
 Immediately after spawning, the worker reads the kernel `start_time` before
 looking up the boot/PID `scope` and saves both with the PID in `native_process`.
@@ -982,7 +983,7 @@ PATH="/path/to/pre-commit-venv/bin:$PATH" /path/to/original/python skills/factor
 Factory authenticates a private copy under the frozen launch path, verifies the
 original hook, Git configuration, scanner pin, worktree contents, index and
 parent, and executes that copy's commit implementation. Retry requires original
-proof for a supported hook and its config. A legacy null config digest proves
+proof from a measured v9 producer for a supported hook and its config. A null config digest proves
 absence. An opaque hook's recorded digest cannot select a runtime for retry.
 At the pre-staging failure, Factory stages in the read-only checkout using a private copy of the
 original index with its original timestamp and a temporary object directory.
@@ -1000,8 +1001,20 @@ the original as `*.before-retry.json` and records its SHA-256 and the failed Rex
 exit on the assignment. After a completed commit, `codex-collect` can finish
 offline, and `--from-writer` selects the strictly collected candidate. If the
 commit attempt is spent without proof of completion, preserve and inspect the
-checkout, index, HEAD, events, intent and both receipts. Keep a recovery-aware
-reader for historical replay.
+checkout, index, HEAD, events, intent and both receipts. Keep a v9-capable reader for historical replay.
+
+The worker adds `commit_retry_evidence` only for the eligible failure. Its exact fields are `refusal` (the original error),
+`scanner_sha256`, `index`, `files` (lowercase SHA-256 digests), `expected_tree`
+(the repository-width Git tree OID) and `hook_policy`. The policy contains
+`git` (Git configuration fingerprint), absolute `hook` and `cache` paths,
+integer permission `mode`, `hook_sha256` and `config_sha256` (digest or null).
+Only the recovery owner adds `before_commit_retry`, the lowercase SHA-256 of
+the exact failed receipt bytes, after saving matching task intent. Both fields
+are absent on ordinary runs. Collectors and historical readers validate the
+proof against that original failure. Published v4–8 receipts remain readable
+in place under their original contracts. Either retry field on those versions
+requires inspection. Restamping an earlier producer's receipt cannot enable retry.
+
 The worker disables Python bytecode generation for its child and Git helpers. Other disposable
 test/build outputs belong outside the source checkout. This step never pushes,
 accepts the task or satisfies independent verification/release requirements.
@@ -1033,7 +1046,7 @@ is still active and submit the same job under a new assignment ID. Keep the role
 candidate and requirements fixed. For writers, reconcile worktree changes and any
 unknown external effects before authorizing another attempt.
 
-`codex_worker.py` owns version-5 `*.codex.json` execution receipts and their
+`codex_worker.py` owns the versioned `*.codex.json` execution receipts and their
 private JSONL streams. Each stream record has `schema_version: 1`,
 `kind: codex-event-line` and `data`, the unchanged original native line including
 its newline. Native fields remain inside that line; the local version belongs
@@ -1089,7 +1102,7 @@ code. Explicit bounded coordination assignments additionally return the typed
 answer described in [bounded native answers](jev.md#bounded-native-answers).
 Version 6 introduced these receipts. The frozen question
 and native event report must agree at execution and collection.
-Schema changes belong to the worker. Receipt readers accept versions 4, 5, 6, 7 and 8.
+Schema changes belong to the worker. Receipt readers accept versions 4 through 8 and managed Codex commit-writer v9.
 Version 4 has no factory-owned commit and remains collectable unchanged with its
 original command. Version 5 requires the nullable `commit` field. Neither version
 is migrated or rewritten by collection. Version 6 retains the version-5 metadata
@@ -1101,7 +1114,7 @@ retroactive execution evidence.
 New native commands freeze the worktree Git directory in their existing command
 arguments before launch. Preflight, actual-directory checks, postflight and
 collection use that same binding; another linked worktree cannot substitute even
-at the same commit. Task records keep their existing schema and command contract.
+at the same commit.
 Provider and event JSON reject duplicate keys, nonstandard numeric constants and
 numbers outside the supported finite range, including large integers and otherwise unused fields.
 
