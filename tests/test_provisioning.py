@@ -252,6 +252,39 @@ class WorktreeProvisioning(ProvisionedRepository):
         self.assertTrue(self.release_receipt.exists())
         self.assertEqual(self.git("rev-parse", value["head"]["ref"]), base)
 
+    def test_retire_refuses_foreign_origin_before_pr_read(self):
+        value = self.closed_pr_fixture()
+        value["html_url"] = "https://github.com/other/project/pull/7"
+        owner = self.path.read_bytes()
+        (code, output, error), reads = self.retire(value)
+        self.assertEqual(code, 1, output)
+        self.assertIn("differs from the admitted repository origin", error)
+        self.assertEqual(reads, [])
+        self.assertEqual(self.path.read_bytes(), owner)
+        self.assertTrue(self.destination.is_dir())
+        self.assertFalse(self.release_receipt.exists())
+
+    def test_retire_retains_branch_registered_again_after_release(self):
+        value = self.closed_pr_fixture()
+        release = factory.release_worktree
+        replacement = self.root / "replacement"
+        branch = value["head"]["ref"]
+
+        def registered(path, **kwargs):
+            result = release(path, **kwargs)
+            self.git("worktree", "add", str(replacement), branch)
+            return result
+
+        with patch.object(sys, "stdin", StringIO("fixture\n")) as terminal, patch.object(terminal, "isatty", return_value=True), \
+                patch.object(go_cache, "process_check", return_value={}), patch.object(factory, "release_worktree", side_effect=registered):
+            (code, output, error), _ = self.retire(value)
+        self.assertEqual(code, 1, output)
+        self.assertIn("still registered", error)
+        self.assertFalse(self.destination.exists())
+        self.assertTrue(replacement.is_dir())
+        self.assertTrue(self.release_receipt.exists())
+        self.assertEqual(self.git("rev-parse", branch), value["head"]["sha"])
+
     def test_fresh_release_refuses_changed_receipt_bytes(self):
         self.provision()
         release_proof = factory.release_proof
