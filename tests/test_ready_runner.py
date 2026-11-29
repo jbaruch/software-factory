@@ -1352,6 +1352,8 @@ class ReadyRunner(unittest.TestCase):
         frozen = factory.load_task(path)["assignments"]["first"]["request"]
         result = self.tick(self.controller(self.plan([self.job(), self.job("second")], reserve=0)))
         self.assertEqual(self.states(result), {("task", "first"): "running", ("task", "second"): "running"})
+        self.assertEqual([(row["id"], row["harness"]) for row in result["worker_occupants"]],
+                         [("first", "codex"), ("second", "codex")])
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors:
             self.assertEqual(factory.main(["--state-dir", str(self.directory), "cancel",
                 "--task", "task", "--id", "first"]), 0, errors.getvalue())

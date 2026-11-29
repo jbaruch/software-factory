@@ -797,8 +797,8 @@ class Runner:
         complete = all(row["state"] in {"completed", "approved"} for row in rows)
         settled = all(row["state"] in {"completed", "approved", "findings", "blocked", "failed", "lost", "abandoned", "stale", "conflict"} for row in rows)
         occupants = [dict(task=task, id=identity, cwd=item["request"]["cwd"], block_id=item.get("block_id"),
-                          harness=(item.get("native_launch", {}).get("harness")
-                                   or factory.native_harness(item["request"]["command"])),
+                          harness=(factory.native_harness(item["request"]["command"])
+                                   or factory.local_launch_harness(item, measure_runtime=occupancy_runtime)),
                           state="launching" if item.get("state") == "launching" else state)
                      for task, identity, item, state in active]
         return dict(schema_version=1, result="complete" if complete else "needs_action" if settled else "pending",
