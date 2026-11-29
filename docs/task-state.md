@@ -434,6 +434,11 @@ it saves the change since the worktree diverged from COMMIT as a private patch,
 moves the worktree onto COMMIT and selects it as the task's candidate; a writer then
 replays the patch and resolves any conflicts.
 
+For an operator-authorized closed, unmerged PR, `retire-closed-pr` binds the
+current PR head and branch to the original task, holds new launches, and uses
+the same owner release below. It deletes only the exact local source ref after
+verified checkout removal. The remote ref and original task records stay intact.
+
 `release-worktree --task TASK` removes the provisioned worktree once the task's
 work is done. Under the owner's task lock it takes the exclusive
 linked Git admin lock, reconciles registered stores, checkout users and

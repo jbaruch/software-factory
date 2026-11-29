@@ -259,7 +259,8 @@ def feedback(snapshot, identity):
     return {key: snapshot[key] for key in ("review_bodies", "inline_comment_bodies", "reviews")}
 
 
-def capture(record, url, transport, *, cwd=None) -> dict:
+def task_pull(record, url, transport, *, cwd=None):
+    """Read one PR and bind it to the admitted local origin."""
     import integration
     integration.command_binding(record, transport, cwd=cwd)
     factory.check_repository(record["admission"])
@@ -272,7 +273,24 @@ def capture(record, url, transport, *, cwd=None) -> dict:
             f"ssh://git@github.com/{repository}.git"}:
         raise factory.FactoryError("PR repository differs from the admitted repository origin")
     pr = transport.api(f"repos/{repository}/pulls/{number}")
-    identity = pr_identity(pr, url)
+    return pr, pr_identity(pr, url)
+
+
+def closed_unmerged(record, url, transport):
+    item = record["provisioning"]
+    if record["admission"] is None or item is None or item["state"] != "provisioned":
+        raise factory.FactoryError("Supply an admitted task with its original provisioned worktree")
+    pr, identity = task_pull(record, url, transport, cwd=item["request"]["path"])
+    if (pr.get("state") != "closed" or pr.get("merged") is not False
+            or identity["head_repository_id"] != identity["repository_id"]
+            or identity["head_ref"] != item["request"]["branch"]
+            or identity["head"] != record["inputs"]["candidate"]):
+        raise factory.FactoryError("Retirement requires a closed, unmerged same-repository PR at the exact task branch and candidate")
+    return identity
+
+
+def capture(record, url, transport, *, cwd=None) -> dict:
+    pr, identity = task_pull(record, url, transport, cwd=cwd)
     snapshot = transport.snapshot(identity)
     if pr.get("state") != "open" or pr.get("merged") is not False or identity["head"] != record["inputs"]["candidate"]:
         raise factory.FactoryError("Release review needs an open PR at the exact admitted candidate")

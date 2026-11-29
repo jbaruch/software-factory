@@ -1986,7 +1986,7 @@ def read_release_intent(path, record):
     return intent
 
 
-def release_worktree(path, *, lock_fds: tuple[int, ...]):
+def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
     """Caller holds the task lock through readback and supplies its descriptor for Git."""
     import go_cache
 
@@ -2051,6 +2051,8 @@ def release_worktree(path, *, lock_fds: tuple[int, ...]):
         elif not original_checkout(item, witness):
             raise FactoryError("Invalid or changed original provisioning identity. Preserve the checkout for inspection.")
         head = witness["head"]
+        if expected_head is not None and head != expected_head:
+            raise FactoryError("Provisioned checkout head differs from the approved retirement head; retain the change")
         user_records = go_cache.check_release_users(path.parent, record, destination, directory, witness)
         if legacy:
             print(f"Legacy provisioning never recorded checkout_inodes. Confirm Git removal of the current "
@@ -2107,6 +2109,55 @@ def release_worktree(path, *, lock_fds: tuple[int, ...]):
                     or go_cache.checkout_binding(destination, directory, repo) is not None):
                 raise FactoryError(f"Release receipt readback differs at {receipt_path}; inspect the owner store")
             return outcome
+
+
+def retire_closed_pr(path, *, pr, transport, lock_fds):
+    """Retire an explicitly selected closed PR through the ordinary owner release."""
+    import release_evidence
+
+    record = load_task(path, persist_migration=False)
+    identity = release_evidence.closed_unmerged(record, pr, transport)
+    item = record["provisioning"]
+    destination = item["request"]["path"]
+    branch, head = identity["head_ref"], identity["head"]
+    reason = f"Retired closed, unmerged PR {pr} at {head}"
+    record = hold_task(path, reason, request_id=f"retire-pr-{identity['number']}-{head[:12]}")
+    if record["hold"] != reason:
+        raise FactoryError("Task controls changed since retirement; inspect them before replaying this request")
+    receipt_path = path.with_suffix(".worktree-release.json")
+    try:
+        checkout = release_worktree(path, lock_fds=lock_fds, expected_head=head)
+        if checkout.get("phase") == "absent":
+            raise FactoryError("Checkout absence has only a release intent; no complete removal receipt")
+        receipt, raw = release_proof(receipt_path, record)
+        if receipt["head"] != head:
+            raise FactoryError("Release receipt head differs from the closed PR head")
+    except (FactoryError, OSError) as exc:
+        raise FactoryError(f"Task retired; verify checkout {destination} before retiring local branch {branch}: {exc}") from None
+    repository = record["admission"]["repository"]
+    ref = "refs/heads/" + branch
+    with worktree_mutation_lock(repository, record["admission"]["repository_identity"]) as common_fd:
+        registrations = provisioning_git(repository, "worktree", "list", "--porcelain", "-z")
+        if (os.path.lexists(destination) or os.path.lexists(item["git_dir"])
+                or "worktree " + destination in registrations.split("\0")
+                or "branch " + ref in registrations.split("\0")):
+            raise FactoryError(f"Checkout release recorded; local branch {branch} is still registered or its checkout reappeared")
+        if release_proof(receipt_path, record)[1] != raw:
+            raise FactoryError(f"Checkout release evidence changed; retain local branch {branch}")
+        old = provisioning_git(repository, "for-each-ref", "--format=%(refname)%09%(objectname)%09%(symref)", ref)
+        exact = [line for line in old.splitlines() if line.startswith(ref + "\t")]
+        if exact and exact != [f"{ref}\t{head}\t"]:
+            raise FactoryError(f"Checkout release recorded; local branch {branch} changed from the closed PR ref, so it was retained")
+        if exact:
+            # Keep the mutation fence until Git exits even if this controller stops.
+            provisioning_git(repository, "update-ref", "--no-deref", "-d", ref, head, pass_fds=(*lock_fds, common_fd))
+        after = provisioning_git(repository, "for-each-ref", "--format=%(refname)", ref)
+        if (ref in after.splitlines() or os.path.lexists(destination) or os.path.lexists(item["git_dir"])
+                or release_proof(receipt_path, record)[1] != raw):
+            raise FactoryError(f"Local branch {branch} retirement could not be verified; inspect the release receipt and ref")
+    return dict(task=record["task"], pr=pr, hold=record["hold"], checkout=checkout,
+                branch=dict(name=branch, head=head, status="removed" if exact else "already_absent"),
+                remote_branch="unchanged")
 
 
 def rebase_worktree(path, *, onto):
@@ -5943,6 +5994,11 @@ def main(argv=None):
     cache_action.add_argument("--trim-go", type=Path, metavar="GO", help="Age verified private local caches with this absolute trusted Go executable")
     release = sub.add_parser("release-worktree", help="Remove the task's provisioned worktree after its work is done; the branch stays")
     release.add_argument("--task", required=True)
+    retire = sub.add_parser("retire-closed-pr", help="Retire the exact task checkout and local branch for a closed, unmerged PR")
+    retire.add_argument("--task", required=True)
+    retire.add_argument("--pr", required=True)
+    retire.add_argument("--gh", required=True)
+    retire.add_argument("--release-scripts", required=True)
     rebase = sub.add_parser("rebase-worktree", help="Move the task's provisioned worktree onto a new base, keeping its change as a patch")
     rebase.add_argument("--task", required=True)
     rebase.add_argument("--onto", required=True, help="The new base commit, such as the current main")
@@ -6114,6 +6170,15 @@ def main(argv=None):
                 return 0
             if args.action == "release-worktree":
                 print(json.dumps(release_worktree(path, lock_fds=(task_fd,)), indent=2))
+                return 0
+            if args.action == "retire-closed-pr":
+                import release_evidence
+                retirement = load_task(path, persist_migration=False)
+                if retirement["admission"] is None:
+                    raise FactoryError("Admit the task before retiring a closed PR")
+                transport = release_evidence.GitHub(args.gh, args.release_scripts,
+                                                   retirement["admission"]["repository"])
+                print(json.dumps(retire_closed_pr(path, pr=args.pr, transport=transport, lock_fds=(task_fd,)), indent=2))
                 return 0
             if args.action == "retry-commit":
                 print(json.dumps(retry_writer_commit(path, args.id, args.original_runtime), indent=2))
