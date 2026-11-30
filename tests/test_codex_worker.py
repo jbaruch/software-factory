@@ -222,15 +222,15 @@ class NativeResults(unittest.TestCase):
 
     def test_mcp_servers_come_from_codex_and_an_unreadable_list_refuses(self):
         # A provider-free fixture standing in for `codex mcp list --json` (#153).
-        self.assertEqual(self.codex_fixture('[{"name": "tessl", "enabled": true}, {"name": "port-eu", "enabled": false}]',
-                                            verified='[{"name": "tessl", "enabled": false}, {"name": "port-eu", "enabled": false}]'),
-                         ["tessl", "port-eu"])
+        self.assertEqual(self.codex_fixture('[{"name": "tessl", "enabled": true}, {"name": "sample-eu", "enabled": false}]',
+                                            verified='[{"name": "tessl", "enabled": false}, {"name": "sample-eu", "enabled": false}]'),
+                         ["tessl", "sample-eu"])
         self.assertEqual(self.codex_fixture("[]"), [])
         for listed, failing in (("not json", None), ("[]", "echo boom >&2; exit 3"), ('[{"enabled": true}]', None)):
             with self.subTest(listed=listed, failing=failing), self.assertRaisesRegex(factory.FactoryError, "refuses to launch"):
                 self.codex_fixture(listed, failing=failing)
-        self.assertEqual(worker.mcp_overrides(["port-eu", "a@b/c:d"]),
-                         ["-c", "mcp_servers.port-eu.enabled=false", "-c", "mcp_servers.a@b/c:d.enabled=false"])
+        self.assertEqual(worker.mcp_overrides(["sample-eu", "a@b/c:d"]),
+                         ["-c", "mcp_servers.sample-eu.enabled=false", "-c", "mcp_servers.a@b/c:d.enabled=false"])
         with self.assertRaisesRegex(factory.FactoryError, "cannot be turned off"):
             self.codex_fixture('[{"name": "a.b"}]')
 
