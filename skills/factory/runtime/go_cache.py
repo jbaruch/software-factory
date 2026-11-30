@@ -638,7 +638,7 @@ def inventory(command, timeout):
 
 def process_check(work, admin, task, intervals, *, attended_release=False):
     """Only an attended checkout release can rely on independent exclusion for incomplete process scope."""
-    scope_gap = None
+    scope_gaps = {}
     if any(not str(p).isascii() or not str(p).isprintable() or "\\" in str(p) for p in (work, admin)):
         raise factory.FactoryError("Cannot match the worktree path unambiguously in the process listing")
     boot = boot_time()
@@ -649,13 +649,13 @@ def process_check(work, admin, task, intervals, *, attended_release=False):
     ps_pid, listing, diagnostics = inventory(["/bin/ps", "-ww", "-U", uid, "-o", "pid=,lstart=,command="], 30)
     if diagnostics or not listing.strip():
         raise factory.FactoryError("Inspect incomplete ps observation before cleaning")
-    pids = set()
+    identities = {}
     for line in listing.decode().splitlines():
         fields = line.split(None, 6)
         if len(fields) != 7 or not fields[0].isdigit():
             raise factory.FactoryError("Cannot read process identity and start time from ps")
         pid = int(fields[0])
-        pids.add(pid)
+        identities[pid] = fields[:6]
         if pid in (os.getpid(), ps_pid):
             continue
         started = calendar.timegm(time.strptime(" ".join(fields[1:6]), "%a %b %d %H:%M:%S %Y"))
@@ -663,9 +663,10 @@ def process_check(work, admin, task, intervals, *, attended_release=False):
         if any(key in argv for key in (str(work), str(admin), "--job " + task + "/")):
             raise factory.FactoryError(f"Inspect matching command of process {pid}")
         if earliest is not None and started + 1 > earliest:
-            scope_gap = f"Process {pid} could be a detached cache user; its exit is unproven"
-    if os.getpid() not in pids:
+            scope_gaps[pid] = f"Process {pid} could be a detached cache user; its exit is unproven"
+    if os.getpid() not in identities:
         raise factory.FactoryError("Cannot verify the current user process inventory with ps")
+    pids = set(identities)
     lsof_pid, listing, warnings = inventory(["/usr/sbin/lsof", "-nP", "-u", uid, "-F0pftn"], 60)
     # On Mini, lsof reports an inaccessible Time Machine SMB mount on a different
     # device. Require its complete mount-table diagnostic and complete local PID coverage.
@@ -687,7 +688,7 @@ def process_check(work, admin, task, intervals, *, attended_release=False):
         if b"p" in fields:
             pid = int(fields[b"p"])
             if earliest is not None and pid not in pids and pid != lsof_pid:
-                scope_gap = f"Cannot verify the birth time of newly observed process {pid}"
+                scope_gaps[pid] = f"Cannot verify the birth time of newly observed process {pid}"
             pids.add(pid)
             continue
         if pid is None or b"f" not in fields:
@@ -706,8 +707,22 @@ def process_check(work, admin, task, intervals, *, attended_release=False):
             os.kill(missing, 0)
         except ProcessLookupError:
             continue
-        scope_gap = f"Cannot verify working directory of process {missing}"
-    if scope_gap:
+        scope_gaps[missing] = f"Cannot verify working directory of process {missing}"
+        if missing not in identities:
+            continue
+        # kill(0) also succeeds for an unreaped zombie. Check the kernel-reported
+        # state *after* lsof, alongside the PID and start time in the same ps row.
+        try:
+            _, listing, diagnostics = inventory(["/bin/ps", "-p", str(missing), "-o", "pid=,lstart=,state="], 10)
+        except (factory.FactoryError, OSError, subprocess.TimeoutExpired):
+            continue  # The cwd gap still requires independent exclusion.
+        rows = listing.decode("ascii", "replace").splitlines()
+        fields = rows[0].split() if len(rows) == 1 else []
+        if (not diagnostics and len(fields) == 7 and fields[:6] == identities[missing]
+                and re.fullmatch(r"Z[+<>AELNSsVWX]*", fields[6])):
+            del scope_gaps[missing]
+    if scope_gaps:
+        scope_gap = next(iter(scope_gaps.values()))
         if not attended_release:
             raise factory.FactoryError(scope_gap)
         print(f"{scope_gap}. Release requires independent exclusion of all checkout and cache users.", file=sys.stderr)

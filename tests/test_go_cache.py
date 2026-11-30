@@ -1656,19 +1656,42 @@ class ActivityObservation(unittest.TestCase):
                 self.assertRaisesRegex(factory.FactoryError, "Unexpected mount"):
             go_cache.check_mounts(repo, Path("/fixture/linked"), cache)
 
-    def test_missing_process_cwd_is_never_a_scheduled_permit(self):
+    def test_missing_cwd_requires_a_fresh_matching_zombie_observation(self):
         own = os.getpid()
-        ps = f"{own} Sun Sep 13 12:00:00 2020 census\n42 Sun Sep 13 12:00:00 2020 login\n".encode()
+        identity = b"42 Sun Sep 13 12:00:00 2020"
+        ps = f"{own} Sun Sep 13 12:00:00 2020 census\n".encode() + identity + b" <defunct>\n"
         listing = f"p{own}\0\nfcwd\0tDIR\0n/elsewhere\0\np42\0\n".encode()
         work, admin = Path("/fixture/tree"), Path("/fixture/admin")
-        def observations():
-            return patch.object(go_cache, "inventory", side_effect=[(7, ps, b""), (8, listing, b"")])
+
+        def observations(row, warning=b"", initial=ps, files=listing):
+            return patch.object(go_cache, "inventory", side_effect=[(7, initial, b""), (8, files, b""), (9, row, warning)])
+
+        # PID 42 also falls within the possible detached-user interval.
+        intervals = [(1599990000, 1600000000)]
         with patch.object(go_cache, "boot_time", return_value=100), patch.object(os, "kill"):
-            with observations(), self.assertRaisesRegex(factory.FactoryError, "working directory of process 42"):
-                go_cache.process_check(work, admin, "example", [])
-            with observations(), patch.object(sys, "stderr", StringIO()) as diagnostic:
-                go_cache.process_check(work, admin, "example", [], attended_release=True)
+            with observations(identity + b" Z+\n") as probe:
+                result = go_cache.process_check(work, admin, "example", intervals)
+                self.assertEqual(result["observed_processes"], 1)
+                self.assertEqual(probe.call_args.args[0], ["/bin/ps", "-p", "42", "-o", "pid=,lstart=,state="])
+            for row, warning in ((identity + b" S", b""), (identity + b" ?", b""), (b"", b""),
+                                 (identity + b" Z", b"incomplete"), (identity + b" Z???", b""),
+                                 (identity.replace(b"42 ", b"43 ") + b" Z", b""),
+                                 (identity.replace(b"12:00", b"12:01") + b" Z", b""),
+                                 (identity + b" Z\n" + identity + b" S", b"")):
+                with self.subTest(row=row, warning=warning), observations(row, warning), \
+                        self.assertRaisesRegex(factory.FactoryError, "working directory of process 42"):
+                    go_cache.process_check(work, admin, "example", intervals)
+            with observations(identity + b" S"), patch.object(sys, "stderr", StringIO()) as diagnostic:
+                go_cache.process_check(work, admin, "example", intervals, attended_release=True)
                 self.assertIn("requires independent exclusion", diagnostic.getvalue())
+            with patch.object(go_cache, "inventory", side_effect=[
+                    (7, ps, b""), (8, listing, b""), factory.FactoryError("ps failed")]), \
+                    self.assertRaisesRegex(factory.FactoryError, "working directory of process 42"):
+                go_cache.process_check(work, admin, "example", intervals)
+            with observations(identity + b" Z", initial=ps + b"43 Sun Sep 13 12:00:00 2020 helper\n",
+                              files=listing + b"p43\0\nfcwd\0tDIR\0n/elsewhere\0\n"), \
+                    self.assertRaisesRegex(factory.FactoryError, "Process 43 could be a detached cache user"):
+                go_cache.process_check(work, admin, "example", intervals)
 
     def test_user_file_and_process_inventory(self):
         work, admin = Path("/fixture/tree"), Path("/fixture/admin")
