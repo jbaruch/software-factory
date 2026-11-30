@@ -261,7 +261,7 @@ def main():
             assert ("retry-commit" in result.stdout) == (expected == new)
 
         assert (old / "runtime/VERSION").read_text().strip() == "0.39.46"
-        assert (new / "runtime/VERSION").read_text().strip() == "0.39.51"
+        assert (new / "runtime/VERSION").read_text().strip() == "0.39.52"
         assert not installed.exists()
         offer(old, old)
         cases = []
