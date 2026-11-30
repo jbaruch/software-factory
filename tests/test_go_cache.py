@@ -18,7 +18,7 @@ import subprocess
 import time
 import unittest
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import codex_worker
 import factory
@@ -874,6 +874,39 @@ raise SystemExit(factory.main())
         self.assertFalse(self.destination.exists())
         self.assertTrue(factory.reset_patch(path).is_file())
 
+    def test_unattended_release_proves_abandoned_reader_without_artifacts(self):
+        self.terminal.isatty = lambda: False
+        release = ("release-worktree", "--task", "fixture")
+        brief = self.state / "fixture.security.md"
+        factory.save(brief, "Review the fixture")
+        command = factory.codex_command(self.path, task="fixture", assignment_id="security", codex=sys.executable,
+            model="fixture", effort="high", cwd=str(self.destination), role="security")
+        request = dict(self.assignment["request"], command=command, role="security", inputs=self.record["inputs"],
+                       instructions_sha256=hashlib.sha256(brief.read_bytes()).hexdigest())
+        reader = dict(request=request, brief=str(brief), state="launching", result=None, native_collected=False,
+                      window_label="security-security-abcd1234", launch_checkout=go_cache.checkout_binding(
+                          self.destination, self.admin, self.record["admission"]["repository_identity"]))
+        self.attest(reader)
+        self.record["assignments"]["security"] = reader
+        factory.save(self.path, self.record)
+        self.assertIn("observed Rex process exit", self.cli(*release)[2])
+        rex = Mock()
+        rex.call.return_value = dict(session_id=self.record["session_id"], label=self.record["session_label"])
+        self.record = factory.abandon_launch(self.path, rex, assignment_id="security", reason="Rex rejected launch")
+        self.assertIn("requires verified delivery", self.cli(*release)[2])
+        _, delivered = self.delivery_fixture(self.destination)
+        for suffix in (".codex.json", ".codex.jsonl"):
+            with self.subTest(suffix=suffix):
+                artifact = brief.with_suffix(suffix)
+                factory.save(artifact, {})
+                self.assertIn("conflicts with the abandoned reader", self.cli(*release)[2])
+                self.assertFalse(self.release_intent.exists())
+                artifact.unlink()
+        code, output, error = self.cli(*release)
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["head"], delivered["head"])
+        self.assertFalse(self.destination.exists())
+
     def test_delivery_receipt_changed_before_unlock_preserves_checkout(self):
         path, _ = self.delivery_fixture(self.destination)
         marker = (self.admin / "locked").read_bytes()
@@ -919,6 +952,58 @@ raise SystemExit(factory.main())
         self.assertFalse(self.destination.exists())
         self.assertEqual(self.release_intent.read_bytes(), intent)
         self.assertEqual(json.loads(self.release_receipt.read_bytes())["checkout"], json.loads(intent)["checkout"])
+
+    def test_unlocked_release_preserves_ignored_file_and_reads_back_restored_marker(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        late = self.destination / "ignored-output"
+        (self.repo / ".git/info/exclude").write_text(late.name + "\n")
+        self.assertEqual(self.git("-C", str(self.destination), "check-ignore", late.name), late.name)
+        lock = self.admin / "locked"
+        marker = lock.read_bytes()
+        git = factory.provisioning_git
+
+        def change_after_git(repo, *args, **kwargs):
+            result = git(repo, *args, **kwargs)
+            if args[:2] == ("worktree", "unlock"):
+                late.write_bytes(b"retain ignored output")
+            if args[:2] == ("worktree", "lock") and replace_marker:
+                lock.write_bytes(b"another owner\n")
+            return result
+
+        for replace_marker in (False, True):
+            with self.subTest(replace_marker=replace_marker), patch.object(factory, "provisioning_git", change_after_git):
+                code, _, error = self.cli("release-worktree", "--task", "fixture")
+                self.assertEqual(code, 1)
+                self.assertIn("restored owner lock" if replace_marker else "uncommitted inputs", error)
+                self.assertEqual(late.read_bytes(), b"retain ignored output")
+                self.assertEqual(lock.read_bytes(), b"another owner\n" if replace_marker else marker)
+                self.assertTrue(self.release_intent.exists())
+                self.assertFalse(self.release_receipt.exists())
+                late.unlink()
+
+    def test_git_refuses_late_mode_change_with_filemode_disabled_and_non_c_locale(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        self.git("config", "core.fileMode", "false")
+        tool = self.destination / "tool"
+        marker = (self.admin / "locked").read_bytes()
+        run = subprocess.run
+
+        def change_at_removal(argv, **kwargs):
+            if argv[-3:-1] == ["worktree", "remove"]:
+                self.assertEqual(kwargs["env"]["LC_ALL"], "C")
+                tool.chmod(0o644)
+            return run(argv, **kwargs)
+
+        with patch.dict(os.environ, LC_ALL="fr_FR.UTF-8"), patch.object(subprocess, "run", change_at_removal):
+            code, _, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 1)
+        self.assertIn("modified or untracked files", error)
+        self.assertEqual(stat.S_IMODE(tool.stat().st_mode), 0o644)
+        self.assertEqual((self.admin / "locked").read_bytes(), marker)
+        self.assertTrue(self.release_intent.exists())
+        self.assertFalse(self.release_receipt.exists())
 
     def test_delivery_replays_original_approval_and_writer_contexts(self):
         path, delivered = self.delivery_fixture(self.destination)

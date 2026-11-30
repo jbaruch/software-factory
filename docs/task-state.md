@@ -445,8 +445,10 @@ linked Git admin lock, reconciles registered stores, checkout users and
 terminal receipts, and checks for active processes. For an originally bound
 checkout at the selected candidate, Factory replays the task's matching
 `delivered` receipt against the original approvals. The receipt binds the exact
-PR head even after a squash merge. With terminal worker evidence, an unheld
-task can then release unattended. An observed checkout or admin user blocks
+PR head even after a squash merge. An unheld task can then release unattended
+with terminal evidence for its workers. For an abandoned reader the owner
+verifies the original rejected launch and absence of a receipt and event stream.
+An observed checkout or admin user blocks
 removal. A missing cwd for an unrelated PID allows release to proceed.
 
 Other releases, including closed PR retirement and recovery based on a lost
@@ -474,12 +476,14 @@ Immediately before Git removal, the owner saves and reads back a private
 `phase: removing`, the branch and the checkout witness (paths, repository,
 owner marker, tip and four inode pairs). The owner uses `checkout` for an
 original binding and `observed_checkout` for the attended legacy observation.
-The owner rechecks the evidence, untracked and ignored files, and registration,
-unlocks its own marker and invokes ordinary `git worktree remove`. Git can
-still refuse a late edit. A direct writer can create an ignored file after
-Factory's last check for ignored files. On
-its dirty-worktree refusal, the owner restores its lock only after verifying
-the same unlocked checkout and registration. An interruption that leaves an
+The owner rechecks the evidence and registration, then unlocks its own marker.
+Immediately before non-forced Git removal, it checks the index, raw tracked
+bytes and modes, and extra paths including ignored files. Git also checks for
+late edits, executable-bit changes and untracked files. A direct writer can
+still create an ignored file after Factory's final check. On a pre-removal
+check failure or Git's dirty-worktree refusal, the owner verifies the same
+unlocked checkout and registration before restoring and reading back its marker.
+An interruption that leaves an
 unlocked checkout requires inspection of the intent, surviving files and
 registration before restoring the marker. A retry with an intact owner lock
 repeats the release checks and requires an exact match to the synced intent.

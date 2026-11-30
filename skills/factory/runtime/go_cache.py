@@ -17,6 +17,7 @@ import tempfile
 import time
 
 import factory
+import integration
 import release_evidence
 
 
@@ -472,6 +473,7 @@ def check_release_users(directory, owner, work, admin, witness, *, allow_deliver
     check_launch_stores(directory, admin)
     intervals = []
     user_records = {}
+    abandoned_reader = None
     for row, raw in records(directory):
         task = row["task"]
         repo = (row.get("admission") or {}).get("repository_identity")
@@ -496,6 +498,11 @@ def check_release_users(directory, owner, work, admin, witness, *, allow_deliver
             harness = factory.worker_hint(req["command"])
             receipt_path = directory / f"{task}.{name}.{harness}.json"
             reset = factory.reset_patch(receipt_path)
+            if (local and allow_delivered and assignment["state"] == "abandoned"
+                    and assignment["result"] is None and not os.path.lexists(reset)):
+                integration.verify_omitted_reader(name, checked, assignment)
+                abandoned_reader = f"{task}/{name}"
+                continue
             lost = (assignment.get("closed") or {}).get("state") == "lost"
             if local and harness and assignment["state"] == "launched" and (lost or os.path.lexists(reset)):
                 command = req["command"]
@@ -546,6 +553,8 @@ def check_release_users(directory, owner, work, admin, witness, *, allow_deliver
         if ("worktree_git_dir" in receipt or kind in factory.NATIVE_HARNESSES
                 or str(receipt.get("kind", "")).endswith("-execution")) and receipt_uses_checkout(receipt, work, admin):
             raise factory.FactoryError(f"Reconcile orphaned native receipt {path.name} before release")
+    if abandoned_reader and not delivered:
+        raise factory.FactoryError(f"{abandoned_reader}: releasing with an abandoned reader requires verified delivery")
     process_check(work, admin, owner["task"], intervals, release="delivered" if delivered else "attended")
     return user_records, delivered
 

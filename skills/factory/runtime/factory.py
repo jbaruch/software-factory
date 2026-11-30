@@ -1171,7 +1171,7 @@ def provisioning_git(repository, *args, output=None, timeout=30, pass_fds=()):
     """Metadata/index operations and raw blobs only; never checkout callbacks."""
     scope = GIT_EXECUTION.get()
     environment = git_environment() if scope is None else scope[1]
-    local = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0"}
+    local = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
     if any(environment.get(key) != value for key, value in local.items()):
         environment = {**environment, **local}
     prefix = [] if scope is None else scope[0]()
@@ -2072,7 +2072,7 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
         # Non-forced removal invokes Git status in the linked checkout. Use its
         # raw files and include late untracked files regardless of user settings.
         names = provisioning_git(destination, "config", "--null", "--name-only", "--list").split("\0")
-        status_flags = ["-c", "status.showUntrackedFiles=all"]
+        status_flags = ["-c", "status.showUntrackedFiles=all", "-c", "core.fileMode=true"]
         for key in names:
             if key.startswith("filter.") and key.endswith((".clean", ".process", ".required")):
                 status_flags.extend(["-c", key + ("=false" if key.endswith(".required") else "=")])
@@ -2097,9 +2097,6 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
             for user_path, saved in user_records.items():
                 if read_record_bytes(user_path, private=True) != saved:
                     raise FactoryError(f"Checkout evidence changed before release at {user_path}; inspect before retrying")
-            # Git status omits ignored files. Check them again before dropping the owner's lock.
-            if provisioning_git(destination, "ls-files", "--others", "--directory", "-z"):
-                raise FactoryError("Checkout gained untracked or ignored files; preserve the files before retrying")
             if (read_record_bytes(path, private=True) != raw or not os.path.samestat(os.fstat(fd), directory.lstat())
                     or provisioning_owned(record, item) != directory
                     or go_cache.checkout_binding(destination, directory, repo) != witness):
@@ -2114,16 +2111,21 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
             if go_cache.checkout_binding(destination, directory, repo) != unlocked:
                 raise FactoryError("Checkout changed during unlock; inspect the release intent and surviving endpoints")
             check_release_registration(record, unlocked)
+            removal_started = False
             try:
+                check_parent_index(destination, head)
+                check_tracked_bytes(destination, head, read_only=True)
+                removal_started = True
                 provisioning_git(repository, *status_flags, "worktree", "remove", str(destination), timeout=600, pass_fds=held)
             except FactoryError as exc:
-                # This Git cleanliness refusal precedes any deletion. Other failures can
-                # leave partial effects; preserve the intent and endpoints for inspection.
-                if (str(exc).endswith("contains modified or untracked files, use --force to delete it")
+                # Only the preflight and this specific Git refusal are known to precede deletion.
+                if ((not removal_started or str(exc).endswith("contains modified or untracked files, use --force to delete it"))
                         and go_cache.checkout_binding(destination, directory, repo) == unlocked):
                     check_release_registration(record, unlocked)
                     provisioning_git(repository, "worktree", "lock", "--reason", witness["marker"],
                                      str(destination), pass_fds=held)
+                    if go_cache.checkout_binding(destination, directory, repo) != witness:
+                        raise FactoryError("Cannot confirm the restored owner lock; inspect the release intent and surviving checkout") from exc
                 raise
             if go_cache.checkout_binding(destination, directory, repo) is not None:
                 raise FactoryError("Git removal left a checkout endpoint; inspect incomplete teardown")
