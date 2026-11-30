@@ -448,6 +448,15 @@ including new entrants and surviving descendants, through publication and readba
 An observed user blocks removal. If process ancestry or cwd coverage is incomplete,
 the operator must verify exclusion outside Factory before confirming the task
 at the terminal. The task and admin locks are held while the prompt waits.
+When `lsof` omits the cwd of a PID that still exists, Factory queries `ps`
+for that PID again. A single row matching the original PID and start time
+with zombie state clears the gap for that process.
+
+Provisioning creates ordinary host directories. A direct process can enter
+one after the last clean check, even while Factory holds every release lock.
+The same access remains possible after restart. Delivery receipts establish
+the delivered tip but grant no exclusive access to these directories.
+
 The owner checks the clean worktree, branch, marker and physical checkout,
 admin and pointer identities from provisioning. A completed pre-upgrade record
 without `checkout_inodes` uses the same attended command. The owner verifies

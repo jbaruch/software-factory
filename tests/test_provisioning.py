@@ -935,14 +935,30 @@ with patch.object(subprocess, "Popen", trace_remove), patch.object(go_cache, "pr
 
     def test_release_requires_independently_excluded_checkout_users(self):
         self.provision()
-        # The attended check still runs while another Factory operation holds the common inode.
-        with go_cache.inode_lock(self.repo / ".git"), patch.object(go_cache, "process_check", return_value={}), \
-                patch.object(sys, "stdin", StringIO("fixture\n")):
+        admin = factory.git_dir(self.destination)
+        cache = admin / "go-build"
+        cache.mkdir()
+        retained = cache / "direct-user"
+        retained.write_bytes(b"cache entry")
+        owner = self.path.read_bytes()
+
+        def enter_after_scan():
+            # The CLI holds the task and admin locks. Even with the execution and
+            # common locks also held, this ordinary child can enter and use both paths.
+            subprocess.run(["cp", retained, "late-edit"], cwd=self.destination, check=True, timeout=10)
+            return False
+
+        with factory.execution_lock(self.state), go_cache.inode_lock(self.repo / ".git"), \
+                patch.object(go_cache, "process_check", return_value={}), patch.object(sys, "stdin", StringIO("fixture\n")) as pipe, \
+                patch.object(pipe, "isatty", side_effect=enter_after_scan):
             code, _, error = self.cli("release-worktree", "--task", "fixture")
         self.assertEqual(code, 1)
         self.assertIn("attended exclusive maintenance window", error)
-        self.assertTrue((self.destination / "source.bin").is_file())
-        self.assertFalse(self.path.with_suffix(".worktree-release.json").exists())
+        self.assertEqual((self.destination / "late-edit").read_bytes(), b"cache entry")
+        self.assertEqual(retained.read_bytes(), b"cache entry")
+        self.assertEqual(self.path.read_bytes(), owner)
+        self.assertFalse(self.release_intent.exists())
+        self.assertFalse(self.release_receipt.exists())
 
     def test_invalid_recorded_identity_never_enters_attended_legacy_release(self):
         record = self.provision()
