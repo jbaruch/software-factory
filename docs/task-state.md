@@ -479,7 +479,8 @@ original binding and `observed_checkout` for the attended legacy observation.
 The owner rechecks the evidence and registration, then unlocks its own marker.
 For normal delivered release, Git moves the checkout to the unused sibling
 `.factory-release-<owner_token>`. The owner verifies the same four inode pairs,
-reciprocal Git pointers, branch and tip at the new path. It checks the index,
+reciprocal Git pointers, branch and tip at the new path. It checks again for
+observed users of the moved checkout and admin directory, then checks the index,
 raw tracked bytes and modes, and extra paths including ignored files before
 asking Git to remove the moved checkout without force. Git also checks for
 late edits, executable-bit changes and untracked files. A caller that creates

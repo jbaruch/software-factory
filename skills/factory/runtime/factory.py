@@ -2153,6 +2153,9 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
                     require_unused_release_path(repository, destination, directory)
                 removal_started = False
                 try:
+                    if delivered:
+                        # A process may have entered through the original path before the move.
+                        go_cache.process_check(target, directory, record["task"], [], release="delivered")
                     check_parent_index(target, head)
                     check_tracked_bytes(target, head, read_only=True)
                     if delivered:

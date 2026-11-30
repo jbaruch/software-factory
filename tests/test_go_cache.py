@@ -803,7 +803,8 @@ raise SystemExit(factory.main())
         for active in (self.destination / "library.go", self.admin / "HEAD", None):
             # The unrelated process has no cwd in lsof. Only its observed open file can block.
             listing = files + (b"f4\0tREG\0n" + os.fsencode(active) + b"\0\n" if active else b"")
-            with patch.object(go_cache, "inventory", side_effect=[(7, ps, b""), (8, listing, b"")]):
+            samples = [(7, ps, b""), (8, listing, b"")]
+            with patch.object(go_cache, "inventory", side_effect=samples if active else samples * 2):
                 code, output, error = self.cli("release-worktree", "--task", "fixture")
             if active:
                 self.assertEqual(code, 1)
@@ -818,6 +819,53 @@ raise SystemExit(factory.main())
         self.assertFalse(self.admin.exists())
         self.assertEqual(self.path.read_bytes(), owner)
         self.assertEqual(path.read_bytes(), receipt)
+
+    def test_unattended_release_relocks_checkout_when_moved_cwd_is_observed(self):
+        _, delivered = self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        self.observer.side_effect = self.process_check
+        item = self.record["provisioning"]
+        moved = self.root / (".factory-release-" + item["owner_token"])
+        marker = (self.admin / "locked").read_bytes()
+        ignored = self.destination / "ignored-output"
+        (self.repo / ".git/info/exclude").write_text(ignored.name + "\n")
+        self.assertEqual(self.git("-C", str(self.destination), "check-ignore", ignored.name), ignored.name)
+        payload = b"late output from a holder of the original inode"
+        ps = f"{os.getpid()} Sun Sep 13 12:00:00 2020 observer\n42 Sun Sep 13 12:00:00 2020 worker\n".encode()
+        files = f"p{os.getpid()}\0\nfcwd\0tDIR\0n/elsewhere\0\np42\0\n".encode()
+        holder = True
+
+        def inventory(command, _timeout):
+            if command[0] == "/bin/ps":
+                return 7, ps, b""
+            if holder and moved.is_dir():
+                self.assertFalse(self.destination.exists())
+                (moved / ignored.name).write_bytes(payload)
+                return 8, files + b"fcwd\0tDIR\0n" + os.fsencode(moved) + b"\0\n", b""
+            return 8, files, b""
+
+        release = ("release-worktree", "--task", "fixture")
+        with patch.object(go_cache, "inventory", side_effect=inventory):
+            code, output, error = self.cli(*release)
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("Process 42 has an open path", error)
+            self.assertEqual(ignored.read_bytes(), payload)
+            self.assertFalse(moved.exists())
+            self.assertEqual((self.admin / "gitdir").read_text(), str(self.destination / ".git") + "\n")
+            self.assertEqual((self.admin / "locked").read_bytes(), marker)
+            self.assertEqual(go_cache.checkout_inodes(self.destination, self.admin), item["checkout_inodes"])
+            self.assertFalse(self.release_receipt.exists())
+            intent = self.release_intent.read_bytes()
+            holder = False
+            ignored.unlink()
+            code, output, error = self.cli(*release)
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["head"], delivered["head"])
+        self.assertEqual(self.release_intent.read_bytes(), intent)
+        self.assertEqual(json.loads(self.release_receipt.read_bytes())["checkout"], json.loads(intent)["checkout"])
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(moved.exists())
+        self.assertFalse(self.admin.exists())
 
     def test_unattended_release_requires_exact_delivery_and_terminal_worker(self):
         self.terminal.isatty = lambda: False
