@@ -1876,13 +1876,22 @@ def check_deregistered(repository, destination, admin):
                                "and owner release receipt. Preserve the registration and retain dependent caches.")
 
 
+def require_unused_release_path(repository, path, admin):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        check_deregistered(repository, path, admin)
+        return
+    raise FactoryError(f"Release path {path} is occupied; preserve it for owner inspection")
+
+
 def check_release_registration(record, witness):
     """Match the observed branch, tip and lock to one linked worktree registration."""
     item = record["provisioning"]
     request = item["request"]
     marker = f'factory-{record["task"]}-{item["id"]}-{item["owner_token"]}'
     inventory = provisioning_git(record["admission"]["repository"], "worktree", "list", "--porcelain", "-z")
-    target = "worktree " + request["path"]
+    target = "worktree " + witness["cwd"]
     branch = "branch refs/heads/" + request["branch"]
     entries = [entry.split("\0") for entry in inventory.split("\0\0") if entry]
     matches = [fields for fields in entries if fields[0] == target or branch in fields]
@@ -2004,11 +2013,20 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
     repo = admission["repository_identity"]
     legacy = "checkout_inodes" not in item
     field = "observed_checkout" if legacy else "checkout"
+    moved = destination.with_name(".factory-release-" + item["owner_token"])
+    recovery = f"Inspect {destination}, {moved}, {directory} and {intent_path} before retrying."
+    pending_move = (not legacy and expected_head is None and os.path.lexists(intent_path)
+                    and not os.path.lexists(receipt_path))
+    if pending_move and not os.path.lexists(directory / "locked") and (
+            os.path.lexists(moved) or os.path.lexists(destination) and not os.path.lexists(directory)):
+        raise FactoryError(f"Owner release endpoints are ambiguous. {recovery}")
     if not os.path.lexists(destination):
         # The old admin inode is gone. Ordinary provisioning takes this line lock first;
         # our reverse acquisition under the task lock is nonblocking.
         with execution_lock(path.parent, task_line(record)), worktree_mutation_lock(admission["repository"], repo):
             check_repository(admission)
+            if pending_move:
+                require_unused_release_path(admission["repository"], moved, directory)
             if go_cache.checkout_binding(destination, directory, repo) is not None:
                 raise FactoryError("Checkout reappeared during release readback; inspect incomplete teardown")
             outcome = dict(task=record["task"], worktree=str(destination), branch=item["request"]["branch"],
@@ -2047,7 +2065,7 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
         if os.path.lexists(intent_path) and not os.path.lexists(directory / "locked"):
             raise FactoryError(f"Owner release was interrupted with an unlocked checkout at {destination}. "
                                f"Inspect {intent_path}, the surviving files and Git registration before restoring "
-                               "the original owner lock. Preserve both endpoints.")
+                               f"the original owner lock. {recovery}")
         provisioning_owned(record, item)
         witness = go_cache.checkout_binding(destination, directory, repo)
         if not witness:
@@ -2106,29 +2124,73 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
             # the task, admin or common directory lock while Git still mutates the checkout.
             held = (*lock_fds, fd, common_fd)
             repository = admission["repository"]
-            provisioning_git(repository, "worktree", "unlock", str(destination), pass_fds=held)
+            target = moved if delivered else destination
             unlocked = dict(witness, marker=None)
-            if go_cache.checkout_binding(destination, directory, repo) != unlocked:
-                raise FactoryError("Checkout changed during unlock; inspect the release intent and surviving endpoints")
-            check_release_registration(record, unlocked)
-            removal_started = False
+
+            def check_unlocked(at):
+                expected = dict(unlocked, cwd=str(at))
+                if go_cache.checkout_binding(at, directory, repo) != expected:
+                    raise FactoryError(f"Unlocked checkout binding changed. {recovery}")
+                check_release_registration(record, expected)
+
+            def check_removed():
+                if delivered:
+                    require_unused_release_path(repository, moved, directory)
+                    if os.path.lexists(destination):
+                        raise FactoryError(f"The original checkout path is occupied. {recovery}")
+                if go_cache.checkout_binding(destination, directory, repo) is not None:
+                    raise FactoryError("Git removal left a checkout endpoint; inspect incomplete teardown")
+
+            if delivered:
+                require_unused_release_path(repository, moved, directory)
+            provisioning_git(repository, "worktree", "unlock", str(destination), pass_fds=held)
+            check_unlocked(destination)
             try:
-                check_parent_index(destination, head)
-                check_tracked_bytes(destination, head, read_only=True)
-                removal_started = True
-                provisioning_git(repository, *status_flags, "worktree", "remove", str(destination), timeout=600, pass_fds=held)
-            except FactoryError as exc:
-                # Only the preflight and this specific Git refusal are known to precede deletion.
-                if ((not removal_started or str(exc).endswith("contains modified or untracked files, use --force to delete it"))
-                        and go_cache.checkout_binding(destination, directory, repo) == unlocked):
-                    check_release_registration(record, unlocked)
+                if delivered:
+                    require_unused_release_path(repository, moved, directory)
+                    provisioning_git(repository, "worktree", "move", str(destination), str(moved), pass_fds=held)
+                    check_unlocked(moved)
+                    require_unused_release_path(repository, destination, directory)
+                removal_started = False
+                try:
+                    check_parent_index(target, head)
+                    check_tracked_bytes(target, head, read_only=True)
+                    if delivered:
+                        check_unlocked(moved)
+                        require_unused_release_path(repository, destination, directory)
+                    removal_started = True
+                    provisioning_git(repository, *status_flags, "worktree", "remove", str(target), timeout=600, pass_fds=held)
+                except FactoryError as exc:
+                    # Only the preflight and this specific Git refusal are known to precede deletion.
+                    if removal_started and not str(exc).endswith("contains modified or untracked files, use --force to delete it"):
+                        raise
+                    check_unlocked(target)
+                    if delivered:
+                        require_unused_release_path(repository, destination, directory)
+                        # Git move can nest into or replace a directory that appears at the old
+                        # name. Return the directory exclusively, then restore the bound backlink.
+                        pointer_fd = os.open("gitdir", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                        with os.fdopen(pointer_fd, "r+b") as backlink:
+                            info = os.fstat(backlink.fileno())
+                            if ([info.st_dev, info.st_ino] != witness["inodes"][3]
+                                    or backlink.read() != os.fsencode(moved / ".git") + b"\n"):
+                                raise FactoryError(f"Moved checkout backlink changed at {directory}")
+                            rename_exclusive(moved, destination, fd, fd)  # Both paths are absolute.
+                            if go_cache.checkout_inodes(destination, directory) != witness["inodes"]:
+                                raise FactoryError(f"Checkout changed while restoring {destination}")
+                            backlink.seek(0)
+                            backlink.write(os.fsencode(destination / ".git") + b"\n")
+                            backlink.truncate()
+                        check_unlocked(destination)
                     provisioning_git(repository, "worktree", "lock", "--reason", witness["marker"],
                                      str(destination), pass_fds=held)
                     if go_cache.checkout_binding(destination, directory, repo) != witness:
                         raise FactoryError("Cannot confirm the restored owner lock; inspect the release intent and surviving checkout") from exc
+                    raise
+            except (FactoryError, OSError) as exc:
+                if delivered:
+                    raise FactoryError(f"{exc}. {recovery}") from exc
                 raise
-            if go_cache.checkout_binding(destination, directory, repo) is not None:
-                raise FactoryError("Git removal left a checkout endpoint; inspect incomplete teardown")
             receipt: dict[str, object] = dict(outcome, schema_version=3 if legacy else 2, at=time.time(),
                                               git_dir=str(directory), owner_token=item["owner_token"])
             receipt[field] = witness
@@ -2137,14 +2199,25 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
                     receipt["publication_alias"] = Path(stream.name).name
                     published = json.dumps(receipt, indent=2) + "\n"
                     stream.write(published)
+                    published_inode = os.fstat(stream.fileno())
+                    check_removed()
                 sync_parent(receipt_path)  # Persist removal of the temporary publication alias.
             except OSError as exc:
                 raise FactoryError(f"Git removed the worktree but receipt publication failed at {receipt_path}: {exc}. "
                                    "Inspect the owner store and retry release readback.") from exc
             _, readback = release_proof(receipt_path, record)
-            if (readback != published.encode() or read_record_bytes(path, private=True) != raw
-                    or go_cache.checkout_binding(destination, directory, repo) is not None):
+            if readback != published.encode() or read_record_bytes(path, private=True) != raw:
                 raise FactoryError(f"Release receipt readback differs at {receipt_path}; inspect the owner store")
+            try:
+                check_removed()
+            except (FactoryError, OSError):
+                # A replacement appeared across publication. Withdraw only this call's
+                # verified receipt while the owner still holds the publication locks.
+                if (delivered and (os.path.lexists(destination) or os.path.lexists(moved))
+                        and os.path.samestat(receipt_path.lstat(), published_inode)):
+                    receipt_path.unlink()
+                    sync_parent(receipt_path)
+                raise
             return outcome
 
 
@@ -2710,7 +2783,7 @@ def owned_scratch(info, identity):
             and (info.st_dev, info.st_ino) == (identity["st_dev"], identity["st_ino"]))
 
 
-def rename_scratch_exclusive(source, destination, src_fd, dst_fd):
+def rename_exclusive(source, destination, src_fd, dst_fd):
     libc = ctypes.CDLL(None, use_errno=True)
     src, dst = os.fsencode(source), os.fsencode(destination)
     if sys.platform == "darwin" and hasattr(libc, "renameatx_np"):
@@ -2718,7 +2791,7 @@ def rename_scratch_exclusive(source, destination, src_fd, dst_fd):
     elif sys.platform == "linux" and hasattr(libc, "renameat2"):
         result = libc.renameat2(src_fd, src, dst_fd, dst, 1)  # RENAME_NOREPLACE
     else:
-        raise OSError("Exclusive scratch rename unavailable")
+        raise OSError("Exclusive rename unavailable")
     if result:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), source)
@@ -2738,7 +2811,7 @@ def remove_scratch(directory, identity, fd):
 
     def claim_and_remove(parent, name, expected):
         # Claim across parents: a same-parent rename can move a Darwin mount.
-        rename_scratch_exclusive(name, held.name, parent, holder_fd)
+        rename_exclusive(name, held.name, parent, holder_fd)
         try:
             claimed = os.stat(held.name, dir_fd=holder_fd, follow_symlinks=False)
             if not os.path.samestat(expected, claimed) or claimed.st_uid != expected.st_uid:
@@ -2749,7 +2822,7 @@ def remove_scratch(directory, identity, fd):
                 os.unlink(held.name, dir_fd=holder_fd)
         except OSError:
             try:
-                rename_scratch_exclusive(held.name, name, holder_fd, parent)
+                rename_exclusive(held.name, name, holder_fd, parent)
             except OSError as exc:
                 raise OSError(f"Inspect the preserved entry at {held}: {exc}") from exc
             raise

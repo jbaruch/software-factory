@@ -116,7 +116,7 @@ execution and task locks. Launch intent and cache cleanup also synchronize on
 the linked Git admin directory inode across lines. Before saving intent for a
 provisioned tree, the launcher identifies its state store on that inode's directory.
 Owner release holds the admin lock through final readback. Each Factory worktree
-add or remove inherits an exclusive lock on the Git common directory inode.
+add, move or remove inherits an exclusive lock on the Git common directory inode.
 The owner holds that same lock continuously through Git exit, endpoint and
 deregistration verification, receipt publication and directory sync, and final
 receipt, owner record and endpoint readback. The removal child also inherits the
@@ -128,9 +128,11 @@ missing endpoints. It can record an absence observation without attributing
 removal or reserving either path across lines or stores. Release retains the branch.
 For an originally bound checkout at its recorded delivered tip, release replays
 the delivery evidence and checks for observed users. Other releases require
-attended exclusion through readback. Git performs its ordinary cleanliness
-check after the owner unlocks its worktree. Provisioning and native launch supply the
-original physical bindings for full retirement. An additional launch store
+attended exclusion through readback. For normal delivered release, Git moves the
+checkout to an owner-token sibling before the final binding and cleanliness
+checks and non-forced removal. New files at the original path survive removal.
+Provisioning and native launch supply the original physical bindings for full
+retirement. An additional launch store
 makes the selected store insufficient for full retirement or release.
 
 The hourly host job can select Go-native aging for a verified private local

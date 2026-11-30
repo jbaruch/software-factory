@@ -932,8 +932,9 @@ raise SystemExit(factory.main())
         def write_before_git(repo, *args, **kwargs):
             if args[-3:-1] == ("worktree", "remove"):
                 self.assertFalse((self.admin / "locked").exists())
-                late.write_text("keep this work")
-                os.utime(self.destination / "source.bin", (self.at, self.at))
+                target = Path(args[-1])
+                (target / late.name).write_text("keep this work")
+                os.utime(target / "source.bin", (self.at, self.at))
             return git(repo, *args, **kwargs)
 
         release = ("release-worktree", "--task", "fixture")
@@ -982,6 +983,126 @@ raise SystemExit(factory.main())
                 self.assertFalse(self.release_receipt.exists())
                 late.unlink()
 
+    def test_ignored_file_at_original_remove_call_survives_without_receipt(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        ignored = self.destination / "ignored-output"
+        (self.repo / ".git/info/exclude").write_text(ignored.name + "\n")
+        self.assertEqual(self.git("-C", str(self.destination), "check-ignore", ignored.name), ignored.name)
+        item = self.record["provisioning"]
+        moved = self.root / (".factory-release-" + item["owner_token"])
+        run = subprocess.run
+        observed = []
+
+        def write_at_removal(argv, **kwargs):
+            if argv[-3:-1] == ["worktree", "remove"]:
+                target = Path(argv[-1])
+                observed.append((target, go_cache.checkout_inodes(target, self.admin), (self.admin / "gitdir").read_text()))
+                self.destination.mkdir(exist_ok=True)
+                ignored.write_bytes(b"new caller's output")
+            return run(argv, **kwargs)
+
+        release = ("release-worktree", "--task", "fixture")
+        with patch.object(subprocess, "run", write_at_removal):
+            code, output, error = self.cli(*release)
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn(str(moved), error)
+        self.assertEqual(observed, [(moved, item["checkout_inodes"], str(moved / ".git") + "\n")])
+        self.assertFalse(moved.exists())
+        self.assertFalse(self.admin.exists())
+        self.assertEqual(self.cli(*release)[0], 1)
+        self.assertEqual(ignored.read_bytes(), b"new caller's output")
+        self.assertEqual(self.git("rev-parse", item["request"]["branch"]), self.record["inputs"]["candidate"])
+        self.assertEqual(json.loads(self.release_intent.read_bytes())["phase"], "removing")
+        self.assertFalse(self.release_receipt.exists())
+
+    def test_replacement_during_delivered_receipt_readback_retains_only_intent(self):
+        self.delivery_fixture(self.destination)
+        read_proof = factory.release_proof
+
+        def replace_at_readback(*args):
+            self.destination.mkdir()
+            (self.destination / "new-file").write_bytes(b"keep")
+            return read_proof(*args)
+
+        with patch.object(factory, "release_proof", replace_at_readback):
+            code, output, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn(str(self.destination), error)
+        self.assertEqual((self.destination / "new-file").read_bytes(), b"keep")
+        self.assertTrue(self.release_intent.exists())
+        self.assertFalse(self.release_receipt.exists())
+
+    def test_interrupted_move_and_occupied_target_preserve_release_evidence(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        moved = self.root / (".factory-release-" + self.record["provisioning"]["owner_token"])
+        marker = (self.admin / "locked").read_bytes()
+        moved.symlink_to(self.root / "missing")
+        release = ("release-worktree", "--task", "fixture")
+        code, _, error = self.cli(*release)
+        self.assertEqual(code, 1)
+        self.assertIn(str(moved), error)
+        self.assertTrue(moved.is_symlink())
+        self.assertEqual((self.admin / "locked").read_bytes(), marker)
+        intent = self.release_intent.read_bytes()
+        moved.unlink()
+        git = factory.provisioning_git
+
+        def interrupt(repo, *args, **kwargs):
+            result = git(repo, *args, **kwargs)
+            if args[:2] == ("worktree", "move"):
+                raise KeyboardInterrupt
+            return result
+
+        with patch.object(factory, "provisioning_git", interrupt), self.assertRaises(KeyboardInterrupt):
+            self.cli(*release)
+        self.assertFalse(self.destination.exists())
+        for occupied in (False, True):
+            with self.subTest(occupied=occupied):
+                if occupied:
+                    self.destination.mkdir()
+                    (self.destination / "replacement").write_bytes(b"keep")
+                code, output, error = self.cli(*release)
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn(str(moved), error)
+                self.assertEqual((self.admin / "gitdir").read_text(), str(moved / ".git") + "\n")
+                self.assertEqual((moved / "library.go").read_text(), "package library\nconst Number = 4\n")
+                self.assertEqual(self.release_intent.read_bytes(), intent)
+                self.assertFalse(self.release_receipt.exists())
+        self.assertEqual((self.destination / "replacement").read_bytes(), b"keep")
+
+    def test_dirty_move_refuses_to_restore_over_a_replacement(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        git = factory.provisioning_git
+        rename = factory.rename_exclusive
+        moved = self.root / (".factory-release-" + self.record["provisioning"]["owner_token"])
+
+        def edit_before_move(repo, *args, **kwargs):
+            if args[:2] == ("worktree", "move"):
+                (self.destination / "late-file").write_bytes(b"keep edit")
+            return git(repo, *args, **kwargs)
+
+        def occupy_before_restore(*args):
+            self.destination.mkdir()
+            replacement.append(self.destination.stat().st_ino)
+            return rename(*args)
+
+        replacement = []
+        with patch.object(factory, "provisioning_git", edit_before_move), patch.object(
+                factory, "rename_exclusive", occupy_before_restore):
+            code, output, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn(str(moved), error)
+        self.assertEqual(replacement, [self.destination.stat().st_ino])
+        self.assertEqual(list(self.destination.iterdir()), [])
+        self.assertEqual((moved / "late-file").read_bytes(), b"keep edit")
+        self.assertEqual((self.admin / "gitdir").read_text(), str(moved / ".git") + "\n")
+        self.assertFalse((self.admin / "locked").exists())
+        self.assertTrue(self.release_intent.exists())
+        self.assertFalse(self.release_receipt.exists())
+
     def test_git_refuses_late_mode_change_with_filemode_disabled_and_non_c_locale(self):
         self.delivery_fixture(self.destination)
         self.terminal.isatty = lambda: False
@@ -993,7 +1114,7 @@ raise SystemExit(factory.main())
         def change_at_removal(argv, **kwargs):
             if argv[-3:-1] == ["worktree", "remove"]:
                 self.assertEqual(kwargs["env"]["LC_ALL"], "C")
-                tool.chmod(0o644)
+                (Path(argv[-1]) / tool.name).chmod(0o644)
             return run(argv, **kwargs)
 
         with patch.dict(os.environ, LC_ALL="fr_FR.UTF-8"), patch.object(subprocess, "run", change_at_removal):

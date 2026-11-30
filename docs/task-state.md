@@ -477,16 +477,26 @@ Immediately before Git removal, the owner saves and reads back a private
 owner marker, tip and four inode pairs). The owner uses `checkout` for an
 original binding and `observed_checkout` for the attended legacy observation.
 The owner rechecks the evidence and registration, then unlocks its own marker.
-Immediately before non-forced Git removal, it checks the index, raw tracked
-bytes and modes, and extra paths including ignored files. Git also checks for
-late edits, executable-bit changes and untracked files. A direct writer can
-still create an ignored file after Factory's final check. On a pre-removal
-check failure or Git's dirty-worktree refusal, the owner verifies the same
-unlocked checkout and registration before restoring and reading back its marker.
-An interruption that leaves an
-unlocked checkout requires inspection of the intent, surviving files and
-registration before restoring the marker. A retry with an intact owner lock
-repeats the release checks and requires an exact match to the synced intent.
+For normal delivered release, Git moves the checkout to the unused sibling
+`.factory-release-<owner_token>`. The owner verifies the same four inode pairs,
+reciprocal Git pointers, branch and tip at the new path. It checks the index,
+raw tracked bytes and modes, and extra paths including ignored files before
+asking Git to remove the moved checkout without force. Git also checks for
+late edits, executable-bit changes and untracked files. A caller that creates
+files at the original path keeps them. Deliberate writes at the moved path
+remain possible.
+
+On preflight failure or Git's dirty-worktree refusal, the owner verifies the
+unlocked checkout and registration. It returns the moved checkout exclusively
+to a vacant original path, restores the reciprocal pointer and verifies the
+original binding before restoring its marker. Attended releases check and
+restore the marker in place. An occupied path or interrupted move requires
+inspection of the original path, its owner-token sibling, the admin directory
+and the saved intent. Release requires both checkout paths to be absent and
+deregistered before publishing a delivered removal receipt. If a replacement
+appears during final readback, the owner withdraws its freshly published receipt.
+A retry with an intact owner lock repeats the release checks and requires an
+exact match to the synced intent.
 If saving the intent or syncing its directory fails, Git removal does not start.
 Restore owner-store access or free space, preserve any visible intent and both
 endpoints, and retry the identical release.
