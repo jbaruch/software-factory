@@ -1876,8 +1876,8 @@ def check_deregistered(repository, destination, admin):
                                "and owner release receipt. Preserve the registration and retain dependent caches.")
 
 
-def check_legacy_registration(record, witness):
-    """Match the attended observation to one currently registered, owner-locked checkout."""
+def check_release_registration(record, witness):
+    """Match the observed branch, tip and lock to one linked worktree registration."""
     item = record["provisioning"]
     request = item["request"]
     marker = f'factory-{record["task"]}-{item["id"]}-{item["owner_token"]}'
@@ -1886,9 +1886,11 @@ def check_legacy_registration(record, witness):
     branch = "branch refs/heads/" + request["branch"]
     entries = [entry.split("\0") for entry in inventory.split("\0\0") if entry]
     matches = [fields for fields in entries if fields[0] == target or branch in fields]
-    expected = [target, "HEAD " + witness["head"], branch, "locked " + marker]
-    if witness["marker"] != marker or matches != [expected] or entries[0] == expected:
-        raise FactoryError("Cannot confirm the current legacy owner registration. Preserve the checkout, "
+    expected = [target, "HEAD " + witness["head"], branch]
+    if witness["marker"] is not None:
+        expected.append("locked " + marker)
+    if witness["marker"] not in (None, marker) or matches != [expected] or entries[0] == expected:
+        raise FactoryError("Cannot confirm the current owner registration. Preserve the checkout, "
                            "branch and dependent caches for owner inspection.")
 
 
@@ -2042,39 +2044,45 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
     with go_cache.inode_lock(directory) as fd:
         if os.path.lexists(receipt_path):
             raise FactoryError("Inspect the existing owner release receipt before removing a surviving worktree")
+        if os.path.lexists(intent_path) and not os.path.lexists(directory / "locked"):
+            raise FactoryError(f"Owner release was interrupted with an unlocked checkout at {destination}. "
+                               f"Inspect {intent_path}, the surviving files and Git registration before restoring "
+                               "the original owner lock. Preserve both endpoints.")
         provisioning_owned(record, item)
         witness = go_cache.checkout_binding(destination, directory, repo)
         if not witness:
             raise FactoryError("Missing current checkout. Preserve the registration and inspect the owner record.")
         if legacy:
-            check_legacy_registration(record, witness)
+            check_release_registration(record, witness)
         elif not original_checkout(item, witness):
             raise FactoryError("Invalid or changed original provisioning identity. Preserve the checkout for inspection.")
         head = witness["head"]
         if expected_head is not None and head != expected_head:
             raise FactoryError("Provisioned checkout head differs from the approved retirement head; retain the change")
-        user_records = go_cache.check_release_users(path.parent, record, destination, directory, witness)
+        user_records, delivered = go_cache.check_release_users(
+            path.parent, record, destination, directory, witness,
+            allow_delivered=(not legacy and expected_head is None and record["hold"] is None
+                             and head == record["inputs"]["candidate"]))
         if legacy:
             print(f"Legacy provisioning never recorded checkout_inodes. Confirm Git removal of the current "
                   f"owner-registered checkout {destination} and its admin directory {directory} "
                   f"on {item['request']['branch']}. Dependent caches stay retained.", file=sys.stderr)
-        go_cache.confirm_window(record["task"])
+        if not delivered:
+            go_cache.confirm_window(record["task"])
+        # Non-forced removal invokes Git status in the linked checkout. Use its
+        # raw files and include late untracked files regardless of user settings.
+        names = provisioning_git(destination, "config", "--null", "--name-only", "--list").split("\0")
+        status_flags = ["-c", "status.showUntrackedFiles=all"]
+        for key in names:
+            if key.startswith("filter.") and key.endswith((".clean", ".process", ".required")):
+                status_flags.extend(["-c", key + ("=false" if key.endswith(".required") else "=")])
         check_checkout(admission["repository"], str(destination), head, expected_identity=repo,
                        expected_git_dir=directory, read_only=True)
-        check_legacy_registration(record, witness)
-        for user_path, saved in user_records.items():
-            if read_record_bytes(user_path, private=True) != saved:
-                raise FactoryError(f"Checkout user changed before release at {user_path}; inspect before retrying")
-        if (read_record_bytes(path, private=True) != raw or not os.path.samestat(os.fstat(fd), directory.lstat())
-                or provisioning_owned(record, item) != directory
-                or go_cache.checkout_binding(destination, directory, repo) != witness):
-            raise FactoryError("Checkout changed during release; inspect ownership before retrying")
-        if provisioning_git(destination, "symbolic-ref", "HEAD").strip() != "refs/heads/" + item["request"]["branch"]:
-            raise FactoryError("Restore the original provisioned branch before release")
         outcome = dict(task=record["task"], worktree=str(destination), branch=item["request"]["branch"],
                        head=head, already_released=False)
         intent = {"schema_version": 1, "branch": outcome["branch"], "phase": "removing", field: witness}
         with worktree_mutation_lock(admission["repository"], repo) as common_fd:
+            check_release_registration(record, witness)
             try:
                 if os.path.lexists(intent_path):
                     sync_parent(intent_path)
@@ -2086,10 +2094,37 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
                                    "visible intent and both endpoints, and retry the identical release.") from exc
             if read_release_intent(intent_path, record) != intent:
                 raise FactoryError("Release intent differs from the current checkout; preserve both endpoints")
+            for user_path, saved in user_records.items():
+                if read_record_bytes(user_path, private=True) != saved:
+                    raise FactoryError(f"Checkout evidence changed before release at {user_path}; inspect before retrying")
+            # Git status omits ignored files. Check them again before dropping the owner's lock.
+            if provisioning_git(destination, "ls-files", "--others", "--directory", "-z"):
+                raise FactoryError("Checkout gained untracked or ignored files; preserve the files before retrying")
+            if (read_record_bytes(path, private=True) != raw or not os.path.samestat(os.fstat(fd), directory.lstat())
+                    or provisioning_owned(record, item) != directory
+                    or go_cache.checkout_binding(destination, directory, repo) != witness):
+                raise FactoryError("Checkout changed during release; inspect ownership before retrying")
+            check_release_registration(record, witness)
             # Pass the held descriptions, not new opens, so parent death cannot drop
             # the task, admin or common directory lock while Git still mutates the checkout.
-            provisioning_git(admission["repository"], "worktree", "remove", "--force", "--force", str(destination),
-                             timeout=600, pass_fds=(*lock_fds, fd, common_fd))
+            held = (*lock_fds, fd, common_fd)
+            repository = admission["repository"]
+            provisioning_git(repository, "worktree", "unlock", str(destination), pass_fds=held)
+            unlocked = dict(witness, marker=None)
+            if go_cache.checkout_binding(destination, directory, repo) != unlocked:
+                raise FactoryError("Checkout changed during unlock; inspect the release intent and surviving endpoints")
+            check_release_registration(record, unlocked)
+            try:
+                provisioning_git(repository, *status_flags, "worktree", "remove", str(destination), timeout=600, pass_fds=held)
+            except FactoryError as exc:
+                # This Git cleanliness refusal precedes any deletion. Other failures can
+                # leave partial effects; preserve the intent and endpoints for inspection.
+                if (str(exc).endswith("contains modified or untracked files, use --force to delete it")
+                        and go_cache.checkout_binding(destination, directory, repo) == unlocked):
+                    check_release_registration(record, unlocked)
+                    provisioning_git(repository, "worktree", "lock", "--reason", witness["marker"],
+                                     str(destination), pass_fds=held)
+                raise
             if go_cache.checkout_binding(destination, directory, repo) is not None:
                 raise FactoryError("Git removal left a checkout endpoint; inspect incomplete teardown")
             receipt: dict[str, object] = dict(outcome, schema_version=3 if legacy else 2, at=time.time(),

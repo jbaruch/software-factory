@@ -791,6 +791,135 @@ raise SystemExit(factory.main())
         self.assertEqual(self.inspect(True)["decision"], "cleaned")
         self.assertEqual(self.protected(), before)
 
+    def test_unattended_release_replays_squash_delivery_and_rejects_observed_use(self):
+        path, delivered = self.delivery_fixture(self.destination)
+        self.assertNotEqual(delivered["merge_commit"], delivered["head"])
+        self.terminal.isatty = lambda: False
+        self.observer.side_effect = self.process_check
+        ps = f"{os.getpid()} Sun Sep 13 12:00:00 2020 observer\n42 Sun Sep 13 12:00:00 2020 worker\n".encode()
+        files = f"p{os.getpid()}\0\nfcwd\0tDIR\0n/elsewhere\0\np42\0\n".encode()
+        receipt = path.read_bytes()
+        owner = self.path.read_bytes()
+        for active in (self.destination / "library.go", self.admin / "HEAD", None):
+            # The unrelated process has no cwd in lsof. Only its observed open file can block.
+            listing = files + (b"f4\0tREG\0n" + os.fsencode(active) + b"\0\n" if active else b"")
+            with patch.object(go_cache, "inventory", side_effect=[(7, ps, b""), (8, listing, b"")]):
+                code, output, error = self.cli("release-worktree", "--task", "fixture")
+            if active:
+                self.assertEqual(code, 1)
+                self.assertIn("Process 42 has an open path", error)
+                self.assertTrue(self.destination.is_dir())
+                self.assertFalse(self.release_intent.exists())
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["head"], delivered["head"])
+        self.assertEqual(self.git("rev-parse", self.record["provisioning"]["request"]["branch"]), delivered["head"])
+        self.assertEqual(json.loads(self.release_receipt.read_bytes())["checkout"]["head"], delivered["head"])
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(self.admin.exists())
+        self.assertEqual(self.path.read_bytes(), owner)
+        self.assertEqual(path.read_bytes(), receipt)
+
+    def test_unattended_release_requires_exact_delivery_and_terminal_worker(self):
+        self.terminal.isatty = lambda: False
+        release = ("release-worktree", "--task", "fixture")
+        self.assertIn("attended", self.cli(*release)[2])
+        path, delivered = self.delivery_fixture(self.destination)
+        factory.save(path, {**delivered, "approvals": {}})
+        self.assertIn("damaged `delivered` receipt", self.cli(*release)[2])
+        factory.save(path, delivered)
+        (self.repo / ".git/info/exclude").write_text("ignored-output\n")
+        ignored = self.destination / "ignored-output"
+        ignored.write_text("preserve")
+        self.assertEqual(self.git("-C", str(self.destination), "check-ignore", ignored.name), ignored.name)
+        self.assertIn("uncommitted inputs", self.cli(*release)[2])
+        self.assertEqual(ignored.read_text(), "preserve")
+        ignored.unlink()
+        original = self.record["provisioning"].pop("checkout_inodes")
+        factory.save(self.path, self.record)
+        self.assertIn("attended", self.cli(*release)[2])
+        self.record["provisioning"]["checkout_inodes"] = original
+        assignment = self.record["assignments"]["writer"]
+        closed = assignment.pop("closed")
+        factory.save(self.path, self.record)
+        self.assertIn("observed Rex process exit", self.cli(*release)[2])
+        assignment["closed"] = closed
+        factory.save(self.path, self.record)
+        self.git("-C", str(self.destination), "commit", "--allow-empty", "-qm", "Undelivered work")
+        self.assertIn("attended", self.cli(*release)[2])
+        self.assertTrue(self.destination.is_dir())
+        self.assertFalse(self.release_intent.exists())
+        self.assertFalse(self.release_receipt.exists())
+
+    def test_unattended_release_checks_a_reset_workers_terminal_receipt(self):
+        _, delivered = self.delivery_fixture(self.destination)
+        self.reader_fixture("security", self.destination)
+        prior = self.record["assignments"]["security"]
+        prior.update(native_collected=False, result=None)
+        prior["closed"] = dict(prior["closed"], state="failed", exit={"exit_code": 1})
+        factory.save(self.path, self.record)
+        path = self.state / "fixture.security.codex.json"
+        native = json.loads(path.read_bytes())
+        factory.save(factory.reset_patch(path), "Previously saved edits")
+        self.terminal.isatty = lambda: False
+        release = ("release-worktree", "--task", "fixture")
+        factory.save(path, {**native, "state": "starting", "exit_code": None, "report": None})
+        self.assertIn("attended", self.cli(*release)[2])
+        self.assertFalse(self.release_intent.exists())
+        factory.save(path, {**native, "state": "failed", "exit_code": 1, "report": None})
+        # Delivery replay is covered separately. Use its verified result to test reset handling.
+        with patch.object(release_evidence, "delivered_receipt", return_value={"receipt": delivered}):
+            code, output, error = self.cli(*release)
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["head"], self.record["inputs"]["candidate"])
+        self.assertFalse(self.destination.exists())
+        self.assertTrue(factory.reset_patch(path).is_file())
+
+    def test_delivery_receipt_changed_before_unlock_preserves_checkout(self):
+        path, _ = self.delivery_fixture(self.destination)
+        marker = (self.admin / "locked").read_bytes()
+        receipt = path.read_bytes()
+        self.observer.side_effect = lambda *args, **kwargs: path.write_bytes(receipt + b" ")
+        code, _, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual(code, 1)
+        self.assertIn(f"Checkout evidence changed before release at {path}", error)
+        self.assertEqual((self.admin / "locked").read_bytes(), marker)
+        self.assertTrue(self.destination.is_dir())
+        self.assertFalse(self.release_receipt.exists())
+
+    def test_nonforce_release_preserves_late_file_and_retries_with_owner_lock(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        late = self.destination / "late-edit"
+        marker = (self.admin / "locked").read_bytes()
+        self.git("config", "status.showUntrackedFiles", "no")
+        callback = self.root / "filter-ran"
+        self.git("config", "filter.fixture.clean", f"tee '{callback}'")
+        git = factory.provisioning_git
+
+        def write_before_git(repo, *args, **kwargs):
+            if args[-3:-1] == ("worktree", "remove"):
+                self.assertFalse((self.admin / "locked").exists())
+                late.write_text("keep this work")
+                os.utime(self.destination / "source.bin", (self.at, self.at))
+            return git(repo, *args, **kwargs)
+
+        release = ("release-worktree", "--task", "fixture")
+        with patch.object(factory, "provisioning_git", write_before_git):
+            code, _, error = self.cli(*release)
+        self.assertEqual(code, 1)
+        self.assertIn("modified or untracked files", error)
+        self.assertFalse(callback.exists())
+        self.assertEqual(late.read_text(), "keep this work")
+        self.assertEqual((self.admin / "locked").read_bytes(), marker)
+        intent = self.release_intent.read_bytes()
+        self.assertFalse(self.release_receipt.exists())
+        late.unlink()
+        code, _, error = self.cli(*release)
+        self.assertEqual(code, 0, error)
+        self.assertFalse(self.destination.exists())
+        self.assertEqual(self.release_intent.read_bytes(), intent)
+        self.assertEqual(json.loads(self.release_receipt.read_bytes())["checkout"], json.loads(intent)["checkout"])
+
     def test_delivery_replays_original_approval_and_writer_contexts(self):
         path, delivered = self.delivery_fixture(self.destination)
         qa = self.state / "fixture.qa.codex.json"
@@ -849,7 +978,8 @@ raise SystemExit(factory.main())
         owner_bytes = self.path.read_bytes()
         witness = go_cache.checkout_binding(self.destination, self.admin, self.record["admission"]["repository_identity"])
         with go_cache.inode_lock(self.admin):
-            users = go_cache.check_release_users(self.state, self.record, self.destination, self.admin, witness)
+            users, _ = go_cache.check_release_users(self.state, self.record, self.destination, self.admin, witness,
+                                                     allow_delivered=False)
         receipt = self.state / "fixture.qa.codex.json"
         self.assertEqual(users[receipt], receipt.read_bytes())
         self.assertIn("missing original reader worktree ownership", self.inspect()["reason"])
@@ -1451,6 +1581,12 @@ raise SystemExit(factory.main())
                            "events": str(path.with_suffix(".jsonl")), "exit_code": 1})
         row = self.inspect()
         self.assertEqual((row["decision"], row["attempts"]), ("eligible", 2))
+        prior["native_launch"]["runtime"] = "1" * 64
+        with self.assertRaisesRegex(factory.FactoryError, "worker of this runtime"):
+            go_cache.terminal_attempt(self.record, self.state, self.destination, self.admin, "earlier", prior)
+        go_cache.terminal_attempt(self.record, self.state, self.destination, self.admin, "earlier", prior,
+                                  release_replay=True)
+        self.attest(prior)
         path.unlink()
         self.assertIn(path.name, self.inspect(True)["reason"])
 
@@ -1638,6 +1774,23 @@ raise SystemExit(factory.main())
 
 
 class ActivityObservation(unittest.TestCase):
+    def test_reused_darwin_pid_requires_a_later_start_on_the_same_boot(self):
+        scope = "darwin:fixture"
+        identity = {"pid": 42, "scope": scope, "start_time": 1599998400000001}
+        current = b"42 Sun Sep 13 12:00:01 2020\n"
+        for listing, warnings, saved, expected in (
+            (current, b"", identity, True),
+            (current.replace(b"42 ", b"43 "), b"", identity, False),
+            (current.replace(b"00:01 ", b"00:00 "), b"", identity, False),
+            (current, b"", dict(identity, scope="different boot"), False),
+            (current, b"", dict(identity, start_time=None), False),
+            (current, b"incomplete", identity, False),
+        ):
+            with self.subTest(listing=listing, warnings=warnings, saved=saved), \
+                    patch.object(sys, "platform", "darwin"), \
+                    patch.object(go_cache, "inventory", return_value=(7, listing, warnings)):
+                self.assertEqual(go_cache.newer_darwin_pid(saved, scope), expected)
+
     def test_native_aging_refuses_a_remote_primary_mount(self):
         repo = Path("/fixture/repo")
         table = "server:/home on / (nfs)\n"
@@ -1682,7 +1835,7 @@ class ActivityObservation(unittest.TestCase):
                         self.assertRaisesRegex(factory.FactoryError, "working directory of process 42"):
                     go_cache.process_check(work, admin, "example", intervals)
             with observations(identity + b" S"), patch.object(sys, "stderr", StringIO()) as diagnostic:
-                go_cache.process_check(work, admin, "example", intervals, attended_release=True)
+                go_cache.process_check(work, admin, "example", intervals, release="attended")
                 self.assertIn("requires independent exclusion", diagnostic.getvalue())
             with patch.object(go_cache, "inventory", side_effect=[
                     (7, ps, b""), (8, listing, b""), factory.FactoryError("ps failed")]), \

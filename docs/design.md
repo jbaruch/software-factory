@@ -126,8 +126,10 @@ private intent beside the original completion receipt. Recovery holds the owner
 line and Git common directory locks while reconciling
 missing endpoints. It can record an absence observation without attributing
 removal or reserving either path across lines or stores. Release retains the branch.
-Direct checkout and cache users require independent
-exclusion through release readback. Provisioning and native launch supply the
+For an originally bound checkout at its recorded delivered tip, release replays
+the delivery evidence and checks for observed users. Other releases require
+attended exclusion through readback. Git performs its ordinary cleanliness
+check after the owner unlocks its worktree. Provisioning and native launch supply the
 original physical bindings for full retirement. An additional launch store
 makes the selected store insufficient for full retirement or release.
 

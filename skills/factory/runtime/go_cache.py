@@ -235,7 +235,27 @@ def checkout_binding(cwd, admin, repository_identity, *, work_device=None) -> di
     return dict(cwd=str(cwd), git_dir=str(admin), repository=repository_identity, head=head, marker=marker, inodes=inodes)
 
 
-def terminal_attempt(record, directory, work, admin, name, assignment, *, ordinary_release=False):
+def newer_darwin_pid(identity, scope):
+    """A same-boot PID whose current birth follows the recorded birth is not that worker."""
+    if (sys.platform != "darwin" or not isinstance(identity, dict) or identity.get("scope") != scope
+            or type(identity.get("pid")) is not int or not 1 <= identity["pid"] <= 2**31 - 1
+            or type(identity.get("start_time")) is not int or identity["start_time"] <= 0):
+        return False
+    pid = str(identity["pid"])
+    try:
+        _, listing, diagnostics = inventory(["/bin/ps", "-p", pid, "-o", "pid=,lstart="], 10)
+        rows = listing.decode("ascii").splitlines()
+        fields = rows[0].split() if len(rows) == 1 else []
+        if diagnostics or len(fields) != 6 or fields[0] != pid:
+            return False
+        seconds = calendar.timegm(time.strptime(" ".join(fields[1:]), "%a %b %d %H:%M:%S %Y"))
+    except (factory.FactoryError, OSError, subprocess.TimeoutExpired, ValueError):
+        return False
+    # ps truncates to seconds. A later whole second proves a different occupant.
+    return seconds * 1_000_000 > identity["start_time"]
+
+
+def terminal_attempt(record, directory, work, admin, name, assignment, *, ordinary_release=False, release_replay=False):
     reader = None
     job = record["task"] + "/" + name
     req = assignment["request"]
@@ -251,7 +271,9 @@ def terminal_attempt(record, directory, work, admin, name, assignment, *, ordina
         raise factory.FactoryError(f"{job}: native assignment or exact worktree is ambiguous")
     parser = importlib.import_module(harness + "_worker").parser()
     parser.allow_abbrev = False
-    args = factory.evidence_worker_args(harness, parser, name, record, assignment, replay=assignment.get("native_collected") is True)
+    replay = (assignment.get("native_collected") is True
+              or release_replay and closed["state"] == "failed" and factory.launch_runtime(assignment) is not None)
+    args = factory.evidence_worker_args(harness, parser, name, record, assignment, replay=replay)
     cwd = Path(req["cwd"])
     launch = assignment.get("launch_checkout")
     root = cwd
@@ -332,8 +354,10 @@ def terminal_attempt(record, directory, work, admin, name, assignment, *, ordina
         # This maintenance command never classifies or accesses session scratch.
         gone = getattr(factory, "process_proven_gone")
         scope = getattr(factory, "process_scope")()
+        native_process = receipt.get("native_process")
         if (not isinstance(scope, str) or not scope or type(receipt.get("exit_code")) is not int
-                or not gone(receipt.get("native_process"), scope, receipt["exit_code"])):
+                or not (gone(native_process, scope, receipt["exit_code"])
+                        or release_replay and newer_darwin_pid(native_process, scope))):
             raise factory.FactoryError(f"{job}: recorded native process is active or cannot be verified")
     elif version not in versions[harness] or "native_process" in receipt:
         raise factory.FactoryError(f"{job}: use the runtime owning this native process/receipt version")
@@ -443,7 +467,7 @@ def receipt_uses_checkout(receipt, work, admin):
             or matches_admin(admin, receipt["worktree_git_dir"], receipt.get("repository_identity")))
 
 
-def check_release_users(directory, owner, work, admin, witness):
+def check_release_users(directory, owner, work, admin, witness, *, allow_delivered):
     """Called under the physical launch lock, before removing the inode that carries it."""
     check_launch_stores(directory, admin)
     intervals = []
@@ -489,26 +513,41 @@ def check_release_users(directory, owner, work, admin, witness):
                     factory.check_codex_retry_fields(receipt, args, assignment)
                 if not lost:
                     metadata_identity(reset, directory.stat().st_dev)
-                user_records[receipt_path] = raw_receipt
-                continue
+                # A reset artifact is not a substitute for a terminal receipt in an unattended release.
+                # When both exist, run the full receipt and process checks below.
+                if not allow_delivered or lost or receipt["state"] != "failed":
+                    allow_delivered = False
+                    user_records[receipt_path] = raw_receipt
+                    continue
             # A strictly collected owner reader can predate launch-time physical binding.
             # Preserve its stopped result for release without certifying it for cache retirement.
             ordinary = local and "--write" not in req["command"]
             interval, _, _, (_, raw_receipt) = terminal_attempt(checked, directory, work, admin, name, assignment,
-                                                                 ordinary_release=ordinary)
+                                                                 ordinary_release=ordinary,
+                                                                 release_replay=allow_delivered)
             user_records[receipt_path] = raw_receipt
             intervals.append(interval)
+    delivered = False
     for path in directory.glob("*.*.*.json"):
-        if path in user_records or len(path.name.split(".")) != 4:
+        parts = path.name.split(".")
+        if path in user_records or len(parts) != 4:
             continue
-        receipt = factory.decode_json(factory.read_record(path, private=True))
+        raw = factory.read_record_bytes(path, private=True)
+        receipt = factory.decode_json(raw)
         if not isinstance(receipt, dict):
             raise factory.FactoryError(f"Inspect the unrecognized artifact {path.name} before release")
-        if ("worktree_git_dir" in receipt or path.name.split(".")[-2] in factory.NATIVE_HARNESSES
+        task, name, kind, _ = parts
+        if (allow_delivered and task == owner["task"] and kind == "delivered"
+                and receipt.get("inputs") == owner["inputs"]):
+            if release_evidence.delivered_receipt(owner, name)["receipt"] != receipt:
+                raise factory.FactoryError(f"Delivery receipt changed during replay at {path}; inspect before release")
+            user_records[path] = raw
+            delivered = True
+        if ("worktree_git_dir" in receipt or kind in factory.NATIVE_HARNESSES
                 or str(receipt.get("kind", "")).endswith("-execution")) and receipt_uses_checkout(receipt, work, admin):
             raise factory.FactoryError(f"Reconcile orphaned native receipt {path.name} before release")
-    process_check(work, admin, owner["task"], intervals, attended_release=True)
-    return user_records
+    process_check(work, admin, owner["task"], intervals, release="delivered" if delivered else "attended")
+    return user_records, delivered
 
 
 def release_started(task_path):
@@ -636,21 +675,25 @@ def inventory(command, timeout):
         return process.pid, listing, diagnostics
 
 
-def process_check(work, admin, task, intervals, *, attended_release=False):
-    """Only an attended checkout release can rely on independent exclusion for incomplete process scope."""
+def process_check(work, admin, task, intervals, *, release=None):
+    """Check observed users. Cache retirement also needs complete process coverage."""
     scope_gaps = {}
     if any(not str(p).isascii() or not str(p).isprintable() or "\\" in str(p) for p in (work, admin)):
         raise factory.FactoryError("Cannot match the worktree path unambiguously in the process listing")
-    boot = boot_time()
-    if not 0 < boot <= time.time():
-        raise factory.FactoryError("Cannot verify host boot time against the observation clock")
-    earliest = min((start for start, closed in intervals if closed >= boot), default=None)
+    observed_only = release == "delivered"
+    boot = earliest = None
+    if not observed_only:
+        boot = boot_time()
+        if not 0 < boot <= time.time():
+            raise factory.FactoryError("Cannot verify host boot time against the observation clock")
+        earliest = min((start for start, closed in intervals if closed >= boot), default=None)
     uid = str(os.getuid())
     ps_pid, listing, diagnostics = inventory(["/bin/ps", "-ww", "-U", uid, "-o", "pid=,lstart=,command="], 30)
-    if diagnostics or not listing.strip():
+    if not listing.strip() or diagnostics and not observed_only:
         raise factory.FactoryError("Inspect incomplete ps observation before cleaning")
     identities = {}
-    for line in listing.decode().splitlines():
+    commands = os.fsdecode(listing) if observed_only else listing.decode()
+    for line in commands.splitlines():
         fields = line.split(None, 6)
         if len(fields) != 7 or not fields[0].isdigit():
             raise factory.FactoryError("Cannot read process identity and start time from ps")
@@ -658,12 +701,13 @@ def process_check(work, admin, task, intervals, *, attended_release=False):
         identities[pid] = fields[:6]
         if pid in (os.getpid(), ps_pid):
             continue
-        started = calendar.timegm(time.strptime(" ".join(fields[1:6]), "%a %b %d %H:%M:%S %Y"))
         argv = fields[6]
         if any(key in argv for key in (str(work), str(admin), "--job " + task + "/")):
             raise factory.FactoryError(f"Inspect matching command of process {pid}")
-        if earliest is not None and started + 1 > earliest:
-            scope_gaps[pid] = f"Process {pid} could be a detached cache user; its exit is unproven"
+        if not observed_only:
+            started = calendar.timegm(time.strptime(" ".join(fields[1:6]), "%a %b %d %H:%M:%S %Y"))
+            if earliest is not None and started + 1 > earliest:
+                scope_gaps[pid] = f"Process {pid} could be a detached cache user; its exit is unproven"
     if os.getpid() not in identities:
         raise factory.FactoryError("Cannot verify the current user process inventory with ps")
     pids = set(identities)
@@ -672,7 +716,7 @@ def process_check(work, admin, task, intervals, *, attended_release=False):
     # device. Require its complete mount-table diagnostic and complete local PID coverage.
     backup = re.compile(rb"lsof: WARNING: can't stat\(\) smbfs file system (/Volumes/\.timemachine/[^\n]+)\n"
                         rb' +Output information may be incomplete\.\n +assuming "dev=([0-9a-fA-F]+)" from mount table\n')
-    while warnings:
+    while warnings and not observed_only:
         match = backup.match(warnings)
         if not match or int(match[2], 16) in (work.stat().st_dev, admin.stat().st_dev):
             raise factory.FactoryError("Incomplete lsof observation; inspect the user's lsof -nP listing and mount access")
@@ -695,13 +739,16 @@ def process_check(work, admin, task, intervals, *, attended_release=False):
             raise factory.FactoryError("Cannot read lsof process/file identities")
         path = Path(os.fsdecode(fields.get(b"n", b"")))
         kind = fields.get(b"t", b"").upper()
-        if ((kind in (b"REG", b"DIR", b"VDIR", b"VREG") and not path.is_absolute())
+        if not observed_only and ((kind in (b"REG", b"DIR", b"VDIR", b"VREG") and not path.is_absolute())
                 or b"UNKNOWN" in kind or re.search(rb"\((readlink|lstat|stat): [^)]*\)$", fields.get(b"n", b""))):
             raise factory.FactoryError(f"Cannot verify an open path of process {pid}")
         if fields[b"f"] == b"cwd" and kind == b"DIR" and path.is_absolute():
             observed.add(pid)
         if pid != os.getpid() and (path.is_relative_to(work) or path.is_relative_to(admin)):
             raise factory.FactoryError(f"Process {pid} has an open path in the linked worktree or admin directory")
+    result = dict(observed_processes=len(observed), host_boot=boot, first_possible_start_this_boot=earliest)
+    if observed_only:
+        return result
     for missing in pids - observed:
         try:
             os.kill(missing, 0)
@@ -723,10 +770,10 @@ def process_check(work, admin, task, intervals, *, attended_release=False):
             del scope_gaps[missing]
     if scope_gaps:
         scope_gap = next(iter(scope_gaps.values()))
-        if not attended_release:
+        if release != "attended":
             raise factory.FactoryError(scope_gap)
         print(f"{scope_gap}. Release requires independent exclusion of all checkout and cache users.", file=sys.stderr)
-    return dict(observed_processes=len(observed), host_boot=boot, first_possible_start_this_boot=earliest)
+    return result
 
 
 def check_native_cache_path(cache):
