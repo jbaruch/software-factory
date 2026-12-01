@@ -1877,10 +1877,10 @@ def check_deregistered(repository, destination, admin):
 
 
 def require_unused_release_path(repository, path, admin):
+    check_deregistered(repository, path, admin)
     try:
         path.lstat()
     except FileNotFoundError:
-        check_deregistered(repository, path, admin)
         return
     raise FactoryError(f"Release path {path} is occupied; preserve it for owner inspection")
 
@@ -2025,7 +2025,7 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
         # our reverse acquisition under the task lock is nonblocking.
         with execution_lock(path.parent, task_line(record)), worktree_mutation_lock(admission["repository"], repo):
             check_repository(admission)
-            if pending_move:
+            if not legacy:
                 require_unused_release_path(admission["repository"], moved, directory)
             if go_cache.checkout_binding(destination, directory, repo) is not None:
                 raise FactoryError("Checkout reappeared during release readback; inspect incomplete teardown")
@@ -2058,6 +2058,8 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
             if (read_record_bytes(path, private=True) != raw
                     or go_cache.checkout_binding(destination, directory, repo) is not None):
                 raise FactoryError("Release readback changed. Inspect the owner record and retain dependent caches.")
+            if not legacy:
+                require_unused_release_path(admission["repository"], moved, directory)
             return outcome
     with go_cache.inode_lock(directory) as fd:
         if os.path.lexists(receipt_path):
@@ -2145,6 +2147,7 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
                 require_unused_release_path(repository, moved, directory)
             provisioning_git(repository, "worktree", "unlock", str(destination), pass_fds=held)
             check_unlocked(destination)
+            restored = False
             try:
                 if delivered:
                     require_unused_release_path(repository, moved, directory)
@@ -2189,9 +2192,14 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
                                      str(destination), pass_fds=held)
                     if go_cache.checkout_binding(destination, directory, repo) != witness:
                         raise FactoryError("Cannot confirm the restored owner lock; inspect the release intent and surviving checkout") from exc
+                    restored = True
+                    if delivered and removal_started:
+                        raise FactoryError("Release stopped because the checkout contains modified or untracked files. "
+                                           f"Factory restored {destination} and its owner lock. Preserve the changes. "
+                                           "Retry the same release only when the checkout is clean at the verified delivered tip.") from exc
                     raise
             except (FactoryError, OSError) as exc:
-                if delivered:
+                if delivered and not restored:
                     raise FactoryError(f"{exc}. {recovery}") from exc
                 raise
             receipt: dict[str, object] = dict(outcome, schema_version=3 if legacy else 2, at=time.time(),

@@ -1033,6 +1033,9 @@ raise SystemExit(factory.main())
             code, _, error = self.cli(*release)
         self.assertEqual(code, 1)
         self.assertIn("modified or untracked files", error)
+        self.assertIn(f"Factory restored {self.destination} and its owner lock", error)
+        self.assertIn("Retry the same release only when the checkout is clean", error)
+        self.assertNotIn("--force", error)
         self.assertFalse(callback.exists())
         self.assertEqual(late.read_text(), "keep this work")
         self.assertEqual((self.admin / "locked").read_bytes(), marker)
@@ -1122,6 +1125,61 @@ raise SystemExit(factory.main())
         self.assertIn(str(self.destination), error)
         self.assertEqual((self.destination / "new-file").read_bytes(), b"keep")
         self.assertTrue(self.release_intent.exists())
+        self.assertFalse(self.release_receipt.exists())
+
+    def test_completion_retry_refuses_occupied_move_path_after_failed_readback(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        moved = self.root / (".factory-release-" + self.record["provisioning"]["owner_token"])
+        replacement = moved / "replacement"
+        release = ("release-worktree", "--task", "fixture")
+
+        def fail_readback(*_):
+            moved.mkdir()
+            replacement.write_bytes(b"preserve replacement")
+            raise OSError(errno.EIO, "fixture receipt read failed")
+
+        with patch.object(factory, "release_proof", side_effect=fail_readback):
+            self.assertEqual(self.cli(*release)[0], 1)
+        intent, receipt = self.release_intent.read_bytes(), self.release_receipt.read_bytes()
+        code, output, error = self.cli(*release)
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn(str(moved), error)
+        self.assertEqual(replacement.read_bytes(), b"preserve replacement")
+        self.assertEqual(self.release_intent.read_bytes(), intent)
+        self.assertEqual(self.release_receipt.read_bytes(), receipt)
+
+    def test_absence_retry_rechecks_move_path_after_intent_readback(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        moved = self.root / (".factory-release-" + self.record["provisioning"]["owner_token"])
+        replacement = moved / "replacement"
+        release = ("release-worktree", "--task", "fixture")
+        publish = factory.publish_record
+        read_intent = factory.read_release_intent
+
+        def fail_receipt(path, *args, **kwargs):
+            if path == self.release_receipt:
+                raise OSError(errno.EIO, "fixture receipt publication failed")
+            return publish(path, *args, **kwargs)
+
+        def replace_during_readback(*args):
+            intent = read_intent(*args)
+            if intent["phase"] == "absent":
+                moved.mkdir()
+                replacement.write_bytes(b"preserve replacement")
+            return intent
+
+        with patch.object(factory, "publish_record", side_effect=fail_receipt):
+            self.assertEqual(self.cli(*release)[0], 1)
+        self.assertFalse(self.destination.exists())
+        self.assertFalse(self.admin.exists())
+        with patch.object(factory, "read_release_intent", side_effect=replace_during_readback):
+            code, output, error = self.cli(*release)
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn(str(moved), error)
+        self.assertEqual(replacement.read_bytes(), b"preserve replacement")
+        self.assertEqual(json.loads(self.release_intent.read_bytes())["phase"], "absent")
         self.assertFalse(self.release_receipt.exists())
 
     def test_interrupted_move_and_occupied_target_preserve_release_evidence(self):

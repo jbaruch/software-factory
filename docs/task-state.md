@@ -518,9 +518,11 @@ acknowledging a visible completion receipt.
 When only intent survives and the destination is missing, release takes the
 owner line's execution lock and the Git common directory lock, both nonblocking,
 under the task lock. Contention returns
-busy. Recovery verifies the repository, registration and both endpoints, saves
-`phase: absent`, reads it back and rechecks the task and endpoints under those
-locks. A repeat syncs the directory before acknowledging that observation.
+busy. Recovery verifies the repository, registration, endpoints and any
+owner-token sibling. It saves `phase: absent`, reads it back and rechecks the
+task and all paths under those locks. A repeat syncs the directory before
+acknowledging that observation. Completion receipt readback also requires the
+owner-token sibling to stay absent.
 If saving the absence observation or syncing its directory fails, durability
 is not confirmed. Restore owner-store access or free space, preserve any visible
 intent and the observed endpoint state, and retry the identical release readback.
