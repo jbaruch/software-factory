@@ -2149,7 +2149,10 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
             def check_removed():
                 if delivered:
                     require_unused_release_path(repository, moved, directory)
-                    require_absent_release_paths(destination)
+                    try:
+                        require_absent_release_paths(destination)
+                    except FactoryError as exc:
+                        raise FactoryError(f"{exc}. {recovery}") from exc
                 if go_cache.checkout_binding(destination, directory, repo) is not None:
                     raise FactoryError("Git removal left a checkout endpoint; inspect incomplete teardown")
                 require_absent_release_paths(destination, directory)
