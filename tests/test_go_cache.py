@@ -1127,6 +1127,25 @@ raise SystemExit(factory.main())
         self.assertTrue(self.release_intent.exists())
         self.assertFalse(self.release_receipt.exists())
 
+    def test_symlink_loop_during_receipt_readback_preserves_intent_not_receipt(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        moved = self.root / (".factory-release-" + self.record["provisioning"]["owner_token"])
+        proof = factory.release_proof
+
+        def occupy(*args):
+            result = proof(*args)
+            moved.symlink_to(moved.name)
+            return result
+
+        with patch.object(factory, "release_proof", side_effect=occupy):
+            code, output, error = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn(f"Release path {moved} is occupied", error)
+        self.assertEqual(moved.readlink(), Path(moved.name))
+        self.assertTrue(self.release_intent.exists())
+        self.assertFalse(self.release_receipt.exists())
+
     def test_completion_retry_refuses_occupied_move_path_after_failed_readback(self):
         self.delivery_fixture(self.destination)
         self.terminal.isatty = lambda: False
@@ -1148,6 +1167,20 @@ raise SystemExit(factory.main())
         self.assertEqual(replacement.read_bytes(), b"preserve replacement")
         self.assertEqual(self.release_intent.read_bytes(), intent)
         self.assertEqual(self.release_receipt.read_bytes(), receipt)
+        replacement.unlink()
+        moved.rmdir()
+        moved.symlink_to(moved.name)
+        code, output, error = self.cli(*release)
+        self.assertEqual((code, output), (1, ""))
+        self.assertIn(f"Release path {moved} is occupied", error)
+        self.assertEqual(moved.readlink(), Path(moved.name))
+        self.assertEqual(self.release_intent.read_bytes(), intent)
+        self.assertEqual(self.release_receipt.read_bytes(), receipt)
+        moved.unlink()
+        code, output, error = self.cli(*release)
+        self.assertEqual(code, 0, error)
+        self.assertTrue(json.loads(output)["already_released"])
+        self.assert_retry_refuses_original_replacement(moved)
 
     def test_absence_retry_rechecks_move_path_after_intent_readback(self):
         self.delivery_fixture(self.destination)
@@ -1181,6 +1214,35 @@ raise SystemExit(factory.main())
         self.assertEqual(replacement.read_bytes(), b"preserve replacement")
         self.assertEqual(json.loads(self.release_intent.read_bytes())["phase"], "absent")
         self.assertFalse(self.release_receipt.exists())
+        replacement.unlink()
+        moved.rmdir()
+        self.assert_retry_refuses_original_replacement(moved)
+
+    def assert_retry_refuses_original_replacement(self, moved):
+        check = factory.check_deregistered
+        checks = 0
+        replacement = self.destination / "replacement"
+        intent = self.release_intent.read_bytes()
+        receipt = self.release_receipt.read_bytes() if self.release_receipt.exists() else None
+
+        def occupy(repository, path, admin):
+            nonlocal checks
+            if path == moved:
+                checks += 1
+                if checks == 2:
+                    self.destination.mkdir()
+                    replacement.write_bytes(b"preserve replacement")
+            return check(repository, path, admin)
+
+        with patch.object(factory, "check_deregistered", side_effect=occupy):
+            code, output, _ = self.cli("release-worktree", "--task", "fixture")
+        self.assertEqual((code, output), (1, ""))
+        self.assertEqual(replacement.read_bytes(), b"preserve replacement")
+        self.assertEqual(self.release_intent.read_bytes(), intent)
+        if receipt is None:
+            self.assertFalse(self.release_receipt.exists())
+        else:
+            self.assertEqual(self.release_receipt.read_bytes(), receipt)
 
     def test_interrupted_move_and_occupied_target_preserve_release_evidence(self):
         self.delivery_fixture(self.destination)

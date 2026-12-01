@@ -1868,7 +1868,9 @@ def check_deregistered(repository, destination, admin):
     registered = [Path(entry.removeprefix("worktree ")) for entry in entries if entry.startswith("worktree ")]
     if not registered or any(not path.is_absolute() for path in registered):
         raise FactoryError("Inspect the incomplete Git worktree inventory before relying on deregistration")
-    target = Path(destination).resolve()
+    target = Path(destination)
+    # The absent leaf may have been replaced while Git listed registrations.
+    target = target.parent.resolve() / target.name
     for path in registered:
         if path == target or path.resolve() == target:
             raise FactoryError(f"Git still registers missing checkout {path} in {repository}. Inspect its entry "
@@ -1877,12 +1879,18 @@ def check_deregistered(repository, destination, admin):
 
 
 def require_unused_release_path(repository, path, admin):
+    require_absent_release_paths(path)
     check_deregistered(repository, path, admin)
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return
-    raise FactoryError(f"Release path {path} is occupied; preserve it for owner inspection")
+    require_absent_release_paths(path)
+
+
+def require_absent_release_paths(*paths):
+    for path in paths:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        raise FactoryError(f"Release path {path} is occupied; preserve it for owner inspection")
 
 
 def check_release_registration(record, witness):
@@ -2055,11 +2063,14 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
                     raise FactoryError(f"Release intent changed during readback at {intent_path}; inspect the owner store")
                 outcome.update(phase="absent", intent_id=item["owner_token"], head=intent[field]["head"],
                                already_released=False)
+            if not legacy:
+                require_unused_release_path(admission["repository"], moved, directory)
             if (read_record_bytes(path, private=True) != raw
                     or go_cache.checkout_binding(destination, directory, repo) is not None):
                 raise FactoryError("Release readback changed. Inspect the owner record and retain dependent caches.")
+            require_absent_release_paths(destination, directory)
             if not legacy:
-                require_unused_release_path(admission["repository"], moved, directory)
+                require_absent_release_paths(moved)
             return outcome
     with go_cache.inode_lock(directory) as fd:
         if os.path.lexists(receipt_path):
@@ -2138,10 +2149,12 @@ def release_worktree(path, *, lock_fds: tuple[int, ...], expected_head=None):
             def check_removed():
                 if delivered:
                     require_unused_release_path(repository, moved, directory)
-                    if os.path.lexists(destination):
-                        raise FactoryError(f"The original checkout path is occupied. {recovery}")
+                    require_absent_release_paths(destination)
                 if go_cache.checkout_binding(destination, directory, repo) is not None:
                     raise FactoryError("Git removal left a checkout endpoint; inspect incomplete teardown")
+                require_absent_release_paths(destination, directory)
+                if delivered:
+                    require_absent_release_paths(moved)
 
             if delivered:
                 require_unused_release_path(repository, moved, directory)
