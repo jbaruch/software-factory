@@ -722,10 +722,10 @@ def process_check(work, admin, task, intervals, *, release=None):
     pids = set(identities)
     lsof_pid, listing, warnings = inventory(["/usr/sbin/lsof", "-nP", "-u", uid, "-F0pftn"], 60)
     # On Mini, lsof reports an inaccessible Time Machine SMB mount on a different
-    # device. Require its complete mount-table diagnostic and complete local PID coverage.
+    # device. Only ignore its complete mount-table diagnostic for an unrelated device.
     backup = re.compile(rb"lsof: WARNING: can't stat\(\) smbfs file system (/Volumes/\.timemachine/[^\n]+)\n"
                         rb' +Output information may be incomplete\.\n +assuming "dev=([0-9a-fA-F]+)" from mount table\n')
-    while warnings and not observed_only:
+    while warnings:
         match = backup.match(warnings)
         if not match or int(match[2], 16) in (work.stat().st_dev, admin.stat().st_dev):
             raise factory.FactoryError("Incomplete lsof observation; inspect the user's lsof -nP listing and mount access")
@@ -748,7 +748,7 @@ def process_check(work, admin, task, intervals, *, release=None):
             raise factory.FactoryError("Cannot read lsof process/file identities")
         path = Path(os.fsdecode(fields.get(b"n", b"")))
         kind = fields.get(b"t", b"").upper()
-        if not observed_only and ((kind in (b"REG", b"DIR", b"VDIR", b"VREG") and not path.is_absolute())
+        if ((kind in (b"REG", b"DIR", b"VDIR", b"VREG") and not path.is_absolute())
                 or b"UNKNOWN" in kind or re.search(rb"\((readlink|lstat|stat): [^)]*\)$", fields.get(b"n", b""))):
             raise factory.FactoryError(f"Cannot verify an open path of process {pid}")
         if fields[b"f"] == b"cwd" and kind == b"DIR" and path.is_absolute():

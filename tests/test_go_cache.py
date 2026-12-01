@@ -798,12 +798,14 @@ raise SystemExit(factory.main())
         self.observer.side_effect = self.process_check
         ps = f"{os.getpid()} Sun Sep 13 12:00:00 2020 observer\n42 Sun Sep 13 12:00:00 2020 worker\n".encode()
         files = f"p{os.getpid()}\0\nfcwd\0tDIR\0n/elsewhere\0\np42\0\n".encode()
+        remote_device = max(self.destination.stat().st_dev, self.admin.stat().st_dev) + 1
+        backup = self.time_machine_lsof_warning(remote_device)
         receipt = path.read_bytes()
         owner = self.path.read_bytes()
         for active in (self.destination / "library.go", self.admin / "HEAD", None):
-            # The unrelated process has no cwd in lsof. Only its observed open file can block.
+            # An unrelated process lacks a cwd row. The known remote mount warning is harmless.
             listing = files + (b"f4\0tREG\0n" + os.fsencode(active) + b"\0\n" if active else b"")
-            samples = [(7, ps, b""), (8, listing, b"")]
+            samples = [(7, ps, b""), (8, listing, backup)]
             with patch.object(go_cache, "inventory", side_effect=samples if active else samples * 2):
                 code, output, error = self.cli("release-worktree", "--task", "fixture")
             if active:
@@ -819,6 +821,47 @@ raise SystemExit(factory.main())
         self.assertFalse(self.admin.exists())
         self.assertEqual(self.path.read_bytes(), owner)
         self.assertEqual(path.read_bytes(), receipt)
+
+    @staticmethod
+    def time_machine_lsof_warning(device):
+        return ("lsof: WARNING: can't stat() smbfs file system /Volumes/.timemachine/fixture\n"
+                "      Output information may be incomplete.\n"
+                f'      assuming "dev={device:x}" from mount table\n').encode()
+
+    def test_unattended_release_refuses_incomplete_lsof_observations(self):
+        self.delivery_fixture(self.destination)
+        self.terminal.isatty = lambda: False
+        self.observer.side_effect = self.process_check
+        ps = f"{os.getpid()} Sun Sep 13 12:00:00 2020 observer\n42 Sun Sep 13 12:00:00 2020 worker\n".encode()
+        files = f"p{os.getpid()}\0\nfcwd\0tDIR\0n/elsewhere\0\np42\0\n".encode()
+        checkout_device = self.destination.stat().st_dev
+        backup = self.time_machine_lsof_warning(max(checkout_device, self.admin.stat().st_dev) + 1)
+        cases = (
+            (b"", b"lsof: unexpected warning\n", "Incomplete lsof observation"),
+            (b"", backup + b"lsof: another warning\n", "Incomplete lsof observation"),
+            (b"", backup.splitlines(keepends=True)[0], "Incomplete lsof observation"),
+            (b"", self.time_machine_lsof_warning(checkout_device), "Incomplete lsof observation"),
+            (b"f4\0tREG\0nrelative\0\n", b"", "Cannot verify an open path"),
+            (b"f4\0tUNKNOWN\0\n", b"", "Cannot verify an open path"),
+            (b"f4\0tREG\0n/an/open/file (readlink: denied)\0\n", b"", "Cannot verify an open path"),
+        )
+        lock = self.admin / "locked"
+        marker = lock.read_bytes()
+        source = self.file.read_bytes()
+        for extra, warnings, message in cases:
+            for after_move in (False, True):
+                with self.subTest(extra=extra, warnings=warnings, after_move=after_move):
+                    samples = [(7, ps, b""), (8, files + extra, warnings)]
+                    if after_move:
+                        samples[:0] = [(7, ps, b""), (8, files, b"")]
+                    with patch.object(go_cache, "inventory", side_effect=samples):
+                        code, output, error = self.cli("release-worktree", "--task", "fixture")
+                    self.assertEqual((code, output), (1, ""))
+                    self.assertIn(message, error)
+                    self.assertEqual(self.file.read_bytes(), source)
+                    self.assertEqual(lock.read_bytes(), marker)
+                    self.assertEqual((self.admin / "gitdir").read_text(), str(self.destination / ".git") + "\n")
+                    self.assertFalse(self.release_receipt.exists())
 
     def test_unattended_release_relocks_checkout_when_moved_cwd_is_observed(self):
         _, delivered = self.delivery_fixture(self.destination)
