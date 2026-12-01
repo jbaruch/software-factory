@@ -678,7 +678,7 @@ class ManagedScratch(unittest.TestCase):
                 mounted = None
                 marker = child / "payload"
                 open_directory = os.open
-                rename = factory.rename_scratch_exclusive
+                rename = factory.rename_exclusive
 
                 def attach():
                     nonlocal mounted
@@ -713,7 +713,7 @@ class ManagedScratch(unittest.TestCase):
                     attach()
                 elif moment == "denied open":
                     scratch.chmod(0)
-                with patch.object(os, "open", side_effect=open_child), patch.object(factory, "rename_scratch_exclusive", side_effect=claim), \
+                with patch.object(os, "open", side_effect=open_child), patch.object(factory, "rename_exclusive", side_effect=claim), \
                         redirect_stderr(io.StringIO()):
                     self.assertIs(factory.remove_scratch(scratch, identity, fd), False)
                 self.assertTrue(child.is_mount())
@@ -872,7 +872,7 @@ class ManagedScratch(unittest.TestCase):
             self.assertFalse(list(Path(state).glob(".sf-cleanup-*")))
 
     def test_private_claim_preserves_replacements_and_occupants(self):
-        rename = factory.rename_scratch_exclusive
+        rename = factory.rename_exclusive
         for kind in ("root", "directory", "file"):
             for occupied in (False, True):
                 with self.subTest(kind=kind, occupied=occupied), tempfile.TemporaryDirectory() as state:
@@ -918,7 +918,7 @@ class ManagedScratch(unittest.TestCase):
                                     target.mkdir()
                                     replacements.append(target.stat())
 
-                            effects.enter_context(patch.object(factory, "rename_scratch_exclusive",
+                            effects.enter_context(patch.object(factory, "rename_exclusive",
                                                                side_effect=swap_before_claim))
                     self.assertIs(receipt["scratch_removed"], False)
                     if kind != "file":

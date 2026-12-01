@@ -450,7 +450,7 @@ class WorktreeProvisioning(ProvisionedRepository):
                 self.assertEqual(json.loads(visible)["schema_version"], 2)
             code, output, error = self.cli(*release)
             self.assertEqual(code, 0, error)
-            removals = [call for call in git.call_args_list if call.args[1:3] == ("worktree", "remove")]
+            removals = [call for call in git.call_args_list if call.args[-3:-1] == ("worktree", "remove")]
             self.assertEqual(len(removals), 0 if phase == "absent" else 1)
         self.assertEqual(receipt.read_bytes(), visible)
         self.assertFalse(os.path.lexists(self.destination))
@@ -499,7 +499,7 @@ class WorktreeProvisioning(ProvisionedRepository):
             intent = json.loads(visible)
             self.assertEqual(intent["phase"], "removing")
             self.assertEqual(self.git("rev-parse", intent["branch"]), intent["checkout"]["head"])
-            self.assertFalse(any(call.args[1:3] == ("worktree", "remove") for call in git.call_args_list))
+            self.assertFalse(any(call.args[-3:-1] == ("worktree", "remove") for call in git.call_args_list))
             code, output, error = self.cli("release-worktree", "--task", "fixture")
             self.assertEqual(code, 0, error)
         self.assertEqual(json.loads(output), dict(task="fixture", worktree=str(self.destination),
@@ -563,7 +563,7 @@ sys.path.insert(0, sys.argv[1])
 import factory, go_cache
 popen = subprocess.Popen
 def trace_remove(argv, **options):
-    removing = argv[-5:-3] == ["worktree", "remove"]
+    removing = argv[-3:-1] == ["worktree", "remove"]
     if removing:
         options["env"] = {**options["env"], "GIT_TRACE2_EVENT": sys.argv[3]}
     child = popen(argv, **options)
@@ -992,7 +992,7 @@ with patch.object(subprocess, "Popen", trace_remove), patch.object(go_cache, "pr
                     patch.object(go_cache, "process_check", return_value={}):
                 code, _, error = self.cli("release-worktree", "--task", "fixture")
         self.assertEqual(code, 1)
-        self.assertIn("current legacy owner registration", error)
+        self.assertIn("current owner registration", error)
         confirm.assert_called_once_with("fixture")
         self.assertTrue(self.destination.is_dir())
         self.assertEqual(self.path.read_bytes(), raw)
@@ -1269,14 +1269,14 @@ with patch.object(factory, "publish_record", stop_after_git), patch.object(go_ca
     def test_intact_remove_intent_rechecks_dirty_active_and_original_checkout(self):
         self.provision()
         git = factory.provisioning_git
-        def stop_before_remove(repo, *args, **kwargs):
-            if args[:2] == ("worktree", "remove"):
-                raise InterruptedError("before remove")
+        def stop_before_unlock(repo, *args, **kwargs):
+            if args[:2] == ("worktree", "unlock"):
+                raise InterruptedError("before unlock")
             return git(repo, *args, **kwargs)
 
         with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}), \
                 self.release_locks() as locks:
-            with patch.object(factory, "provisioning_git", stop_before_remove), self.assertRaises(InterruptedError):
+            with patch.object(factory, "provisioning_git", stop_before_unlock), self.assertRaises(InterruptedError):
                 factory.release_worktree(self.path, lock_fds=locks)
             intent = self.release_intent.read_bytes()
             (self.destination / "unfinished").touch()
@@ -1301,6 +1301,32 @@ with patch.object(factory, "publish_record", stop_after_git), patch.object(go_ca
             factory.release_worktree(self.path, lock_fds=locks)
         self.assertFalse(self.destination.exists())
         self.assertEqual(json.loads(self.release_receipt.read_bytes())["checkout"], json.loads(intent)["checkout"])
+
+    def test_interruption_after_unlock_refuses_surviving_checkout_on_retry(self):
+        self.provision()
+        git = factory.provisioning_git
+        admin = factory.git_dir(self.destination)
+        def interrupt(repo, *args, **kwargs):
+            if args[-3:-1] == ("worktree", "remove"):
+                raise InterruptedError("interrupted after unlock")
+            return git(repo, *args, **kwargs)
+
+        with patch.object(go_cache, "confirm_window"), patch.object(go_cache, "process_check", return_value={}), \
+                self.release_locks() as locks:
+            with patch.object(factory, "provisioning_git", interrupt), self.assertRaises(InterruptedError):
+                factory.release_worktree(self.path, lock_fds=locks)
+            intent = self.release_intent.read_bytes()
+            self.assertFalse((admin / "locked").exists())
+            for partial in (False, True):
+                if partial:
+                    (self.destination / "tool").unlink()
+                with self.assertRaisesRegex(factory.FactoryError, "interrupted with an unlocked checkout"):
+                    factory.release_worktree(self.path, lock_fds=locks)
+                self.assertTrue(self.destination.is_dir())
+                self.assertEqual((self.destination / "tool").exists(), not partial)
+                self.assertFalse((admin / "locked").exists())
+                self.assertEqual(self.release_intent.read_bytes(), intent)
+                self.assertFalse(self.release_receipt.exists())
 
     def test_control_character_filenames_preserve_tree_index_and_disk_names(self):
         names = ["name\rsegment", "name\nsegment", "name\r\nsegment"]

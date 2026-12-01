@@ -442,27 +442,26 @@ verified checkout removal. The remote ref and original task records stay intact.
 `release-worktree --task TASK` removes the provisioned worktree once the task's
 work is done. Under the owner's task lock it takes the exclusive
 linked Git admin lock, reconciles registered stores, checkout users and
-terminal receipts, and checks for active processes. Release requires an
-attended window with independent exclusion of direct checkout and cache users,
-including new entrants and surviving descendants, through publication and readback.
-An observed user blocks removal. If process ancestry or cwd coverage is incomplete,
-the operator must verify exclusion outside Factory before confirming the task
-at the terminal. The task and admin locks are held while the prompt waits.
-When `lsof` omits the cwd of a PID that still exists, Factory queries `ps`
-for that PID again. A single row matching the original PID and start time
-with zombie state clears the gap for that process.
+terminal receipts, and checks for active processes. For an originally bound
+checkout at the selected candidate, Factory replays the task's matching
+`delivered` receipt against the original approvals. The receipt binds the exact
+PR head even after a squash merge. An unheld task can then release unattended
+with terminal evidence for its workers. For an abandoned reader the owner
+verifies the original rejected launch and absence of a receipt and event stream.
+An observed checkout or admin user blocks
+removal. A missing cwd for an unrelated PID allows release to proceed.
 
-Provisioning creates ordinary host directories. A direct process can enter
-one after the last clean check, even while Factory holds every release lock.
-The same access remains possible after restart. Delivery receipts establish
-the delivered tip but grant no exclusive access to these directories.
+Other releases, including closed PR retirement and recovery based on a lost
+worker or reset patch, require an attended window. The operator independently
+excludes checkout and cache users through readback and confirms the task at the
+terminal. The task and admin locks are held while the prompt waits.
 
 The owner checks the clean worktree, branch, marker and physical checkout,
 admin and pointer identities from provisioning. A completed pre-upgrade record
 without `checkout_inodes` uses the same attended command. The owner verifies
 the current registration, HEAD, branch and owner lock before confirmation and
 again before Git removal. An invalid or changed saved identity blocks release.
-After confirmation, the owner takes the same Git common directory inode lock
+The owner takes the same Git common directory inode lock
 as writer provisioning and disposable reader add/remove. Writer provisioning
 takes it before saving a fresh intent. A disposable reader waits for each Git
 mutation without holding the line lock. Each Git mutator inherits the lock.
@@ -477,8 +476,28 @@ Immediately before Git removal, the owner saves and reads back a private
 `phase: removing`, the branch and the checkout witness (paths, repository,
 owner marker, tip and four inode pairs). The owner uses `checkout` for an
 original binding and `observed_checkout` for the attended legacy observation.
-On retry with an intact checkout, the owner repeats the attended checks, syncs
-the intent directory and requires an exact match before invoking Git again.
+The owner rechecks the evidence and registration, then unlocks its own marker.
+For normal delivered release, Git moves the checkout to the unused sibling
+`.factory-release-<owner_token>`. The owner verifies the same four inode pairs,
+reciprocal Git pointers, branch and tip at the new path. It checks again for
+observed users of the moved checkout and admin directory, then checks the index,
+raw tracked bytes and modes, and extra paths including ignored files before
+asking Git to remove the moved checkout without force. Git also checks for
+late edits, executable-bit changes and untracked files. A caller that creates
+files at the original path keeps them. Deliberate writes at the moved path
+remain possible.
+
+On preflight failure or Git's dirty-worktree refusal, the owner verifies the
+unlocked checkout and registration. It returns the moved checkout exclusively
+to a vacant original path, restores the reciprocal pointer and verifies the
+original binding before restoring its marker. Attended releases check and
+restore the marker in place. An occupied path or interrupted move requires
+inspection of the original path, its owner-token sibling, the admin directory
+and the saved intent. Release requires both checkout paths to be absent and
+deregistered before publishing a delivered removal receipt. If a replacement
+appears during final readback, the owner withdraws its freshly published receipt.
+A retry with an intact owner lock repeats the release checks and requires an
+exact match to the synced intent.
 If saving the intent or syncing its directory fails, Git removal does not start.
 Restore owner-store access or free space, preserve any visible intent and both
 endpoints, and retry the identical release.
@@ -499,9 +518,11 @@ acknowledging a visible completion receipt.
 When only intent survives and the destination is missing, release takes the
 owner line's execution lock and the Git common directory lock, both nonblocking,
 under the task lock. Contention returns
-busy. Recovery verifies the repository, registration and both endpoints, saves
-`phase: absent`, reads it back and rechecks the task and endpoints under those
-locks. A repeat syncs the directory before acknowledging that observation.
+busy. Recovery verifies the repository, registration, endpoints and any
+owner-token sibling. It saves `phase: absent`, reads it back and rechecks the
+task and all paths under those locks. A repeat syncs the directory before
+acknowledging that observation. Completion receipt readback also requires the
+owner-token sibling to stay absent.
 If saving the absence observation or syncing its directory fails, durability
 is not confirmed. Restore owner-store access or free space, preserve any visible
 intent and the observed endpoint state, and retry the identical release readback.
@@ -516,7 +537,7 @@ last observation. The result confers no reservation or cleanup authority.
 Dependent caches retain their existing release and independent-exclusion
 requirements.
 
-The attended command leaves the branch available.
+Owner release leaves the branch available.
 Collected writers keep their provenance after the checkout is gone.
 
 Provisioning does not launch a writer, select new task inputs, hand off a produced
