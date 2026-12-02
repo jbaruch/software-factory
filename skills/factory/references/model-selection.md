@@ -2,7 +2,7 @@
 
 Reuse fresh native model and usage readings from the same account on the Rex host. Check a known compatible route first. Probe another only if it can improve fit or cover ready work the first cannot. Start verified work while other views load.
 
-Open account-wide views from the project's existing trusted checkout, not a fresh worktree or a guessed directory. If a probe prompts for trust, retry once from a known trusted checkout or use an existing authenticated session. Do not grant trust to read quota. No model turn is needed.
+Open account-wide views from the project's existing trusted checkout, not a fresh worktree or a guessed directory. If a probe prompts for trust, retry once from a known trusted checkout or use an existing authenticated session. Do not grant trust to read quota. Submit the native usage command and read its panel. If the panel does not open, close your quota-only pane and use another verified route. Do not keep capturing an unresponsive panel. No model turn is needed.
 
 | Agent | Model choices | Included usage |
 | --- | --- | --- |
