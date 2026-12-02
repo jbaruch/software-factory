@@ -1,14 +1,5 @@
 {
-  "include": [
-    "hooks",
-    "skills/factory/runtime",
-    "tests",
-    "scripts"
-  ],
+  "include": ["scripts", "tests"],
   "pythonVersion": "3.11",
-  "typeCheckingMode": "basic",
-  "extraPaths": [
-    "skills/factory/runtime",
-    "tests"
-  ]
+  "typeCheckingMode": "basic"
 }
