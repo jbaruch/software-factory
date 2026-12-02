@@ -186,13 +186,13 @@ The Mini census measured 2.84–7.92 GiB for each of five writer caches. ACR 202
 grew to 4.86 GiB during an active attempt despite a stale root timestamp. The
 attended ACR 242 pilot cleaned 7,195,228 KiB to 8 KiB and rebuilt offline to
 147,968 KiB, with 990 source entries, ten Git admin entries and the sticky
-exclusion verified. The **1 GiB** floor leaves that rebuilt cache warm. The
+exclusion verified. Attended retirement has a **1 GiB** floor. The
 **24-hour** grace covers a full daily work cycle, including the roughly six-hour
 gap between the pilot's last attempt and the attended cleanup. Both the newest
 cache write and the last observed terminal attempt must clear that grace.
 [Mini census and linked-worktree pilot](https://github.com/jbaruch/software-factory/issues/259#issuecomment-7094118940)
 
-For native age trimming, the existing hourly Mini job selects a trusted Go
+For cache maintenance, the existing hourly job selects a trusted Go
 executable by absolute path.
 
 ```sh
@@ -207,16 +207,45 @@ production trimming. A plain invocation remains a read-only census.
 Factory checks the private `.git/worktrees/<admin>/go-build` directory in
 the selected primary repository. Under the admin and cache inode locks it
 verifies the reciprocal Git links, local mount, native Go signature and entries.
-On macOS it also verifies the sticky Time Machine exclusion. Aging can run
-without a Factory task, approval, or recorded launch. Factory builds a no-import package
+On macOS it also verifies the sticky Time Machine exclusion. The job skips
+caches with no build entries. For nonempty caches of any size, it looks for
+one provisioned owner in the selected store. It
+checks the owner marker, original checkout and reciprocal pointer inodes,
+repository, branch and selected HEAD. Under the line, task, admin and cache
+locks it checks launch stores, conflicting provisioning, and managed exits for
+the owner and other assignments using the checkout. Outstanding launches, lost
+exits, conflicting native receipts and observable users block bulk removal.
+These checks are independent of prior reader HEADs, PR delivery and permission
+to release the checkout.
+
+The job leaves a verified owner's cache alone for 24 hours after its newest
+cache write, so the maintenance build cannot extend the wait. Older caches
+also need 24 hours since the last observed managed exit. On expiry the job
+checks current process commands, working directories and open files. It
+rechecks the physical bindings, complete cache shape and native receipt
+evidence under the locks. A newly published or replaced unmatched receipt
+for this checkout blocks removal. The job retires every eligible cache's
+entries through their open parent directories. The root inode and its
+sticky exclusion survive.
+
+The locks exclude cooperating launches and maintenance through readback.
+Process and file listings observe current use. A direct build can enter
+after observation, and a detached reader can reopen a previously returned
+export path after its file disappears. Such a reader may need to retry the
+build with a cold cache.
+
+Caches with missing ownership or uncertain activity receive
+native aging when their physical cache validation succeeds. Factory builds a no-import package
 in a private temporary directory with an isolated home, the local toolchain,
 the selected disk cache and dependency fetching disabled. The Go installation
 must report empty `GOCACHEPROG` and `GOFLAGS` settings. Go checks its own
 trim marker and ages entries during concurrent local builds.
 [Go build and test caching](https://pkg.go.dev/cmd/go#hdr-Build_and_test_caching)
 
-The whole-cache size floor, idle window and process inventory apply to
-retirement. A concurrent Go build can add or remove entries during observation.
+An hourly retirement row reports `maintenance: idle-retirement` and
+`reclaimed_bytes` from allocated KiB before and after cleanup. Native aging
+reports `bulk_retain_reason` when it takes over. A concurrent Go build can add
+or remove entries during observation.
 `removed_entries` and `retained_entries` count previously observed Go entry
 names absent or present at readback. A successful build reports `cleaned` only
 when an entry disappeared. `size_kib` and `after_kib` include newly created
@@ -233,20 +262,7 @@ and cache locks while it waits. Save the command output for the maintenance
 record. The independently enforced window supplies writer exclusion.
 If a writer can still enter, leave the cache in place.
 
-Automatic full retirement requires a shared lock on the verified physical checkout or
-cache inode for the full lifetime of **every** cache user, including descendants.
-The cleaner needs its exclusive counterpart through removal and readback.
-Account for independent Go builds as well as Factory launches, or isolate
-the cache so only cooperating processes can access it. Verify both admission
-paths and surviving descendants against an exclusive cleaner before enabling
-automatic removal.
-The later managed-cache stage must demonstrate a warm build, idle retirement
-and rebuild with exclusion covering every helper and descendant. Go can return
-an export path that remains in use after helper exit. Verify delayed reads by
-name and account for backing, materialized outputs and native fallback bytes
-together before enabling scheduled removal.
-
-A nonzero exit means that the requested cleanup did not complete. The actuator
+A nonzero exit means that the requested cleanup did not complete. The attended command
 checks the provisioned owner token, pinned repository, reciprocal Git pointers,
 current branch and selected HEAD. Every attempt needs a bound terminal native
 receipt and the original tidied Rex exit. A failed attempt can precede a
@@ -288,7 +304,7 @@ available. A saved intent still goes through ordinary reconciliation.
 A detached child can leave the worktree, close every cache file and later use
 its inherited GOCACHE. The original terminal receipt and Rex exit bound the
 period in which the worker could have passed on this cache. A later host boot
-ends those descendants. On the same boot, a user process young enough to be
+ends those descendants. For attended retirement on the same boot, a user process young enough to be
 a descendant makes the cache ambiguous, even with an unrelated command and
 cwd. The observer also checks commands, working directories and open files.
 It reads process metadata without requesting process environments.
@@ -301,24 +317,10 @@ build entries relative to their open parent directories. Go's recursive clean
 cannot enforce that boundary. The root inode and its sticky backup exclusion
 survive. After interruption, run a fresh census before retrying.
 
-Before scheduling the retirement census, integrate #256's producer and PID witness on current main,
-then reconcile #257's original collector, launch attestation and delivery replay.
-Verify the combined runtime privately against released schema 11, imported schema
-12 with writer provenance, and ordinary schema 13. Conversion of standalone
-ordinary schema 12 requires producer provenance. Keep #257's attested runtime and
-original collector checks alongside the physical checkout checks. Replay Claude v5
-with its owning collector and delivery validator. Replay stored exits and exercise
-omitted readers, independent approval contexts, owner decisions and #261 reset.
-A starting receipt still retains the cache after reset. Verify the native PID
-witness on Mini. A witness from an unverifiable or different boot retains the cache. Drain older launchers and reconcile outstanding intents in
-previously used stores. Verify the reviewed shared source and interpreter for
-every launcher and the actuator. As the scheduler account, run the read-only
-command above for the ACR primary checkout. Compare all five historical writer
-rows and the stranded readers with the original census and ACR 242 pilot.
-Check current allocated KiB, exact owner, terminal and activity evidence, and
-retention of active, ambiguous and warm caches. Measure census duration and
-confirm the account can observe the required processes before selecting a
-schedule. [Acceptance and rollout](https://github.com/jbaruch/software-factory/issues/259)
+The plain census previews the attended command's evidence checks. The hourly
+command reports its own maintenance decision for each cache. Compare allocated
+KiB before and after the run to measure the effect on disk.
+[Acceptance and rollout](https://github.com/jbaruch/software-factory/issues/259)
 
 ## Sanitized native Claude authentication
 
