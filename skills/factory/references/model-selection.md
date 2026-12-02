@@ -1,6 +1,8 @@
 # Models and subscription usage
 
-Use the native account and current model picker or catalog on the Rex host. Check usage before a batch and when limits change. Reuse current readings within the batch. These views do not require sending a model a task.
+Use current native model and usage views for the same account on the Rex host. Reuse fresh readings across assignments. Query routes in parallel when the answers can change placement. Start work with verified headroom while other views load.
+
+Open account-wide views from an already-trusted directory. If a fresh checkout prompts for trust, retry the view once from an existing trusted directory. Do not grant trust to read quota. These views do not require a model turn.
 
 | Agent | Model choices | Included usage |
 | --- | --- | --- |

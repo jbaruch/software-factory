@@ -13,4 +13,6 @@ Match assignments to models with the needed tools, effort, and subscription head
 
 ## Step 2 — Run agents
 
-Use ordinary Rex sessions for launches, messages, and results. See `rex skill show`. Launch independent ready assignments in parallel and refill seats as work finishes. Give each writer an isolated worktree under the repository's rules. Use the repository's existing checks and review. If a pool hits a limit, select another suitable subscription or wait for its reset without holding unrelated work. Finish here.
+Launch independent ready work in parallel through Rex. Refill free seats without waiting for the batch. Give each writer an isolated worktree and each agent one brief. Ask for a short result with the artifact, checks, and blockers.
+
+Use `rex wait` on active workers. Read each final result once and close its settled pane. Capture a transcript only to diagnose missing evidence or a failure. Use repository checks and review. Keep the tested patch if native staging is unavailable. Finish here.
