@@ -774,6 +774,10 @@ native child and records failure. An uncertain attempt never retries itself.
 The adapter rejects API-key environment overrides and preserves native config;
 it does not establish authentication type or eligibility from that check alone.
 Owned workers disable both native multi-agent features for these leaf assignments.
+They run with `--ephemeral`. Factory retains the JSON event stream and receipt
+for collection and recovery. These one-shot workers do not create a resumable
+Codex session or duplicate history in the local Codex database. Interactive
+Codex sessions are unaffected.
 The native child receives only the locale/path/temp and subscription-configuration
 settings allowed by `native_environment()`; host credential variables are not forwarded.
 A worker in a linked worktree, a provisioned writer worktree or a reader's disposable
