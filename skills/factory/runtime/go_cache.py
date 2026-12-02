@@ -1034,6 +1034,7 @@ def last_managed_use(directory, rows, owner, work, admin, snapshot=None):
     boot = None
     for row, raw in rows:
         name = row["task"]
+        record_path = directory / (name + ".json")
         if name == task:
             row = owner  # Use the owner's validated in-memory schema without migrating the shared snapshot.
         repository = (row.get("admission") or {}).get("repository_identity")
@@ -1051,11 +1052,22 @@ def last_managed_use(directory, rows, owner, work, admin, snapshot=None):
                     and not assignment_uses_checkout(assignment, work, admin, repository, job, finished=finished,
                                                     checkout_match=checkout_match)):
                 continue
+            harness = factory.worker_hint(request["command"])
+            if assignment["state"] == "abandoned":
+                if name != task:
+                    factory.validate_task(record_path, factory.decode_json(raw))
+                evidence[record_path] = raw
+                if harness:
+                    for suffix in ("json", "jsonl"):
+                        artifact = directory / f"{name}.{key}.{harness}.{suffix}"
+                        if not evidence_unchanged(artifact, None):
+                            raise factory.FactoryError(f"{job}: conflicting native evidence at {artifact}")
+                        evidence[artifact] = None
+                continue  # No launch means there is no exit to age from.
             if not finished:
                 raise factory.FactoryError(f"{job}: no observed process exit; retain the cache")
-            evidence[directory / (name + ".json")] = raw
+            evidence[record_path] = raw
             last_exit = max(last_exit or 0, closed["at"])
-            harness = factory.worker_hint(request["command"])
             if harness:
                 path = directory / f"{name}.{key}.{harness}.json"
                 try:
@@ -1066,7 +1078,7 @@ def last_managed_use(directory, rows, owner, work, admin, snapshot=None):
                             or assignment["result"] is not None or not factory.launch_runtime(assignment)):
                         raise
                     if name != task:
-                        factory.validate_task(directory / (name + ".json"), factory.decode_json(raw))
+                        factory.validate_task(record_path, factory.decode_json(raw))
                     args = factory.evidence_worker_args(harness, importlib.import_module(harness + "_worker").parser(),
                                                         key, row, assignment, replay=True)
                     observed = checkout_binding(work, admin, owner["admission"]["repository_identity"])

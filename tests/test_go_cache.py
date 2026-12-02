@@ -214,6 +214,34 @@ class LinkedCache(test_provisioning.ProvisionedRepository):
         self.assertTrue(list(self.cache.glob("*/*-d")))
         self.assertEqual(self.protected(), protected)
 
+    def test_hourly_retires_after_abandoned_launch_but_not_conflicting_events(self):
+        brief = self.state / "fixture.qa.md"
+        factory.save(brief, "Review the fixture")
+        command = factory.codex_command(self.path, task="fixture", assignment_id="qa",
+            codex=sys.executable, model="fixture", effort="high", cwd=str(self.destination), role="qa")
+        request = dict(self.assignment["request"], command=command, role="qa", inputs=self.record["inputs"],
+                       instructions_sha256=hashlib.sha256(brief.read_bytes()).hexdigest())
+        reader = dict(request=request, brief=str(brief), state="launching", result=None, native_collected=False,
+                      window_label="qa-qa-abcd1234", launch_checkout=go_cache.checkout_binding(
+                          self.destination, self.admin, self.record["admission"]["repository_identity"]))
+        self.attest(reader)
+        self.record["assignments"]["qa"] = reader
+        factory.save(self.path, self.record)
+        self.assertIn("no observed process exit", self.trim()["bulk_retain_reason"])
+        rex = Mock()
+        rex.call.return_value = dict(session_id=self.record["session_id"], label=self.record["session_label"])
+        self.record = factory.abandon_launch(self.path, rex, assignment_id="qa", reason="No Rex pane was created")
+        artifact = brief.with_suffix(".codex.jsonl")
+        factory.save(artifact, {})
+        self.set_cache_time(self.at)
+        self.assertIn("conflicting native evidence", self.trim().get("bulk_retain_reason", ""))
+        artifact.unlink()
+        self.set_cache_time(self.at)
+        row = self.trim()
+        self.assertEqual((row["decision"], row["maintenance"], row["last_terminal"]),
+                         ("cleaned", "idle-retirement", self.at), row)
+        self.assertGreater(row["reclaimed_bytes"], 0)
+
     def test_hourly_retires_two_finished_subfloor_caches_in_one_repository(self):
         other = self.state / "second.json"
         work = self.root / "second"
