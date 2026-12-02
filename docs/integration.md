@@ -221,7 +221,7 @@ The combined candidate applies corrected #256, this #257 replay, then #259.
 Repeat the schema 11–15 and imported-contributor controls on that head. Exercise
 retention and same-scope PID checks for v8 receipts and managed Codex commit-writer
 v9 receipts through the read-only cache census. Replay the clean advanced reader through first collection and verify
-that its dependent cache remains ineligible for retirement. Use
+that its dependent cache remains ineligible for attended retirement under the historical evidence checks. Use
 `integration.collected_native` and `release_evidence.validate_delivery` with
 Claude v5 evidence. Preserve the launch attestation and the physical checkout
 witness at Rex entry. Verify stored Rex exits for contributors, omitted readers

@@ -6135,7 +6135,7 @@ def main(argv=None):
     caches.add_argument("--repo", required=True, type=Path)
     cache_action = caches.add_mutually_exclusive_group()
     cache_action.add_argument("--clean-task", help="Retire one eligible cache during an attended exclusive maintenance window")
-    cache_action.add_argument("--trim-go", type=Path, metavar="GO", help="Age verified private local caches with this absolute trusted Go executable")
+    cache_action.add_argument("--trim-go", type=Path, metavar="GO", help="Retire idle owned caches and age other verified caches with this absolute trusted Go executable")
     release = sub.add_parser("release-worktree", help="Remove the task's provisioned worktree after its work is done; the branch stays")
     release.add_argument("--task", required=True)
     retire = sub.add_parser("retire-closed-pr", help="Retire the exact task checkout and local branch for a closed, unmerged PR")

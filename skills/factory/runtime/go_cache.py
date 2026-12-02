@@ -1,9 +1,10 @@
-"""Linked-cache census, attended retirement and native Go aging."""
+"""Linked-cache census, idle and attended retirement, and native Go aging."""
 from contextlib import contextmanager, ExitStack
 import calendar
 import ctypes
 import errno
 import fcntl
+from functools import cache as memoize
 import hashlib
 import importlib
 import os
@@ -26,6 +27,8 @@ IDLE_SECONDS = 24 * 3600
 GO_BUILD_SECONDS = 120
 DARWIN = ctypes.CDLL(None, use_errno=True)
 TASK = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+LEGACY_RECEIPT_VERSIONS = {"codex": (4, 5, 6), "claude": (1, 2, 3, 4, 5),
+                           "grok": (2, 3, 4), "antigravity": (1, 2, 3, 4)}
 
 
 @contextmanager
@@ -118,15 +121,41 @@ def public_review_snapshot(path):
         return False  # The caller reports the original ownership refusal.
 
 
-def records(directory):
+def private_record(path):
+    raw = factory.read_record_bytes(path, private=True)
+    return factory.decode_json(raw.decode("utf-8")), raw
+
+
+def native_paths(path):
+    receipt = factory.decode_json(factory.read_record_bytes(path, private=True))
+    return {key: receipt[key] for key in ("cwd", "checkout", "worktree_git_dir", "repository_identity")
+            if key in receipt}
+
+
+def snapshot_record(path, snapshot, read):
+    # Re-enumerate under each admin lock. Reuse only a file that still has the same identity and contents.
+    if snapshot is None:
+        return read(path)
+    info = path.lstat()
+    key = (path, info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size)
+    if key not in snapshot:
+        value = read(path)
+        current = path.lstat()
+        if (not os.path.samestat(info, current)
+                or (info.st_ctime_ns, info.st_size) != (current.st_ctime_ns, current.st_size)):
+            raise factory.FactoryError(f"State record changed during cache observation at {path}; retry")
+        snapshot[key] = value
+    return snapshot[key]
+
+
+def records(directory, snapshot=None):
     # Original task snapshots only. Foreign lines can also launch against this checkout.
     items = []
     for path in directory.iterdir():
         if path.suffix != ".json" or not TASK.fullmatch(path.stem):
             continue
         try:
-            raw = factory.read_record_bytes(path, private=True)
-            row = factory.decode_json(raw.decode("utf-8"))
+            row, raw = snapshot_record(path, snapshot, private_record)
         except OSError as exc:
             if public_review_snapshot(path):
                 continue
@@ -345,7 +374,6 @@ def terminal_attempt(record, directory, work, admin, name, assignment, *, ordina
             or success and (type(receipt.get("exit_code")) is not int or receipt["exit_code"] != 0)):
         raise factory.FactoryError(f"{job}: inspect inconsistent terminal receipt and Rex exit")
     version = receipt.get("schema_version")
-    versions = {"codex": (4, 5, 6), "claude": (1, 2, 3, 4, 5), "grok": (2, 3, 4), "antigravity": (1, 2, 3, 4)}
     if type(version) is not int:
         raise factory.FactoryError(f"{job}: restore the original versioned native receipt")
     if harness == "codex":
@@ -360,7 +388,7 @@ def terminal_attempt(record, directory, work, admin, name, assignment, *, ordina
                 or not (gone(native_process, scope, receipt["exit_code"])
                         or release_replay and newer_darwin_pid(native_process, scope))):
             raise factory.FactoryError(f"{job}: recorded native process is active or cannot be verified")
-    elif version not in versions[harness] or "native_process" in receipt:
+    elif version not in LEGACY_RECEIPT_VERSIONS[harness] or "native_process" in receipt:
         raise factory.FactoryError(f"{job}: use the runtime owning this native process/receipt version")
     selected_writer = False
     if success:
@@ -440,12 +468,12 @@ def check_launch_stores(directory, admin):
             raise factory.FactoryError("Another or unknown state store published launch intent for this Git directory")
 
 
-def assignment_uses_checkout(assignment, work, admin, repository, label):
+def assignment_uses_checkout(assignment, work, admin, repository, label, *, finished=False, checkout_match=uses_checkout):
     req = assignment["request"]
     command = req["command"]
     if not isinstance(command, list) or not all(isinstance(arg, str) for arg in command):
         raise factory.FactoryError(f"Cannot rule out reuse; restore {label}")
-    match = uses_checkout(work, admin, req["cwd"])
+    match = checkout_match(work, admin, req["cwd"])
     bound = False
     for i, arg in enumerate(command):
         option, sep, value = arg.partition("=")
@@ -456,16 +484,18 @@ def assignment_uses_checkout(assignment, work, admin, repository, label):
         if bound or not Path(value).is_absolute():
             raise factory.FactoryError(f"Restore unbound worktree request for {label}")
         bound = True
-        match |= matches_admin(admin, value, repository)
-    if not bound and not Path(req["cwd"]).is_dir():
+        if not finished or os.path.lexists(value):
+            match |= matches_admin(admin, value, repository)
+    if not finished and not bound and not Path(req["cwd"]).is_dir():
         raise factory.FactoryError(f"Cannot rule out reuse by {label}; restore the original cwd")
     return match
 
 
-def receipt_uses_checkout(receipt, work, admin):
-    return (uses_checkout(work, admin, receipt["cwd"])
-            or "checkout" in receipt and uses_checkout(work, admin, receipt["checkout"])
-            or matches_admin(admin, receipt["worktree_git_dir"], receipt.get("repository_identity")))
+def receipt_uses_checkout(receipt, work, admin, *, present_only=False, checkout_match=uses_checkout):
+    return (checkout_match(work, admin, receipt["cwd"])
+            or "checkout" in receipt and checkout_match(work, admin, receipt["checkout"])
+            or (not present_only or os.path.lexists(receipt["worktree_git_dir"]))
+            and matches_admin(admin, receipt["worktree_git_dir"], receipt.get("repository_identity")))
 
 
 def check_release_users(directory, owner, work, admin, witness, *, allow_delivered):
@@ -684,12 +714,12 @@ def inventory(command, timeout):
         return process.pid, listing, diagnostics
 
 
-def process_check(work, admin, task, intervals, *, release=None):
-    """Check observed users. Cache retirement also needs complete process coverage."""
+def process_check(work, admin, task, intervals, *, release=None, observed_only=False):
+    """Check visible users. The attended path also checks possible descendants."""
     scope_gaps = {}
     if any(not str(p).isascii() or not str(p).isprintable() or "\\" in str(p) for p in (work, admin)):
         raise factory.FactoryError("Cannot match the worktree path unambiguously in the process listing")
-    observed_only = release == "delivered"
+    observed_only = observed_only or release == "delivered"
     boot = earliest = None
     if not observed_only:
         boot = boot_time()
@@ -980,7 +1010,203 @@ def native_build(go, cache, lock_fds):
     return run_go(GO_BUILD_SECONDS, "build", "-trimpath", ".", stdout=subprocess.DEVNULL)
 
 
-def age_native_cache(repo, cache, go, mount, result):
+def evidence_unchanged(path, expected):
+    if expected is not None:
+        return factory.read_record_bytes(path, private=True) == expected
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def last_managed_use(directory, rows, owner, work, admin, snapshot=None):
+    """Read launch and exit evidence for this cache without replaying Git delivery."""
+    check_launch_stores(directory, admin)
+    task = owner["task"]
+    if release_started(directory / (task + ".json")):
+        raise factory.FactoryError(f"Inspect the release records for the surviving checkout of {task}")
+    checkout_match = memoize(uses_checkout)
+    cache_path = str(admin / "go-build")
+    last_exit = None
+    evidence = {}
+    scope = None
+    boot = None
+    for row, raw in rows:
+        name = row["task"]
+        record_path = directory / (name + ".json")
+        if name == task:
+            row = owner  # Use the owner's validated in-memory schema without migrating the shared snapshot.
+        repository = (row.get("admission") or {}).get("repository_identity")
+        item = row.get("provisioning")
+        if name != task and item and (checkout_match(work, admin, item["request"]["path"])
+                or item.get("git_dir") and os.path.lexists(item["git_dir"])
+                and matches_admin(admin, item["git_dir"], repository)):
+            raise factory.FactoryError(f"Reconcile conflicting provisioning by {name}")
+        for key, assignment in row["assignments"].items():
+            job = f"{name}/{key}"
+            request = assignment["request"]
+            closed = assignment.get("closed")
+            finished = bool(closed and factory.valid_closed(assignment) and closed["state"] != "lost")
+            if (name != task and not any(cache_path in arg for arg in request["command"])
+                    and not assignment_uses_checkout(assignment, work, admin, repository, job, finished=finished,
+                                                    checkout_match=checkout_match)):
+                continue
+            harness = factory.worker_hint(request["command"])
+            if assignment["state"] == "abandoned":
+                if name != task:
+                    factory.validate_task(record_path, factory.decode_json(raw))
+                evidence[record_path] = raw
+                if harness:
+                    for suffix in ("json", "jsonl"):
+                        artifact = directory / f"{name}.{key}.{harness}.{suffix}"
+                        if not evidence_unchanged(artifact, None):
+                            raise factory.FactoryError(f"{job}: conflicting native evidence at {artifact}")
+                        evidence[artifact] = None
+                continue  # No launch means there is no exit to age from.
+            if not finished:
+                raise factory.FactoryError(f"{job}: no observed process exit; retain the cache")
+            evidence[record_path] = raw
+            last_exit = max(last_exit or 0, closed["at"])
+            if harness:
+                path = directory / f"{name}.{key}.{harness}.json"
+                try:
+                    evidence[path] = factory.read_record_bytes(path, private=True)
+                except FileNotFoundError:
+                    # A reader can exit at native preflight before publishing its receipt.
+                    if (closed["state"] != "failed" or assignment["native_collected"] is not False
+                            or assignment["result"] is not None or not factory.launch_runtime(assignment)):
+                        raise
+                    if name != task:
+                        factory.validate_task(record_path, factory.decode_json(raw))
+                    args = factory.evidence_worker_args(harness, importlib.import_module(harness + "_worker").parser(),
+                                                        key, row, assignment, replay=True)
+                    observed = checkout_binding(work, admin, owner["admission"]["repository_identity"])
+                    cwd = Path(request["cwd"])
+                    if (args.write or args.role not in (None, request["role"])
+                            or args.receipt != path or args.worktree_git_dir != admin
+                            or not cwd.is_relative_to(work) or cwd.resolve(strict=True) != cwd
+                            or Path(factory.git_worktree(cwd)) != work or not observed or repository != observed["repository"]
+                            or assignment.get("launch_checkout") != {**observed, "head": request["inputs"]["candidate"]}):
+                        raise factory.FactoryError(f"{job}: missing original reader checkout or receipt binding") from None
+                    for absent in (path, args.events, factory.reset_patch(path)):
+                        if not evidence_unchanged(absent, None):
+                            raise factory.FactoryError(f"{job}: conflicting native evidence at {absent}") from None
+                        evidence[absent] = None
+                    continue
+                receipt = factory.decode_json(evidence[path])
+                version = receipt["schema_version"]
+                pid_receipt = version == factory.SCRATCH_RECEIPT_VERSION or (
+                    harness == "codex" and version == factory.CODEX_COMMIT_RECEIPT_VERSION)
+                if (type(version) is not int or not pid_receipt and version not in (*LEGACY_RECEIPT_VERSIONS[harness], 7)
+                        or pid_receipt != ("native_process" in receipt)):
+                    raise factory.FactoryError(f"{job}: cannot verify the native process receipt version")
+                argv = factory.native_argument_view(request["command"])
+                if (receipt["job"] != job or receipt["kind"] != harness + "-execution"
+                        or ("--worktree-git-dir", receipt["worktree_git_dir"]) not in zip(argv, argv[1:])
+                        or receipt["repository_identity"] != repository
+                        or receipt["cwd"] != request["cwd"] or receipt["inputs"] != request["inputs"]
+                        or receipt["brief_sha256"] != request["instructions_sha256"]
+                        or receipt["state"] != ("completed" if closed["state"] == "exited" else "failed")
+                        or closed["state"] == "exited" and (type(receipt["exit_code"]) is not int or receipt["exit_code"] != 0)):
+                    raise factory.FactoryError(f"{job}: reconcile the native receipt with the recorded exit")
+                if pid_receipt:
+                    scope = scope or factory.process_scope()
+                    identity = receipt.get("native_process")
+                    if isinstance(identity, dict) and identity.get("scope") and identity["scope"] != scope:
+                        boot = boot or boot_time()
+                        if 0 < closed["at"] < boot <= time.time():
+                            continue  # The recorded exit predates every process on this host boot.
+                    if not (factory.process_proven_gone(identity, scope, receipt.get("exit_code"))
+                            or newer_darwin_pid(identity, scope)):
+                        raise factory.FactoryError(f"{job}: native process is active or cannot be verified")
+    if last_exit is None:
+        raise factory.FactoryError(f"{task}: no finished assignment for this cache")
+    check_unmatched_receipts(directory, task, work, admin, evidence, snapshot, checkout_match)
+    return last_exit, evidence
+
+
+def check_unmatched_receipts(directory, task, work, admin, evidence, snapshot, checkout_match):
+    for path in directory.glob("*.*.*.json"):
+        parts = path.name.split(".")
+        if len(parts) == 4 and parts[2] in factory.NATIVE_HARNESSES and path not in evidence:
+            receipt = snapshot_record(path, snapshot, native_paths)
+            if parts[0] == task or receipt_uses_checkout(receipt, work, admin, present_only=True, checkout_match=checkout_match):
+                raise factory.FactoryError(f"Reconcile unmatched native receipt {path.name}")
+
+
+def retire_contents(cache, fd, mount, result, *, before=None):
+    result["decision"] = "failed"
+    cache_contents(fd, mount, clean=True)
+    after = set()
+    _, result["after_kib"], _ = cache_contents(fd, mount, entries=after)
+    if not os.path.samestat(os.fstat(fd), cache.lstat()):
+        raise factory.FactoryError("Cache identity changed during cleanup")
+    if before is not None:
+        result.update(removed_entries=len(before - after), retained_entries=len(before & after))
+        if after:
+            raise factory.FactoryError("Go cache entries remain after idle retirement; inspect the cache")
+    elif result["after_kib"] >= MIN_KIB:
+        raise factory.FactoryError("Cache still exceeds the size floor; inspect the remaining entries")
+    result["reclaimed_bytes"] = (result["size_kib"] - result["after_kib"]) * 1024
+
+
+def retire_idle_cache(directory, repo, cache, fds, mount, sample, before, result, snapshot):
+    admin = cache.parent
+    with ExitStack() as locks:
+        try:
+            real_directory(directory)
+            rows = records(directory, snapshot)
+            owners = [(r, raw) for r, raw in rows if (r.get("provisioning") or {}).get("git_dir") == str(admin)]
+            if len(owners) != 1:
+                raise factory.FactoryError("Need one provisioned task with this exact Git directory")
+            owner, raw = owners[0]
+            task = owner["task"]
+            path = directory / (task + ".json")
+            owner = factory.validate_task(path, factory.decode_json(raw))
+            lock_paths = (factory.execution_lock_path(directory, factory.task_line(owner)), path.with_suffix(".lock"))
+            owner_fds = [locks.enter_context(inode_lock(p, directory=False)) for p in lock_paths]
+            if factory.read_record_bytes(path, private=True) != raw:
+                raise factory.FactoryError("Owner changed while acquiring cache maintenance locks")
+            original = binding(owner, repo, cache)
+            work = original[0]
+            result.update(task=task, owner_record=str(path))
+            if time.time() - sample[0] < IDLE_SECONDS:
+                result.update(reason="Wait for 24 hours after the last cache write",
+                              removed_entries=0, retained_entries=len(before))
+                return True
+            terminal, evidence = last_managed_use(directory, rows, owner, work, admin, snapshot)
+            result["last_terminal"] = terminal
+            if time.time() - terminal < IDLE_SECONDS:
+                # Running the aging build here would refresh the very clock we are waiting on.
+                result.update(reason="Wait for 24 hours after the last terminal observation and cache write",
+                              removed_entries=0, retained_entries=len(before))
+                return True
+            result.update(process_check(work, admin, task, (), observed_only=True))
+        except (factory.FactoryError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+            result["bulk_retain_reason"] = str(exc)
+            return False
+
+        if any(not os.path.samestat(p.lstat(), os.fstat(fd)) for p, fd in zip((admin, cache), fds)):
+            raise factory.FactoryError("Admin or cache identity changed before idle cache cleanup")
+        check_mounts(repo, work, cache, native_mount=mount)
+        if cache_contents(fds[-1], mount) != sample:
+            raise factory.FactoryError("Cache changed during observation; retry census")
+        check_launch_stores(directory, admin)
+        check_unmatched_receipts(directory, task, work, admin, evidence, snapshot, memoize(uses_checkout))
+        evidence[path] = raw
+        if (release_started(path) or any(not evidence_unchanged(p, saved) for p, saved in evidence.items())
+                or binding(owner, repo, cache) != original
+                or any(not os.path.samestat(p.lstat(), os.fstat(fd)) for p, fd in
+                       zip((*lock_paths, admin, cache), (*owner_fds, *fds)))):
+            raise factory.FactoryError("Owner, worktree or lock identity changed before idle cache cleanup")
+        result["maintenance"] = "idle-retirement"
+        retire_contents(cache, fds[-1], mount, result, before=before)
+        result.update(decision="cleaned", reason="Idle cache retired and allocated size verified")
+        return True
+
+
+def maintain_cache(directory, repo, cache, go, mount, result, snapshot):
     admin = cache.parent
     device = real_directory(repo).st_dev
     with inode_lock(admin) as admin_fd, inode_lock(cache) as cache_fd:
@@ -1006,12 +1232,18 @@ def age_native_cache(repo, cache, go, mount, result):
         original = verify_paths()
         result["worktree"] = str(original[0])
         before = set()
-        result["last_cache_write"], result["size_kib"], _ = cache_contents(cache_fd, mount, entries=before)
+        sample = cache_contents(cache_fd, mount, size_only=True, entries=before)
+        result["last_cache_write"], result["size_kib"], _ = sample
         if verify_paths() != original:
             raise factory.FactoryError("Checkout identity changed before native aging")
         if not before:
             result.update(reason="No native Go entries to age", removed_entries=0, retained_entries=0)
             return
+        if retire_idle_cache(directory, repo, cache, fds, mount, sample, before, result, snapshot):
+            return
+        if verify_paths() != original or cache_contents(cache_fd, mount) != sample:
+            raise factory.FactoryError("Checkout or cache changed during observation; retry native aging")
+        result["maintenance"] = "native-aging"
         result["decision"] = "failed"
         try:
             build = native_build(go, cache, fds)
@@ -1068,6 +1300,7 @@ def _census(directory, repo, clean_task, trim_go):
             rows = records(directory)
         except (factory.FactoryError, OSError) as exc:
             state_problem = str(exc)
+    snapshot = {}
     report = []
     base_fd = os.open(base, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -1087,7 +1320,7 @@ def _census(directory, repo, clean_task, trim_go):
             except FileNotFoundError:
                 continue
             if trim_go is not None:
-                age_native_cache(repo, cache, trim_go, mount, result)
+                maintain_cache(directory, repo, cache, trim_go, mount, result, snapshot)
                 report.append(result)
                 continue
             owners = [(r, raw) for r, raw in rows if (r.get("provisioning") or {}).get("git_dir") == str(admin)]
@@ -1159,19 +1392,13 @@ def _census(directory, repo, clean_task, trim_go):
                     if (final != retirement_sample or final[1] < MIN_KIB
                             or time.time() - max(terminal, final[0]) < IDLE_SECONDS):
                         raise factory.FactoryError("Cache changed during observation; rerun the census")
-                    result.update(decision="failed")
-                    cache_contents(fds[-1], mount, clean=True)
-                    if not os.path.samestat(os.fstat(fds[-1]), cache.lstat()):
-                        raise factory.FactoryError("Cache identity changed during cleanup")
-                    _, result["after_kib"], _ = cache_contents(fds[-1], mount)
-                    if result["after_kib"] >= MIN_KIB:
-                        raise factory.FactoryError("Cache still exceeds the size floor; inspect the remaining entries")
+                    retire_contents(cache, fds[-1], mount, result)
                     result.update(decision="cleaned", reason="Attended cleanup completed and cache readback passed")
                 else:
                     result.update(decision="eligible", reason="Owner, terminal exits, process, age and size checks passed. Retirement requires attended writer exclusion.")
         except (factory.FactoryError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
             if result["decision"] == "failed":
-                result["reason"] = (f"Native Go aging failed ({exc}); inspect the cache before retrying" if trim_go is not None
+                result["reason"] = (f"Native Go aging failed ({exc}); inspect the cache before retrying" if result.get("maintenance") == "native-aging"
                                     else f"Go cache cleanup may be partial ({exc}); rerun the census")
             else:
                 result.update(decision="retained", reason=str(exc))

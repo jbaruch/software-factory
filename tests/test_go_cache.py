@@ -79,7 +79,7 @@ class LinkedCache(test_provisioning.ProvisionedRepository):
         self.assignment = self.record["assignments"]["writer"]
         self.addCleanup(patch.stopall)
         patch.object(go_cache.time, "time", return_value=self.at + go_cache.IDLE_SECONDS + 1).start()
-        # Scale only the byte floor for this small native build.
+        # Scale the attended retirement floor for this small native build.
         size = sum(p.stat().st_blocks for p in (self.cache, *self.cache.rglob("*"))) // 2
         patch.object(go_cache, "MIN_KIB", size // 2).start()
         # This fixture owns the only build process and keeps it stopped until readback.
@@ -142,7 +142,8 @@ class LinkedCache(test_provisioning.ProvisionedRepository):
         recent.write_bytes(b"recent fixture")
         root, readme = self.cache.stat(), (self.cache / "README").read_bytes()
         protected = self.protected()
-        with patch.dict(os.environ, TMPDIR=str(self.root), GOFLAGS="-unknown", GOTOOLCHAIN="missing", GOENV="/missing",
+        with go_cache.inode_lock(self.path.with_suffix(".lock"), directory=False), \
+                patch.dict(os.environ, TMPDIR=str(self.root), GOFLAGS="-unknown", GOTOOLCHAIN="missing", GOENV="/missing",
                         GOCACHEPROG="/missing", GOPROXY="invalid", GOROOT="/missing"):
             row = self.trim()
             self.assertEqual((row["decision"], row["removed_entries"]), ("retained", 0), row)
@@ -169,12 +170,263 @@ class LinkedCache(test_provisioning.ProvisionedRepository):
             self.assertIn("one provisioned task", self.inspect(clean)["reason"])
         (self.cache / "trim.txt").write_text(str(self.at))
         old = next(self.cache.glob("*/*-a"))
-        with patch.object(go_cache, "records", side_effect=AssertionError("read historical tasks")):
-            row = self.trim()
+        row = self.trim()
+        self.assertIn("one provisioned task", row["bulk_retain_reason"])
+        self.assertEqual(row["maintenance"], "native-aging")
         self.assertEqual(row["decision"], "cleaned", row)
         self.assertGreater(row["removed_entries"], 0)
         self.assertFalse(old.exists())
         self.build()
+
+    def test_hourly_retirement_after_finished_reader_and_native_aging(self):
+        self.historical_local_reader()
+        with go_cache.launch_lock(self.admin, self.state):
+            pass
+        writer = self.record["assignments"]["writer"]
+        closed = writer.pop("closed")
+        factory.save(self.path, self.record)
+        # Two hourly calls while the writer is still admitted leave bulk cleanup to a later call.
+        for hour in (25, 26):
+            self.set_cache_time(self.at)
+            with patch.object(go_cache.time, "time", return_value=self.at + hour * 3600):
+                row = self.trim()
+            self.assertIn("fixture/writer", row["bulk_retain_reason"])
+            self.assertEqual(row["maintenance"], "native-aging")
+        writer["closed"] = closed
+        factory.save(self.path, self.record)
+        latest = max(p.stat().st_mtime_ns for p in (self.cache, *self.cache.rglob("*"))) / 1_000_000_000
+        root = self.cache.stat()
+        protected = self.protected()
+        self.terminal.isatty = lambda: False
+        for hour in (1, 2, 23):
+            with patch.object(go_cache.time, "time", return_value=latest + hour * 3600):
+                row = self.trim()
+            self.assertEqual((row["decision"], row["last_cache_write"]), ("retained", latest))
+            self.assertIn("24 hours", row["reason"])
+        with patch.object(go_cache.time, "time", return_value=latest + go_cache.IDLE_SECONDS + 1):
+            row = self.trim()
+        self.assertEqual((row["decision"], row["maintenance"]), ("cleaned", "idle-retirement"), row)
+        self.assertEqual(row["reclaimed_bytes"], (row["size_kib"] - row["after_kib"]) * 1024)
+        self.assertGreater(row["reclaimed_bytes"], 0)
+        self.assertFalse(list(self.cache.glob("*/*")))
+        self.assertTrue(os.path.samestat(self.cache.stat(), root))
+        self.build()
+        self.assertTrue(list(self.cache.glob("*/*-d")))
+        self.assertEqual(self.protected(), protected)
+
+    def test_hourly_retires_after_abandoned_launch_but_not_conflicting_events(self):
+        brief = self.state / "fixture.qa.md"
+        factory.save(brief, "Review the fixture")
+        command = factory.codex_command(self.path, task="fixture", assignment_id="qa",
+            codex=sys.executable, model="fixture", effort="high", cwd=str(self.destination), role="qa")
+        request = dict(self.assignment["request"], command=command, role="qa", inputs=self.record["inputs"],
+                       instructions_sha256=hashlib.sha256(brief.read_bytes()).hexdigest())
+        reader = dict(request=request, brief=str(brief), state="launching", result=None, native_collected=False,
+                      window_label="qa-qa-abcd1234", launch_checkout=go_cache.checkout_binding(
+                          self.destination, self.admin, self.record["admission"]["repository_identity"]))
+        self.attest(reader)
+        self.record["assignments"]["qa"] = reader
+        factory.save(self.path, self.record)
+        self.assertIn("no observed process exit", self.trim()["bulk_retain_reason"])
+        rex = Mock()
+        rex.call.return_value = dict(session_id=self.record["session_id"], label=self.record["session_label"])
+        self.record = factory.abandon_launch(self.path, rex, assignment_id="qa", reason="No Rex pane was created")
+        artifact = brief.with_suffix(".codex.jsonl")
+        factory.save(artifact, {})
+        self.set_cache_time(self.at)
+        self.assertIn("conflicting native evidence", self.trim().get("bulk_retain_reason", ""))
+        artifact.unlink()
+        self.set_cache_time(self.at)
+        row = self.trim()
+        self.assertEqual((row["decision"], row["maintenance"], row["last_terminal"]),
+                         ("cleaned", "idle-retirement", self.at), row)
+        self.assertGreater(row["reclaimed_bytes"], 0)
+
+    def test_hourly_retires_two_finished_subfloor_caches_in_one_repository(self):
+        other = self.state / "second.json"
+        work = self.root / "second"
+        factory.admit(other, task="second", goal="Build a second fixture",
+                      repository=str(self.repo), acceptance=["requirements.md"])
+        factory.set_inputs(other, candidate="HEAD", requirements="requirements-v1")
+        status, _, err = self.cli("provision", "--task", "second", "--id", "backend", "--path", str(work))
+        self.assertEqual(status, 0, err)
+        owner = factory.load_task(other)
+        cache = Path(owner["provisioning"]["git_dir"]) / "go-build"
+        shutil.copytree(self.cache, cache)
+        if sys.platform == "darwin":
+            factory.exclude_from_time_machine(cache)
+        brief = self.state / "second.writer.md"
+        factory.save(brief, "Build the fixture")
+        request = dict(self.assignment["request"], cwd=str(work), command=[sys.executable, "--version"],
+                       inputs=owner["inputs"])
+        owner.update(rex=self.record["rex"], session_id="session")
+        owner["assignments"]["writer"] = dict(request=request, state="launched", result=None, native_collected=False,
+                                             window_label="backend-writer-abcd1234", brief=str(brief),
+                                             window_id="w", block_id="b", closed=self.assignment["closed"])
+        factory.save(other, owner)
+
+        with patch.object(go_cache, "MIN_KIB", 1024 * 1024):
+            status, out, err = self.cli("go-caches", "--repo", str(self.repo), "--trim-go", shutil.which("go"))
+        self.assertEqual(status, 0, err)
+        rows = json.loads(out)
+        self.assertCountEqual([row["cache"] for row in rows], [str(self.cache), str(cache)])
+        for row in rows:
+            self.assertLess(row["size_kib"], 1024 * 1024)
+            self.assertEqual((row["decision"], row["maintenance"]), ("cleaned", "idle-retirement"), row)
+            self.assertGreater(row["removed_entries"], 0)
+            self.assertGreater(row["reclaimed_bytes"], 0)
+            self.assertFalse(list(Path(row["cache"]).glob("*/*")))
+
+    def test_hourly_failed_reader_without_native_receipt(self):
+        command = factory.grok_command(self.path, task="fixture", assignment_id="reader", role="qa",
+                                       grok=sys.executable, model="fixture", effort="high", cwd=str(self.destination))
+        receipt = self.state / "fixture.reader.grok.json"
+        brief = self.state / "fixture.reader.md"
+        factory.save(brief, "Review the fixture")
+        request = dict(self.assignment["request"], role="qa", inputs=self.record["inputs"], command=command,
+                       instructions_sha256=hashlib.sha256(brief.read_bytes()).hexdigest())
+        reader: dict = dict(self.assignment, request=request, native_collected=False, result=None, brief=str(brief),
+                      window_label="qa-reader-abcd1234", block_id="reader", window_id="reader",
+                      launch_checkout=go_cache.checkout_binding(self.destination, self.admin,
+                                                                self.record["admission"]["repository_identity"]))
+        self.attest(reader)
+        self.record["assignments"]["reader"] = reader
+        failed = dict(reader["closed"], state="failed", exit=dict(exit_code=1))
+        for closed in (None, dict(failed, state="lost", exit=None, reason="missing block")):
+            self.set_cache_time(self.at)
+            if closed is None:
+                reader.pop("closed")
+            else:
+                reader["closed"] = closed
+            factory.save(self.path, self.record)
+            self.assertIn("no observed process exit", self.trim()["bulk_retain_reason"])
+
+        reader["closed"] = failed
+        factory.save(self.path, self.record)
+        self.assertIn(str(receipt), self.inspect(True)["reason"])
+        launch = reader["launch_checkout"]
+        reader["launch_checkout"] = dict(launch, marker="changed")
+        factory.save(self.path, self.record)
+        self.set_cache_time(self.at)
+        self.assertIn("original reader checkout", self.trim()["bulk_retain_reason"])
+        reader["launch_checkout"] = launch
+        factory.save(self.path, self.record)
+        for artifact, reason in ((receipt, "reconcile the native receipt"),
+                                 (receipt.with_suffix(".jsonl"), "conflicting native evidence")):
+            self.set_cache_time(self.at)
+            factory.save(artifact, dict(self.native, schema_version=3, job="fixture/reader", kind="grok-execution",
+                                        state="starting", inputs=request["inputs"], brief_sha256=request["instructions_sha256"]))
+            row = self.trim()
+            self.assertEqual(row["maintenance"], "native-aging", row)
+            self.assertIn(reason, row["bulk_retain_reason"])
+            artifact.unlink()
+        self.observer.assert_not_called()
+
+        self.set_cache_time(self.at)
+        self.observer.side_effect = lambda *args, **kwargs: factory.save(receipt, {}) or {}
+        self.assertIn("changed before idle cache cleanup", self.trim()["reason"])
+        self.assertTrue(list(self.cache.glob("*/*-d")))
+        receipt.unlink()
+        self.observer.side_effect = None
+        protected = self.protected()
+        row = self.trim()
+        self.assertEqual((row["decision"], row["maintenance"]), ("cleaned", "idle-retirement"), row)
+        self.assertGreater(row["reclaimed_bytes"], 0)
+        self.assertEqual(self.protected(), protected)
+
+    def test_hourly_snapshot_observes_new_launch_and_replaced_receipt(self):
+        snapshot = {}
+
+        def observe():
+            rows = go_cache.records(self.state, snapshot)
+            return go_cache.last_managed_use(self.state, rows, self.record, self.destination, self.admin, snapshot)
+
+        other = self.state / "another.json"
+        receipt = self.state / "another.qa.codex.json"
+        unrelated = dict(cwd=str(self.repo), worktree_git_dir=str(self.repo / ".git"))
+        factory.save(receipt, unrelated)
+        self.assertEqual(observe()[0], self.at)
+        row = factory.new_task("another")
+        reader: dict = dict(state="launched", request=dict(cwd=str(self.destination), command=["worker"]))
+        row["assignments"]["qa"] = reader
+        factory.save(other, row)
+        with self.assertRaisesRegex(factory.FactoryError, "another/qa: no observed process exit"):
+            observe()
+        reader["request"]["cwd"] = str(self.repo)
+        factory.save(other, row)
+        self.assertEqual(observe()[0], self.at)
+        factory.save(receipt, dict(unrelated, worktree_git_dir=str(self.admin)))
+        with self.assertRaisesRegex(factory.FactoryError, "unmatched native receipt"):
+            observe()
+
+    def test_hourly_retains_external_open_export(self):
+        entry = next(self.cache.glob("*/*-d"))
+        own = os.getpid()
+        # The reader has no matching command or cwd. Only its open file identifies it.
+        ps = f"{own} Sun Sep 13 12:00:00 2020 observer\n42 Sun Sep 13 12:30:00 2020 reader\n".encode()
+        listing = (f"p{own}\0\nfcwd\0tDIR\0n/elsewhere\0\np42\0\nfcwd\0tDIR\0n/elsewhere\0\n"
+                   f"f4\0tREG\0n{entry}\0\n").encode()
+        self.observer.side_effect = self.process_check
+        with patch.object(go_cache, "inventory", side_effect=[(7, ps, b""), (8, listing, b"")]):
+            row = self.trim()
+        self.assertIn("Process 42 has an open path", row["bulk_retain_reason"])
+        self.assertEqual(row["maintenance"], "native-aging")
+        self.assertTrue(entry.is_file())
+
+    def test_hourly_retains_for_unmatched_receipt_created_or_replaced_at_final_check(self):
+        path = self.state / "another.qa.codex.json"
+        entry = next(self.cache.glob("*/*-d"))
+        payload = entry.read_bytes()
+
+        def publish(*args, **kwargs):
+            factory.save(path, dict(self.native, job="another/qa"))
+            return {}
+
+        self.observer.side_effect = publish
+        for replace in (False, True):
+            with self.subTest(replace=replace):
+                if replace:
+                    factory.save(path, dict(cwd=str(self.repo), worktree_git_dir=str(self.repo / ".git")))
+                row = self.trim()
+                self.assertEqual(row["decision"], "retained", row)
+                self.assertIn("unmatched native receipt " + path.name, row["reason"])
+                self.assertEqual(entry.read_bytes(), payload)
+                path.unlink()
+
+    def test_hourly_revalidates_owner_before_removal(self):
+        entries = set(self.cache.rglob("*"))
+        def change(*args, **kwargs):
+            with self.path.open("ab") as record:
+                record.write(b"\n")
+            return {}
+        self.observer.side_effect = change
+        self.assertIn("changed before idle cache cleanup", self.trim()["reason"])
+        self.assertEqual(set(self.cache.rglob("*")), entries)
+
+    def test_hourly_observes_native_pid_and_prior_boot_exit(self):
+        self.native.update(schema_version=factory.CODEX_COMMIT_RECEIPT_VERSION,
+                           native_process=dict(pid=os.getpid(), start_time=None, scope="fixture-boot"))
+        factory.save(self.receipt, self.native)
+        with patch.object(factory, "process_scope", return_value="fixture-boot"):
+            row = self.trim()
+        self.assertIn("native process is active", row["bulk_retain_reason"])
+        self.assertEqual(row["maintenance"], "native-aging")
+        self.set_cache_time(self.at)
+        with patch.object(factory, "process_scope", return_value="next-boot"), \
+                patch.object(go_cache, "boot_time", return_value=self.at + 1):
+            self.assertEqual(self.trim()["maintenance"], "idle-retirement")
+
+    def test_hourly_revalidates_locked_cache_before_removal(self):
+        entries = set(p.relative_to(self.cache) for p in self.cache.rglob("*"))
+        old = self.admin / "original"
+        def replace(*args, **kwargs):
+            self.cache.rename(old)
+            self.cache.mkdir(mode=0o700)
+            return {}
+        self.observer.side_effect = replace
+        self.assertIn("changed before idle cache cleanup", self.trim()["reason"])
+        self.assertEqual(set(p.relative_to(old) for p in old.rglob("*")), entries)
+        self.assertFalse(list(self.cache.iterdir()))
 
     def test_native_aging_requires_native_contents_and_physical_locks(self):
         with patch.object(go_cache, "native_build") as build:
@@ -198,6 +450,7 @@ class LinkedCache(test_provisioning.ProvisionedRepository):
         executable = self.root / "fixture-go"
         executable.write_text("#!/bin/sh\nif [ \"$1\" = env ]; then printf '\\n\\n'; else exit 7; fi\n")
         executable.chmod(0o700)
+        self.path.unlink()
         row = self.trim(str(executable), status=1)
         self.assertEqual(row["decision"], "failed")
         self.assertIn("Go build exited 7", row["reason"])
@@ -211,6 +464,7 @@ class LinkedCache(test_provisioning.ProvisionedRepository):
 
     def gated_compiler_loss(self, stop):
         # The real compiler blocks reading an extra Go source file from a FIFO.
+        self.path.unlink()  # Exercise native aging in the child CLI.
         fixture = self.root / "disposable-trim-go"
         gate = self.root / "gate.go"
         os.mkfifo(gate)
@@ -301,6 +555,8 @@ os.execv({go!r}, [{go!r}, *sys.argv[1:]])
                     pass
 
     def test_native_go_process_failures(self):
+        # Keep native aging under test: an owned, finished, idle cache is retired without Go.
+        self.path.unlink()
         fixture = self.root / "disposable-go"
         ready = self.root / "compiler-ready"
         exit_driver = self.root / "exit-driver"
@@ -364,7 +620,9 @@ raise SystemExit(factory.main())
                         peer.close()
                         deadline = time.monotonic() + 10
                         while not ready.exists():
-                            self.assertIsNone(caller.poll(), "Factory exited before the compiler wrote")
+                            if caller.poll() is not None:
+                                output, _ = caller.communicate(timeout=6)
+                                self.fail(f"Factory exited before the compiler wrote: {output.decode()}")
                             self.assertLess(time.monotonic(), deadline)
                             time.sleep(0.01)
                         for path in paths:
@@ -443,6 +701,7 @@ raise SystemExit(factory.main())
     def test_native_aging_checks_acl_grants_on_cache_and_ancestors(self):
         subprocess.run(["/bin/chmod", "+a", "everyone deny delete", self.root], check=True)
         self.addCleanup(subprocess.run, ["/bin/chmod", "-a", "everyone deny delete", self.root], check=True)
+        self.path.unlink()
         self.assertEqual(self.trim()["go_exit_code"], 0)
         for path, add in ((self.cache, "+ai"), (self.root, "+a")):
             with self.subTest(path=path), patch.object(go_cache, "native_build") as build:
@@ -461,6 +720,7 @@ raise SystemExit(factory.main())
         executable.write_text("#!/bin/sh\nif [ \"$1\" = env ]; then printf '/fixture/backend\\n\\n'; "
                               "else touch \"$GOCACHE/build-ran\"; fi\n")
         executable.chmod(0o700)
+        self.path.unlink()
         row = self.trim(str(executable), status=1)
         self.assertIn("GOCACHEPROG", row["reason"])
         self.assertFalse((self.cache / "build-ran").exists())
@@ -495,6 +755,7 @@ raise SystemExit(factory.main())
                 raise OSError("fixture readback failure")
             return walk(*args, **kwargs)
 
+        self.path.unlink()
         with patch.object(go_cache, "native_build", side_effect=run) as invoked, \
                 patch.object(go_cache, "cache_contents", side_effect=readback):
             row = self.trim(status=1)
@@ -556,6 +817,7 @@ raise SystemExit(factory.main())
                        for path in cache.rglob("*") if path.is_file()}
             damaged.append((cache, pointer, oversized, entries))
 
+        self.path.unlink()
         code, out, err = self.cli("go-caches", "--repo", str(self.repo), "--trim-go", shutil.which("go"))
         self.assertEqual(code, 0, err)
         *retained, valid = json.loads(out)
@@ -1837,6 +2099,9 @@ raise SystemExit(factory.main())
                 binary=sys.executable, server="unix:///fixture")
         self.assertEqual(attempt["state"], "launched")
         self.assertIn("state store", self.inspect(True)["reason"])
+        hourly = self.trim()
+        self.assertIn("state store", hourly["bulk_retain_reason"])
+        self.assertEqual(hourly["maintenance"], "native-aging")
 
     def test_mount_checked_before_size_and_again_on_open_shard(self):
         with patch.object(go_cache, "check_mounts", side_effect=factory.FactoryError("fixture mount")), \
