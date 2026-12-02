@@ -13,4 +13,4 @@ Match assignments to models with the needed tools, effort, and subscription head
 
 ## Step 2 — Run agents
 
-Use ordinary Rex sessions for launches, messages, and results. See `rex skill show`. Launch independent ready assignments in parallel and refill seats as work finishes. Give each writer an isolated worktree under the repository's rules. Use the repository's existing checks and review. If a pool hits a limit, select another suitable subscription or wait for its reset without holding unrelated work.
+Use ordinary Rex sessions for launches, messages, and results. See `rex skill show`. Launch independent ready assignments in parallel and refill seats as work finishes. Give each writer an isolated worktree under the repository's rules. Use the repository's existing checks and review. If a pool hits a limit, select another suitable subscription or wait for its reset without holding unrelated work. Finish here.

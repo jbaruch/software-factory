@@ -2,7 +2,11 @@
 
 A small skill for choosing models and balancing native subscriptions across parallel software assignments. Rex runs the agents and passes messages. Run `rex skill show` for its built-in guide. Your repository owns its development and release workflow.
 
-To adopt the skill in a project, run `acr install github:jbaruch/software-factory`, then `acr realize`. Use the [Factory skill](skills/factory/SKILL.md) when assigning parallel work across Claude Code, Codex, Grok, or Antigravity.
+To adopt the skill in a project, run `acr install github:jbaruch/software-factory`, then `acr realize`.
+
+| Skill | Purpose |
+| --- | --- |
+| [Factory](skills/factory/SKILL.md) | Select models and balance subscriptions across Claude Code, Codex, Grok, and Antigravity. |
 
 ## Existing Factory runs
 
