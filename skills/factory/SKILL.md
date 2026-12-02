@@ -17,7 +17,9 @@ Launch independent ready work in parallel through Rex. Use `rex skill show` for 
 
 Pass `--ephemeral` on every one-shot `codex exec` launch through Rex, including reviews and retries. Never retry without it. Leave interactive Codex sessions unchanged.
 
-On Mini, run disposable builds and checks through `/usr/local/libexec/mini-job run -- <command>` when they fit leased execution. Put the actual build or check inside the lease. The helper supplies private `TMPDIR`, `MINI_SCRATCH`, `GOCACHE`, and npm cache directories for the existing hourly sweep. For work that needs a warm cache, use a repo-owned cache and record its owner and cleanup method in the task. Do not leave unowned cache directories in `/private/tmp`.
+On Mini, run disposable builds and checks through `/usr/local/libexec/mini-job run -- <command>` when they fit leased execution. Pass the actual command and arguments. The helper passes through stdout and stderr and returns the command status or the shell-style signal status. Usage errors exit 2. Setup or launch errors report a diagnostic and exit nonzero. It supplies private `TMPDIR`, `MINI_SCRATCH`, `GOCACHE`, and npm cache directories for the existing hourly sweep. See `execute` and `main` in the installed helper.
+
+For work that needs a warm cache, use a repo-owned cache and record its owner and cleanup method in the task. Do not leave unowned cache directories in `/private/tmp`.
 
 Use native runs that exit after reporting. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
