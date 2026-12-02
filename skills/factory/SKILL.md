@@ -13,6 +13,6 @@ Match assignments to models with the needed tools, effort, and subscription head
 
 ## Step 2 — Run agents
 
-Launch independent ready work in parallel through Rex. Refill free seats without waiting for the batch. Give each writer an isolated worktree and each agent one brief. Ask for a short result with the artifact, checks, and blockers.
+Launch independent ready work in parallel through Rex. Refill free seats as work arrives or finishes. Isolate writers under the repository's rules. Give each agent one brief with readable inputs. Ask for a short result with the artifact, checks, and blockers.
 
-Use `rex wait` on active workers. Read each final result once and close its settled pane. Capture a transcript only to diagnose missing evidence or a failure. Use repository checks and review. Keep the tested patch if native staging is unavailable. Finish here.
+Use native runs that exit after reporting. Wait on workers concurrently with `rex wait`. Read each result once and close its settled pane. Capture only for missing evidence or failure. Use repository checks and review. Keep tested patches if staging is unavailable. Finish here.
