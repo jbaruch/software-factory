@@ -259,6 +259,58 @@ class NativeLauncher(unittest.TestCase):
             self.start(assignment_id="security", role="security")
         self.assertEqual(len(self.creation_calls()), 1)
 
+    def test_rex_endpoint_space_alias_dials_original_pin_in_both_directions(self):
+        literal = "unix:///Rex sockets/control socket.sock"
+        escaped = "unix:///Rex%20sockets/control%20socket.sock"
+        for task, pinned, supplied in (("literal", literal, escaped), ("escaped", escaped, literal)):
+            with self.subTest(pinned=pinned):
+                self.path = self.root / f"{task}.json"
+                self.start(task=task, server=pinned)
+                record = factory.load_task(self.path)
+                saved = self.path.read_bytes()
+                FakeRex.calls.clear()
+                rex = factory.connect(record, server=supplied)
+                self.assertEqual(rex.server, pinned)
+                self.assertEqual(rex.instance_id, FakeRex.instance)
+                self.assertEqual(record["rex"]["server"], pinned)
+                self.assertEqual(FakeRex.calls, [
+                    ("whoami", "--json"), ("session", "inspect", record["session_id"], "--json"),
+                ])
+                self.assertEqual(self.path.read_bytes(), saved)
+
+    def test_rex_endpoint_space_alias_still_refuses_a_different_host(self):
+        record, _ = self.start(server="unix:///Rex sockets/control.sock")
+        FakeRex.host = "another-host"
+        FakeRex.calls.clear()
+        with self.assertRaisesRegex(factory.FactoryError, "Connected Rex host differs"):
+            factory.connect(record, server="unix:///Rex%20sockets/control.sock")
+        self.assertEqual(FakeRex.calls, [("whoami", "--json")])
+
+    def test_rex_endpoint_space_alias_refuses_changed_or_ambiguous_spellings(self):
+        record, _ = self.start()
+        FakeRex.calls.clear()
+        for pinned, supplied in (
+            ("unix:///Rex sockets/control.sock", "unix:///Rex%20sockets/other.sock"),
+            ("unix:///Rex sockets/control.sock", "unix:///Rex%20sockets/./control.sock"),
+            ("unix:///Rex sockets/control.sock", "unix:///Rex%20sockets/dir/../control.sock"),
+            ("unix:///Rex sockets/control.sock", "unix:///Rex%20sockets%2Fcontrol.sock"),
+            ("unix:///Rex sockets/control sock.sock", "unix:///Rex%20sockets/control sock.sock"),
+            ("unix:///Rex sockets/control.sock", "unix:///Rex%2520sockets/control.sock"),
+            ("unix:///Rex 100%/control.sock", "unix:///Rex%20100%/control.sock"),
+            ("unix:///Rex sockets/%63ontrol.sock", "unix:///Rex%20sockets/%63ontrol.sock"),
+            ("unix:///Rex sockets/control.sock?", "unix:///Rex%20sockets/control.sock?"),
+            ("unix:///Rex sockets/control.sock#part", "unix:///Rex%20sockets/control.sock#part"),
+            ("unix://localhost/Rex sockets/control.sock", "unix://localhost/Rex%20sockets/control.sock"),
+            ("unix:////Rex sockets/control.sock", "unix:////Rex%20sockets/control.sock"),
+            ("tcp://host/Rex sockets/control.sock", "tcp://host/Rex%20sockets/control.sock"),
+        ):
+            with self.subTest(pinned=pinned, supplied=supplied):
+                record["rex"]["server"] = pinned
+                self.assertIs(factory.check_pins(record, server=pinned), record["rex"])
+                with self.assertRaisesRegex(factory.FactoryError, "another Rex endpoint"):
+                    factory.connect(record, server=supplied)
+        self.assertEqual(FakeRex.calls, [])
+
     def test_pending_effect_prevents_unrelated_new_launch(self):
         FakeRex.fail_after_create = True
         with self.assertRaises(factory.FactoryError):

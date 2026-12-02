@@ -3639,7 +3639,14 @@ def check_pins(record, binary=None, server=None):
     if binary and str(Path(binary).resolve()) != connection["binary"]:
         raise FactoryError("Task is pinned to another Rex binary")
     if server and server != connection["server"]:
-        raise FactoryError("Task is pinned to another Rex endpoint")
+        literal, escaped = server, connection["server"]
+        if "%" in literal:
+            literal, escaped = escaped, literal
+        # Compare only space escaping in a local absolute path. Keep the stored
+        # endpoint for dialing and leave all exact spellings on the fast path.
+        path = re.fullmatch(r"unix://(/(?!/)[^%?#\\\x00-\x1f\x7f]+)", literal)
+        if not path or escaped != "unix://" + path[1].replace(" ", "%20"):
+            raise FactoryError("Task is pinned to another Rex endpoint")
     return connection
 
 
