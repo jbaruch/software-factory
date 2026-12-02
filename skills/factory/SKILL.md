@@ -21,7 +21,7 @@ On Mini, run disposable builds and checks through `/usr/local/libexec/mini-job r
 
 For work that needs a warm cache, use a repo-owned cache and record its owner and cleanup method in the task. Do not leave unowned cache directories in `/private/tmp`.
 
-Use native runs that exit after reporting. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
+Use native runs that exit after reporting. If the pane holds the only copy of the result, launch with Rex `--keep-open` and keep its pane or unique session reference in the existing task. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
 Read the terminal result once. Save the artifact, checks, and any blocker in the existing task or PR outside Codex history. Capture only for missing evidence or failure. Close the settled pane after saving what is needed to resume. Notify the next owner only if there is a real handoff. A worker's exit is not acceptance. Use repository checks and independent review.
 
