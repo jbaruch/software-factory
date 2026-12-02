@@ -1,8 +1,8 @@
 # Models and subscription usage
 
-Reuse fresh native model and usage readings from the same account on the Rex host. Check routes that can improve fit or provide needed capacity. Stop probing once suitable routes cover the ready work. Start verified work while other views load.
+Reuse fresh native model and usage readings from the same account on the Rex host. Check a known compatible route first. Probe another only if it can improve fit or cover ready work the first cannot. Start verified work while other views load.
 
-Open account-wide views from an already-trusted directory. If a fresh checkout prompts for trust, retry the view once from an existing trusted directory. Do not grant trust to read quota. These views do not require a model turn.
+Open account-wide views from the project's existing trusted checkout, not a fresh worktree or a guessed directory. If a probe prompts for trust, retry once from a known trusted checkout or use an existing authenticated session. Do not grant trust to read quota. No model turn is needed.
 
 | Agent | Model choices | Included usage |
 | --- | --- | --- |
