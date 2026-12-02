@@ -1,23 +1,8 @@
 # Working on Software Factory
 
-Read the relevant part of `docs/design.md` before changing a coordination contract. Keep specialist judgment distinct from mechanical execution and classifier routing. Every Jev question must offer an explicit `uncertain` outcome.
+Read `docs/design.md` before changing the Factory skill. Keep model selection and subscription balancing in the skill and agent operations in Rex.
 
-Run `python3 -m unittest discover -s tests -v`, `python3 scripts/check_design.py` and `acr validate . --json` for relevant changes. Ordinary tests use recorded decisions/fake transports; they must not contact providers or manipulate live Rex sessions. The explicitly invoked `scripts/smoke_rex.py` is a separate live conformance check that creates only its own test session and panes.
-
-Keep instructions short and role-specific. Store operational facts once and generate views from them. A passing package validator or contract test does not establish live integration, judgment quality, subscription eligibility or release readiness. Preserve the user's existing authorization boundaries and repository coding/release policy.
-
-## Operator-approved exceptions
-
-For Software Factory's runtime and explicitly invoked conformance checks, native provider CLIs may execute operator-authorized specialist assignments through the factory's Rex adapter. This does not authorize the coding agent's own native subagents, team tools or delegation wrappers outside those factory runtime checks. User scope, task limits, isolated worktrees, permissions and release gates remain binding.
-
-For this repository's operator-admitted writer tasks, explicitly selecting
-`--write --commit-message` also authorizes factory-owned local Git staging/commit
-and the repository's configured hooks, filters and signing helpers with normal
-host access, including when they load writer-edited source. Native model
-commands run without approval prompts or harness sandboxes, as described in
-[native providers](docs/native-providers.md#execution-policy). This exception
-does not authorize pushes, merges, publication, task acceptance or bypassed
-CI/review gates.
+Run `python3 -m unittest discover -s tests -v`, `python3 scripts/check_design.py` and `acr validate . --json` for relevant changes. Tests must not contact providers or manipulate live Rex sessions. Package validation does not establish live quota or judgment quality.
 
 <!-- acr:begin id=038f1ca62f562183118d50b2dbc027ccfd9b70cba2a7bbee8860f50150df8273 source=github:jbaruch/coding-policy artifact=package-rules-69d19e3a2abcf3824356cce166d313ddcf0986a5c4dbda600377a60fcd426ae1 adapter=codex prefix=none -->
 ## ACR package: github:jbaruch/coding-policy

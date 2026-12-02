@@ -1,39 +1,26 @@
 ---
 name: factory
-description: "Use when the user or project explicitly requests Software Factory work. Coordinate selected assignments, launch one specialist, continue or inspect a factory task, record factory delivery, or retire a closed unmerged PR."
+description: Select models and balance native subscriptions when assigning parallel software work in Rex.
 ---
 
-# Factory
+# Software Factory
 
-This skill is an action router — pick the step that matches the user's intent and execute only that step. Do not run other steps; do not parallelize.
-This restriction applies to workflow steps, not assignments within a step.
+Process steps in order. Do not skip ahead.
 
-Use the smallest factory operation that finishes the request. Follow the project's existing test, review, and release requirements. Add a model call only when its result changes the outcome.
+## Step 1 — Select models
 
-## Step 1 — Coordinate assignments
+Match assignments to models with the needed tools, effort, and subscription headroom. Read [native model and usage views](references/model-selection.md). Proceed immediately to Step 2.
 
-Reuse the existing task and selected inputs for continuation. Admit a task and provision an isolated writer worktree when the work needs them. Select only the roles the task needs from the [role catalog](references/roles.json).
+## Step 2 — Run agents
 
-For GitHub-backed work, run the installed capture command once before triage using the [command reference](references/commands.md) under “GitHub acceptance at triage”. Pass that file to `inputs --acceptance-snapshot` for the first selection of a revision. Reuse saved acceptance on continuation.
+Launch independent ready work in parallel through Rex. Use `rex skill show` for unfamiliar commands. Launch newly ready work while other agents run. Wait only on a real dependency, isolation conflict, or lack of a suitable route with headroom. Choose the specialists the work needs, including independent verification where required. Isolate writers under the repository's rules. Use the repository's normal cache settings. Give each agent the exact brief and readable inputs. Ask for a short result with the artifact, checks, and blockers.
 
-Record the requester's words as original acceptance evidence. Label coordinator inferences as nonbinding assumptions. Apply relevant repository requirements and acceptance criteria established by authorized roles within the requested scope. Start each correction plan by restating the problem in the requester's words and naming the simplest approach.
+Use native runs that exit after reporting. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
-Use the [ready-plan contract](references/ready-plan.md) for inputs, provider routing, and result states. Run the plan with the controller command in the [command reference](references/commands.md). Inspect its JSON result and reconcile partial effects before retrying. Fill available line slots with independent ready work within the selected limits. Name the blocker when useful ready work waits. Finish here.
+Read the terminal result once. Keep the artifact, checks, and any blocker in the existing task or PR. Capture only for missing evidence or failure. Close the settled pane after saving what is needed to resume. Notify the next owner only if there is a real handoff. A worker's exit is not acceptance. Use repository checks and independent review.
 
-## Step 2 — Launch one assignment
+When the task has no ready or running work, proceed immediately to Step 3.
 
-Reuse an admitted task and its selected inputs. For a new task, use `admit` and `inputs` from the [command reference](references/commands.md), including its first-read snapshot for GitHub acceptance.
+## Step 3 — Close out
 
-Use the matching native start command from that reference. Supply the task, role, exact inputs, checkout, local Rex endpoint, and eligible model. Collect the result when requested. Finish here.
-
-## Step 3 — Inspect a task
-
-Use `show` for the saved record and `status` for a selected assignment's live process. Use the [command reference](references/commands.md) for inputs and output. Report current evidence, partial effects, and blockers. Finish here.
-
-## Step 4 — Record factory delivery
-
-Use the [delivery reference](references/delivery.md) when the task requires a factory delivery record. Use the repository's regular checks and review for ordinary delivery. Finish here.
-
-## Step 5 — Retire a closed unmerged PR
-
-For an authorized discard, follow the closed-PR retirement section of the [delivery reference](references/delivery.md) with the exact task and PR URL. Report the verified release or the resource retained and its blocker. Finish here.
+On merge or approved abandonment, retire the task's own worktree and branch in the repository's normal order. Keep unique edits and required evidence. Note the reason and owner for any checkout left behind. Retire task-owned disposable files. Finish here.
