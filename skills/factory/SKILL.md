@@ -13,14 +13,18 @@ Match assignments to models with the needed tools, effort, and subscription head
 
 ## Step 2 — Run agents
 
-Launch independent ready work in parallel through Rex. Use `rex skill show` for unfamiliar commands. Launch newly ready work while other agents run. Wait only on a real dependency, isolation conflict, or lack of a suitable route with headroom. Choose the specialists the work needs, including independent verification where required. Isolate writers under the repository's rules. Use the repository's normal cache settings. Give each agent the exact brief and readable inputs. Ask for a short result with the artifact, checks, and blockers.
+Launch independent ready work in parallel through Rex. Use `rex skill show` for unfamiliar commands. Launch newly ready work while other agents run. Wait only on a real dependency, isolation conflict, or lack of a suitable route with headroom. Choose the specialists the work needs, including independent verification where required. Isolate writers under the repository's rules. Give each agent the exact brief and readable inputs. Ask for a short result with the artifact, checks, and blockers.
+
+Pass `--ephemeral` on every one-shot `codex exec` launch through Rex, including reviews and retries. Never retry without it. Leave interactive Codex sessions unchanged.
+
+On Mini, run disposable builds and checks through `/usr/local/libexec/mini-job run -- <command>` when they fit leased execution. Put the actual build or check inside the lease. The helper supplies private `TMPDIR`, `MINI_SCRATCH`, `GOCACHE`, and npm cache directories for the existing hourly sweep. For work that needs a warm cache, use a repo-owned cache and record its owner and cleanup method in the task. Do not leave unowned cache directories in `/private/tmp`.
 
 Use native runs that exit after reporting. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
-Read the terminal result once. Keep the artifact, checks, and any blocker in the existing task or PR. Capture only for missing evidence or failure. Close the settled pane after saving what is needed to resume. Notify the next owner only if there is a real handoff. A worker's exit is not acceptance. Use repository checks and independent review.
+Read the terminal result once. Save the artifact, checks, and any blocker in the existing task or PR outside Codex history. Capture only for missing evidence or failure. Close the settled pane after saving what is needed to resume. Notify the next owner only if there is a real handoff. A worker's exit is not acceptance. Use repository checks and independent review.
 
 When the task has no ready or running work, proceed immediately to Step 3.
 
 ## Step 3 — Close out
 
-On merge or approved abandonment, retire the task's own worktree and branch in the repository's normal order. Keep unique edits and required evidence. Note the reason and owner for any checkout left behind. Retire task-owned disposable files. Finish here.
+The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, retire the task's own worktree and then its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.
