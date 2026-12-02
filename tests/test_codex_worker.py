@@ -191,6 +191,7 @@ class NativeResults(unittest.TestCase):
             "allow_login_shell": False,
             "features": {"shell_snapshot": False},
             "shell_environment_policy": {"experimental_use_profile": False, "set": {"ZDOTDIR": str(directory)}}, "mcp_servers": {"tessl": {"enabled": False}, "docker-mcp-toolbox": {"enabled": False}}})
+        self.assertIn("--ephemeral", command)  # Factory owns the durable worker record.
         self.assertNotIn("--strict-config", command)  # tessl's `tessl` tables made it fatal on every launch.
         # No MCP server can start: configured, Codex Apps or plugin-contributed (#153, review of #159).
         self.assertEqual(effective_mcp_servers(command, ["tessl", "docker-mcp-toolbox"]), set())

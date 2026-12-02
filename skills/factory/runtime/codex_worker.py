@@ -485,7 +485,7 @@ async def execute(args, *, spawn=asyncio.create_subprocess_exec, clock=time.time
                         process = await spawn(str(binary), "--no-daemon", "exec",
                                           "--disable", "multi_agent", "--disable", "multi_agent_v2",
                                           *RUNTIME_MCP_OFF,
-                                          "--json", "--color", "never",
+                                          "--ephemeral", "--json", "--color", "never",
                                           "--output-schema", str(schema), "--model", args.model,
                                           # Operator policy: agents run unconfined and never prompt; the factory
                                           # keeps isolated worktrees and owned commits; merges stay with the release skill.
