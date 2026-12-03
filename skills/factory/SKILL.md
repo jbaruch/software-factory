@@ -25,6 +25,8 @@ Use native runs that exit after reporting. If the pane holds the only copy of th
 
 Read the terminal result once. Save the artifact, checks, and any blocker in the existing task or PR outside Codex history. Capture only for missing evidence or failure. Close the settled pane after saving what is needed to resume. Notify the next owner only if there is a real handoff. A worker's exit is not acceptance. Use repository checks and independent review.
 
+If hook setup blocks a finished writer's commit, preserve the diff, fix the setup, and retry only `git commit` with hooks enabled.
+
 When the task has no ready or running work, proceed immediately to Step 3.
 
 ## Step 3 — Close out
