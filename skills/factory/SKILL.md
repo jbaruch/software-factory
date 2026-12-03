@@ -13,7 +13,15 @@ Match assignments to models with the needed tools, effort, and subscription head
 
 ## Step 2 — Run agents
 
-Launch independent ready work in parallel through Rex. Use `rex skill show` for unfamiliar commands. Launch newly ready work while other agents run. Wait only on a real dependency, isolation conflict, or lack of a suitable route with headroom. Choose the specialists the work needs, including independent verification where required. Isolate writers under the repository's rules. Give each agent the exact brief and readable inputs. Ask for a short result with the artifact, checks, and blockers.
+- Fill open seats with independent ready work through Rex before waiting, at admission and after collecting a terminal result.
+- Count live assignments, not panes.
+- Collect immediate exits.
+- Name the concrete reason for any idle seats.
+- Use `rex skill show` for unfamiliar commands.
+- Choose the specialists the work needs, including required independent verification.
+- Isolate writers under the repository's rules.
+- Give each worker the exact brief, readable inputs, and tools the assignment needs.
+- Ask for a short result with the artifact, checks, and blockers.
 
 Pass `--ephemeral` on every one-shot `codex exec` launch through Rex, including reviews and retries. Never retry without it. Leave interactive Codex sessions unchanged.
 
@@ -25,7 +33,13 @@ For work that needs a warm cache, use a repo-owned cache and record its owner an
 
 Use native runs that exit after reporting. If the pane holds the only copy of the result, launch with Rex `--keep-open` and keep its pane or unique session reference in the existing task. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
-Read the terminal result once. Save the artifact, checks, and any blocker in the existing task or PR outside Codex history. Capture only for missing evidence or failure. Close the settled pane after saving what is needed to resume. Notify the next owner only if there is a real handoff. A worker's exit is not acceptance. Use repository checks and independent review.
+- Read the terminal result once.
+- Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
+- Capture only for missing evidence or failure.
+- Close the settled pane after saving what is needed to resume.
+- Notify the next owner only for a real handoff.
+- Treat an exit, including `0`, as a result to collect, not acceptance.
+- Verify the expected result with repository checks and independent review.
 
 If hook setup blocks a finished writer's commit, preserve the diff, fix the setup, and retry only `git commit` with hooks enabled.
 
