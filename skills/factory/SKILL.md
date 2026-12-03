@@ -13,7 +13,7 @@ Match assignments to models with the needed tools, effort, and subscription head
 
 ## Step 2 — Run agents
 
-- Fill open seats with independent ready work through Rex before waiting, at admission and after collecting a terminal result.
+- At admission, when work becomes ready, and after collecting a terminal result, fill open seats with independent ready work through Rex before waiting.
 - Count live assignments, not panes.
 - Collect immediate exits.
 - Name the concrete reason for any idle seats.
