@@ -8,7 +8,7 @@ Open account-wide views from the project's existing trusted checkout, not a fres
 | --- | --- | --- |
 | Claude Code | `/model` and `/effort` | `/usage` |
 | Codex | `/model` | `/status` |
-| Grok | `grok models` | `/usage show` in `grok dashboard` |
+| Grok | `grok models` | `/usage` inside interactive `grok` |
 | Antigravity (agy) | `agy models` | `agy usage` or `/usage` in the agent |
 
 Pick the least costly model and effort that can reliably do the job with the needed tools. Use stronger reasoning for ambiguous design, difficult debugging, or high-impact review. Prefer recent results on similar work to a permanent provider ranking. Use Neon or other new choices when the native catalog offers them and they fit the work. Pass the chosen model with the native `--model` option in the Rex launch. Set effort for that session using the provider's own options, without changing global defaults.
