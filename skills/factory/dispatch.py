@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 # Re-evaluate on demand when changing the version or the routing question.
 JEV_MODEL = "jev-1.14.0"
+# Operator approval for this question and bound: https://github.com/jbaruch/software-factory/pull/324
 QUESTION = "worker-route-v1"
 MIN_PROBABILITY = 0.5
 ROUTE_FIELDS = ("provider", "model", "thinking", "pool")
