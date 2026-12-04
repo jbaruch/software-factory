@@ -34,6 +34,8 @@ For work that needs a warm cache, use a repo-owned cache and record its owner an
 
 Use native runs that exit after reporting. If the pane holds the only copy of the result, launch with Rex `--keep-open` and keep its pane or unique session reference in the existing task. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
+- Find owned worker panes from their saved Rex references, not their labels.
+- If the exit is unclear, use `rex block call process -s "$session" -b "$block"` to confirm a recorded exit with no live child or foreground process.
 - Read the terminal result once.
 - Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
 - Capture only for missing evidence or failure.
