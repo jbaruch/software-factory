@@ -9,7 +9,9 @@ Process steps in order. Do not skip ahead.
 
 ## Step 1 — Select models
 
-Match assignments to models with the needed tools, effort, and subscription headroom. Read [native model and usage views](references/model-selection.md). Proceed immediately to Step 2.
+Use the [worker selector](references/model-selection.md) for every new worker, including replacements and retries. Submit ready seats together when possible. Never copy a native launch as the default.
+
+The selector opens decided routes through Rex. On `not_sure`, choose deliberately from the same role, task, subscription usage, burn rate, and reset evidence. Record the choice and one-line reason in the existing assignment, then launch that route through Rex. Never bypass the selector on the first attempt. Proceed immediately to Step 2.
 
 ## Step 2 — Run agents
 

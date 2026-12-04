@@ -1,0 +1,158 @@
+from email.message import Message
+from io import BytesIO
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+with patch.object(sys, "dont_write_bytecode", True):
+    from skills.factory import dispatch
+
+
+ROOT = str(Path(__file__).resolve().parents[1])
+
+
+def batch(count=1):
+    return {
+        "subscriptions": {
+            "included-a": "5h usage 35%, up 10 points in an hour, resets in 3h",
+            "included-b": "weekly usage 12%, up 1 point in an hour, resets in 3d",
+        },
+        "routes": {
+            "small": {"provider": "codex", "pool": "included-a", "model": "sample-small",
+                      "thinking": "low", "fit": "Bounded checks",
+                      "argv": ["codex", "exec", "--ephemeral", "--model",
+                                                  "{model}", "-c", "model_reasoning_effort={thinking}",
+                                                  "{brief}"]},
+            "review": {"provider": "grok", "pool": "included-b", "model": "sample-review",
+                       "thinking": "high", "fit": "Independent review on long diffs",
+                       "argv": ["grok", "--model", "{model}", "--effort",
+                                                    "{thinking}", "-p", "{brief}"]},
+        },
+        "workers": [
+            {"id": f"worker-{index}", "role": "QA reader", "description": "Check the pinned change",
+             "brief": "Read /local/evidence and preserve $() literally.", "cwd": ROOT,
+             "routes": ["small", "review"]}
+            for index in range(count)
+        ],
+    }
+
+
+def answer(choice, probability=0.8, model=dispatch.JEV_MODEL):
+    return BytesIO(json.dumps({
+        "model": model,
+        "answers": {dispatch.QUESTION: {
+            "type": "choice", "choice": choice, "probabilities": {choice: probability},
+        }},
+    }).encode())
+
+
+def opened(command, **kwargs):
+    return subprocess.CompletedProcess(command, 0, '{"block_ids":["worker"],"window_id":"window"}')
+
+
+class DispatchTest(unittest.TestCase):
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_repeated_dispatch_applies_each_choice_and_supplies_projected_pool_use(self, rex, opener):
+        requests = []
+
+        def respond(request, **kwargs):
+            request_data = json.loads(request.data)
+            requests.append(request_data)
+            launch_count = request_data["state"]["subscriptions"]["included-a"]["new_launches"]
+            return answer("small" if launch_count == 0 else "review")
+
+        opener.return_value.open.side_effect = respond
+        results = list(dispatch.dispatch(batch(10), "test-session"))
+
+        self.assertEqual([item["route"] for item in results], ["small", *(["review"] * 9)])
+        self.assertEqual({item["status"] for item in results}, {"pane_opened"})
+        self.assertEqual(rex.call_count, 10)
+        self.assertEqual(requests[-1]["state"]["subscriptions"]["included-b"]["new_launches"], 8)
+        self.assertEqual(requests[0]["state"]["role"], "QA reader")
+        self.assertEqual(requests[0]["state"]["task"], "Check the pinned change")
+        self.assertIn("up 10 points", requests[0]["state"]["subscriptions"]["included-a"]["snapshot"])
+        for request_data in requests:
+            serialized = json.dumps(request_data)
+            self.assertNotIn("/local/evidence", serialized)
+            self.assertNotIn(ROOT, serialized)
+            self.assertNotIn("argv", serialized)
+            self.assertNotIn("fixture-only", serialized)
+        first = rex.call_args_list[0]
+        self.assertEqual(first.args[0][:7], ["rex", "run", "-s", "test-session", "-c", ROOT, "--shell=none"])
+        self.assertEqual(first.args[0][-6:], [
+            "--ephemeral", "--model", "sample-small", "-c", "model_reasoning_effort=low",
+            "Role: QA reader\n\nRead /local/evidence and preserve $() literally.",
+        ])
+        self.assertNotIn("TYPESAFE_API_KEY", first.kwargs["env"])
+        self.assertEqual(rex.call_args_list[1].args[0][-7:-1],
+                         ["grok", "--model", "sample-review", "--effort", "high", "-p"])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_not_sure_and_tie_do_not_prevent_eligible_workers_from_launching(self, rex, opener):
+        opener.return_value.open.side_effect = [answer("not_sure"), answer("review", 0.5), answer("small")]
+        results = list(dispatch.dispatch(batch(3), "test-session"))
+        self.assertEqual([item["status"] for item in results], ["not_sure", "not_sure", "pane_opened"])
+        self.assertEqual(rex.call_count, 1)
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_unlisted_choice_or_wrong_model_never_launches(self, rex, opener):
+        opener.return_value.open.side_effect = [answer("review"), answer("small", model="unapproved-model")]
+        workers = batch(2)
+        workers["workers"][0]["routes"] = ["small"]
+        self.assertEqual(list(dispatch.dispatch(workers, "test-session"))[0]["status"], "not_sure")
+        self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_unavailable_jev_hands_back_batch_without_retry_or_leaking_error(self, rex, opener):
+        opener.return_value.open.side_effect = HTTPError(
+            dispatch.JEV_ENDPOINT, 429, "private provider response", Message(), None
+        )
+        results = list(dispatch.dispatch(batch(2), "test-session"))
+        self.assertEqual(opener.return_value.open.call_count, 1)
+        self.assertEqual([item["status"] for item in results], ["not_sure", "not_sure"])
+        self.assertIn("429", results[0]["reason"])
+        self.assertNotIn("private provider", json.dumps(results))
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": ""})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_missing_credential_hands_back_without_contacting_any_service(self, rex, opener):
+        self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
+        rex.assert_not_called()
+        opener.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_ambiguous_rex_response_is_not_retried(self, rex, opener):
+        opener.return_value.open.return_value = answer("small")
+        rex.return_value = subprocess.CompletedProcess(["rex"], 0, "{}")
+        self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "launch_unverified")
+        self.assertEqual(rex.call_count, 1)
+
+    def test_reject_codex_route_without_ephemeral_flag(self):
+        workers = batch()
+        workers["routes"]["small"]["argv"].remove("--ephemeral")
+        with self.assertRaisesRegex(ValueError, "--ephemeral"):
+            list(dispatch.dispatch(workers, "test-session"))
+        workers["routes"]["small"]["argv"].extend(["--", "--ephemeral"])
+        with self.assertRaisesRegex(ValueError, "--ephemeral"):
+            list(dispatch.dispatch(workers, "test-session"))
+
+
+if __name__ == "__main__":
+    unittest.main()
