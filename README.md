@@ -1,6 +1,6 @@
 # Software Factory
 
-A small skill for choosing models and balancing native subscriptions across parallel software assignments. Rex runs the agents and passes messages. Run `rex skill show` for its built-in guide. Your repository owns its development and release workflow.
+A small skill for choosing models and balancing native subscriptions across parallel software assignments. Its on-demand Jev selector chooses each worker's route from current native usage and the assignment. Rex runs the agents and passes messages. Run `rex skill show` for its built-in guide. Your repository owns its development and release workflow.
 
 To adopt the skill in a project, run `acr install github:jbaruch/software-factory`, then `acr realize`.
 

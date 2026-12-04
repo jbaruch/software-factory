@@ -1,4 +1,4 @@
-"""Check that the published Factory skill contains instructions only."""
+"""Check that the published Factory skill contains only its declared selector and instructions."""
 
 import re
 from pathlib import Path
@@ -14,8 +14,8 @@ def check(root: Path = ROOT) -> None:
 
     skill = root / "skills/factory"
     files = {path.relative_to(skill).as_posix() for path in skill.rglob("*") if path.is_file()}
-    if files != {"SKILL.md", "references/model-selection.md"}:
-        raise ValueError("The Factory skill must contain only its instructions and model reference")
+    if files != {"SKILL.md", "references/model-selection.md", "dispatch.py"}:
+        raise ValueError("The Factory skill must contain only its instructions and selector")
 
     for target in re.findall(r"\]\(([^)]+)\)", (skill / "SKILL.md").read_text()):
         if "://" not in target and target not in files:
@@ -24,4 +24,4 @@ def check(root: Path = ROOT) -> None:
 
 if __name__ == "__main__":
     check()
-    print("Design check passed: instructions-only Factory package")
+    print("Design check passed: Factory skill and stateless selector")

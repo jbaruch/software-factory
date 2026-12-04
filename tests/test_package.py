@@ -8,7 +8,7 @@ from scripts.check_design import ROOT, check
 
 
 class PackageTest(unittest.TestCase):
-    def test_published_skill_contains_only_instructions(self):
+    def test_published_skill_contains_only_instructions_and_selector(self):
         check()
 
     def test_refuse_runtime_packaged_with_skill(self):
@@ -18,7 +18,7 @@ class PackageTest(unittest.TestCase):
             reference = skill / "references/model-selection.md"
             reference.parent.mkdir(parents=True)
             (root / "agent-plugin.yaml").write_bytes((ROOT / "agent-plugin.yaml").read_bytes())
-            for path in (skill / "SKILL.md", reference):
+            for path in (skill / "SKILL.md", reference, skill / "dispatch.py"):
                 path.write_bytes((ROOT / path.relative_to(root)).read_bytes())
             (skill / "launcher.py").touch()
             with self.assertRaisesRegex(ValueError, "only its instructions"):
