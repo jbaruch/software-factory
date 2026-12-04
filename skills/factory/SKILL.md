@@ -7,17 +7,10 @@ description: Select models and balance native subscriptions when assigning paral
 
 Process steps in order. Do not skip ahead.
 
-## Step 1 — Select models
+## Step 1 — Prepare ready work
 
-Use the [worker selector](references/model-selection.md) for every new worker, including replacements and retries. Submit ready seats together when possible. Never copy a native launch as the default.
-
-The selector opens decided routes through Rex. On `not_sure`, choose deliberately from the same role, task, subscription usage, burn rate, and reset evidence. Record the choice and one-line reason in the existing assignment, then launch that route through Rex. Never bypass the selector on the first attempt. Proceed immediately to Step 2.
-
-## Step 2 — Run agents
-
-- At admission, when work becomes ready, and after collecting a terminal result, fill open seats with independent ready work through Rex before waiting.
+- At admission, when work becomes ready, and after collecting a terminal result, prepare independent ready assignments for the open seats before waiting.
 - Count live assignments, not panes.
-- Collect immediate exits.
 - Name the concrete reason for any idle seats.
 - Use `rex skill show` for unfamiliar commands.
 - Choose the specialists the work needs, including required independent verification.
@@ -25,6 +18,14 @@ The selector opens decided routes through Rex. On `not_sure`, choose deliberatel
 - Assign required checks and Git steps the writer cannot run to the foreman before launch.
 - Give each worker the exact brief, readable inputs, and tools the assignment needs.
 - Ask for a short result with the artifact, checks, and blockers.
+
+Proceed immediately to Step 2.
+
+## Step 2 — Run agents
+
+Use the [worker selector](references/model-selection.md) for every new worker, including replacements and retries. Submit ready seats together when possible. Never copy a native launch as the default.
+
+The selector opens decided routes through Rex. On `not_sure`, choose deliberately from the same role, task, subscription usage, burn rate, and reset evidence. Record the choice and one-line reason in the existing assignment, then launch that route through Rex. Never bypass the selector on the first attempt.
 
 Pass `--ephemeral` on every one-shot `codex exec` launch through Rex, including reviews and retries. Never retry without it. Leave interactive Codex sessions unchanged.
 
@@ -38,6 +39,7 @@ Use native runs that exit after reporting. If the pane holds the only copy of th
 
 - Find owned worker panes from their saved Rex references, not their labels.
 - If the exit is unclear, use `rex block call process -s "$session" -b "$block"` to confirm a recorded exit with no live child or foreground process.
+- Collect immediate exits.
 - Read the terminal result once.
 - Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
 - Capture only for missing evidence or failure.
@@ -52,7 +54,7 @@ Use native runs that exit after reporting. If the pane holds the only copy of th
 
 If hook setup blocks a finished writer's commit, preserve the diff, fix the setup, and retry only `git commit` with hooks enabled.
 
-When the task has no ready or running work, proceed immediately to Step 3.
+When ready work can fill an open seat, return immediately to Step 1. When the task has no ready or running work, proceed immediately to Step 3.
 
 ## Step 3 — Close out
 
