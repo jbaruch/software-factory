@@ -20,6 +20,7 @@ Match assignments to models with the needed tools, effort, and subscription head
 - Use `rex skill show` for unfamiliar commands.
 - Choose the specialists the work needs, including required independent verification.
 - Isolate writers under the repository's rules.
+- Assign required checks and Git steps the writer cannot run to the foreman before launch.
 - Give each worker the exact brief, readable inputs, and tools the assignment needs.
 - Ask for a short result with the artifact, checks, and blockers.
 
@@ -40,6 +41,10 @@ Use native runs that exit after reporting. If the pane holds the only copy of th
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.
 - Verify the expected result with repository checks and independent review.
+
+- On the first sandbox denial of a required check or Git step, have the writer hand off its patch, denied command, and unfinished steps.
+- Keep the writer sandbox unchanged.
+- Have the foreman complete only the unfinished steps on the same candidate with the repository’s required checks and Git hooks.
 
 If hook setup blocks a finished writer's commit, preserve the diff, fix the setup, and retry only `git commit` with hooks enabled.
 
