@@ -118,7 +118,7 @@ class DispatchTest(unittest.TestCase):
     @patch.object(dispatch.subprocess, "run")
     def test_unavailable_jev_hands_back_batch_without_retry_or_leaking_error(self, rex, opener):
         opener.return_value.open.side_effect = HTTPError(
-            dispatch.JEV_ENDPOINT, 429, "private provider response", Message(), None
+            dispatch.JEV_ENDPOINT, 429, "private provider response", Message(), BytesIO()
         )
         results = list(dispatch.dispatch(batch(2), "test-session"))
         self.assertEqual(opener.return_value.open.call_count, 1)
