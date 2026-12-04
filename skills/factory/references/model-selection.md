@@ -17,4 +17,14 @@ Start low for bounded checks and edits with a clear acceptance test. Use more re
 
 Match native permissions to the role. For unattended writers, use a launch mode known to read the inputs, edit the checkout, and run its assigned checks without prompting. Use other eligible routes for readers. Restrict them to read-only tools or a native read-only sandbox if shell access is needed. Planning mode is not a read-only sandbox. For Claude file review, supply readable inputs and restrict the session to `--tools Read,Glob,Grep`. Keep normal provider permissions.
 
+For headless Claude edits to existing files, `--tools` exposes tools but does not approve edits. From the isolated writer checkout, keep `dontAsk` and put the prompt before the tool flags:
+
+```sh
+claude -p "$brief" --model "$model" --permission-mode dontAsk \
+  --tools Read,Glob,Grep,Edit \
+  --allowedTools 'Edit(/path/to/approved-file)'
+```
+
+Supply one quoted `Edit(/path)` rule per approved file. A single leading slash anchors to the writer checkout. Existing deny rules, ask rules, and blocking hooks still apply. Check for an actual diff before treating the route as write-ready. This recipe does not cover creating files, running tests, or committing.
+
 For equally suitable choices, spread work across independent subscriptions. Favor more headroom in the tightest applicable window, taking reset times and already-running work into account. Count shared pools once, including overlapping model groups reported by Antigravity. Keep room for verification and urgent work. If a view fails, do not guess the affected subscription's headroom or wait on it to launch work through other eligible subscriptions. Use only authorized subscription access. Do not enable overage, change accounts, or fall back to pay-per-use.
