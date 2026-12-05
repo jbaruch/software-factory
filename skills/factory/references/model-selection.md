@@ -1,6 +1,6 @@
 # Models and subscription usage
 
-Reuse fresh native model and usage readings from the same account on the Rex host. Check a known compatible route first. Check other compatible subscriptions when they can improve fit or spread ready work. Reuse the readings across the batch.
+Reuse current native model and usage readings from the same account on the Rex host. Before refilling, check whether the existing readings still apply and refresh those that do not. Check other compatible subscriptions when they can improve fit or spread ready work. Read each needed pool once and reuse the readings across the batch.
 
 Open account-wide views from the project's existing trusted checkout, not a fresh worktree or a guessed directory. If a probe prompts for trust, retry once from a known trusted checkout or use an existing authenticated session. Do not grant trust to read quota. Submit the native usage command and read its panel. If the panel does not open, close your quota-only pane and use another verified route. Do not keep capturing an unresponsive panel. No model turn is needed.
 
@@ -21,12 +21,17 @@ python3 -B "$FACTORY_SKILL/dispatch.py" < "$batch_json"
 
 The script reads the batch on stdin. The batch names verified subscription pools, eligible native routes, and the new workers. The host secret store supplies `TYPESAFE_API_KEY` to the script only. Use the existing TypeSafe account. Never put its key in the batch, worker environment, or task records.
 
+On a Mini with the scoped OneCLI route, use the host's `~/.local/bin/factory-jev-dispatch` wrapper with the same `dispatch.py` path and stdin. Do not source its private proxy settings yourself.
+
 An abbreviated batch has this shape. Replace example paths, model, effort, and usage with observations from the worker host:
 
 ```json
 {
   "subscriptions": {
-    "included-pool": "At 16:00, 5h window 24% used, up 4 points since 15:00, resets at 20:00. Weekly 31% used, resets Friday. One active worker."
+    "included-pool": {
+      "snapshot": "Dec 5 16:00 CST. 5h 24% used, up 4 points since 15:00. Weekly 31% used. One active worker.",
+      "reset_at": "2026-12-05T20:00:00-06:00"
+    }
   },
   "routes": {
     "focused-reader": {
@@ -40,7 +45,7 @@ An abbreviated batch has this shape. Replace example paths, model, effort, and u
   },
   "workers": [{
     "id": "check-docs",
-    "role": "QA reader",
+    "role": "CLI contract reviewer",
     "description": "Verify one documented CLI option against its native help.",
     "brief": "Verify the option at the pinned revision. Do not modify files.",
     "cwd": "/absolute/checkout",
@@ -51,9 +56,22 @@ An abbreviated batch has this shape. Replace example paths, model, effort, and u
 
 Use provider executable names `codex`, `claude`, `grok`, and `agy`, or absolute paths to those executables. Place `{brief}` where the native command expects its prompt. Set `{model}` and `{thinking}` in the native options. Use `native-default` only for a model without an effort option. Describe the model's fit using its native catalog and recent comparable work. Supply only routes known to have the tools and permissions that worker needs. Check newly available models, including Neon, through the native catalog. Reuse route inputs across seats with the same permissions.
 
-The script sends each worker's role, short description, eligible model options, and quota evidence to TypeSafe. Keep descriptions free of secrets and private implementation details. The optional full `brief`, checkout, and native command stay local. See `dispatch.py` for the selector question and policy bounds.
+Give the selector a useful sentence about the task and its demands. The assignment ID is not a description. Name the specialist's actual job. Offer all verified compatible routes that can do that job, with the tools it requires. A lone route is valid when no other verified route fits.
 
-Read the JSON line for each worker. `pane_opened` gives the chosen route and Rex references, not evidence of a live worker. Verify the process or collect an immediate exit. For `not_sure`, use the same role, task, usage, burn rate, and reset evidence to pick the least costly eligible model and effort that can do the work. Record why it fits and why the subscription has room before launching it. If none fits, name the specific missing capability or quota. For `launch_unverified`, inspect Rex before retrying. Never rerun a batch containing an already opened or unverified worker. The command exits 0 if all panes opened, 1 if any result needs the foreman, and 2 for invalid input or missing Rex context. It writes no additional state.
+The script sends each worker's role, short description, eligible model options, and quota evidence to TypeSafe. Keep descriptions free of secrets and private implementation details. The optional full `brief`, checkout, and native command stay local. See `dispatch.py` for the selector question, reset handling, and policy bounds.
+
+Supply the earliest upcoming native reset among applicable windows as `reset_at`, including its UTC offset. Use `null` when the provider does not display a reset. Do not reuse a reading after its reset. Older snapshot strings remain readable but cannot enforce a reset.
+
+Read the JSON line for each worker. `pane_opened` gives the chosen route and Rex references, not evidence of a live worker. Verify the process or collect an immediate exit. Repair an `invalid_input` row and resubmit only that assignment. Inspect Rex before retrying a `launch_unverified` row. The command exits 0 if all windows opened, 1 if any result needs the foreman, and 2 for invalid input or missing Rex context. It writes no additional state.
+
+For `not_sure`, use the same role, task, usage, burn rate, and reset evidence. Choose the least costly adequate model and effort from `eligible_routes`. If the list is empty, name the missing capability or refresh the quota evidence for a new selection. Record why the route fits and has room. Use the selected native command and a window title in the selector's order, such as `codex/gpt-6.2-sol medium · QA · 1483-backup`:
+
+```sh
+rex window new -s "$REX_SESSION" -c "$checkout" --shell=none --focus=false \
+  --keep-open --json "$title" -- "${argv[@]}"
+```
+
+Use `argv` as an array of native command arguments. Save the returned window and block IDs in the assignment. Never rerun a batch containing an already opened or unverified worker.
 
 ## Prepare eligible routes
 

@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from email.message import Message
 from io import BytesIO
 import json
@@ -84,7 +85,11 @@ class DispatchTest(unittest.TestCase):
             self.assertNotIn("argv", serialized)
             self.assertNotIn("fixture-only", serialized)
         first = rex.call_args_list[0]
-        self.assertEqual(first.args[0][:7], ["rex", "run", "-s", "test-session", "-c", ROOT, "--shell=none"])
+        self.assertEqual(first.args[0][:8], ["rex", "window", "new", "-s", "test-session", "-c", ROOT, "--shell=none"])
+        self.assertEqual(first.args[0][8:13], [
+            "--focus=false", "--keep-open", "--json",
+            "codex/sample-small low · QA reader · worker-0", "--",
+        ])
         self.assertEqual(first.args[0][-6:], [
             "--ephemeral", "--model", "sample-small", "-c", "model_reasoning_effort=low",
             "Role: QA reader\n\nRead /local/evidence and preserve $() literally.",
@@ -92,6 +97,78 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("TYPESAFE_API_KEY", first.kwargs["env"])
         self.assertEqual(rex.call_args_list[1].args[0][-7:-1],
                          ["grok", "--model", "sample-review", "--effort", "high", "-p"])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_copied_id_does_not_reach_jev_or_block_the_other_worker(self, rex, opener):
+        input_batch = batch(2)
+        input_batch["workers"][0]["description"] = " WORKER-0 "
+        opener.return_value.open.return_value = answer("review")
+
+        rejected, launched = dispatch.dispatch(input_batch, "test-session")
+
+        self.assertEqual((rejected["id"], rejected["status"]), ("worker-0", "invalid_input"))
+        self.assertEqual((launched["id"], launched["status"]), ("worker-1", "pane_opened"))
+        opener.return_value.open.assert_called_once()
+        rex.assert_called_once()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "datetime", wraps=datetime)
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_elapsed_reset_removes_only_the_affected_route(self, rex, opener, clock):
+        clock.now.return_value = datetime(2026, 12, 5, 22, tzinfo=timezone.utc)
+        input_batch = batch(2)
+        input_batch["workers"][0]["routes"] = ["small"]
+        input_batch["subscriptions"] = {
+            "included-a": {"snapshot": "Previously had room", "reset_at": "2026-12-05T16:00:00-06:00"},
+            "included-b": {"snapshot": "Verified current headroom", "reset_at": "2026-12-06T16:00:00-06:00"},
+        }
+        opener.return_value.open.return_value = answer("not_sure")
+
+        expired, undecided = dispatch.dispatch(input_batch, "test-session")
+
+        self.assertEqual(expired["eligible_routes"], [])
+        self.assertIn("Refresh", expired["reason"])
+        self.assertEqual(undecided["eligible_routes"], ["review"])
+        opener.return_value.open.assert_called_once()
+        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        self.assertEqual(set(request["state"]["subscriptions"]), {"included-b"})
+        self.assertIn("2026-12-06T16:00:00-06:00", request["state"]["subscriptions"]["included-b"]["snapshot"])
+        self.assertEqual(set(request["questions"][dispatch.QUESTION]["criteria"]), {"review", "not_sure"})
+        rex.assert_not_called()
+
+    def test_reject_quota_reset_without_offset(self):
+        input_batch = batch()
+        input_batch["subscriptions"]["included-a"] = {
+            "snapshot": "Verified headroom", "reset_at": "2026-12-05T16:00:00",
+        }
+        with self.assertRaisesRegex(ValueError, "UTC offset"):
+            list(dispatch.dispatch(input_batch, "test-session"))
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "datetime", wraps=datetime)
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_reset_crossed_during_jev_call_prevents_launch(self, rex, opener, clock):
+        clock.now.side_effect = [
+            datetime(2026, 12, 5, 21, 59, 59, tzinfo=timezone.utc),
+            datetime(2026, 12, 5, 22, 0, 0, tzinfo=timezone.utc),
+        ]
+        input_batch = batch()
+        input_batch["subscriptions"]["included-a"] = {
+            "snapshot": "Verified before the reset", "reset_at": "2026-12-05T16:00:00-06:00",
+        }
+        opener.return_value.open.return_value = answer("small")
+
+        result, = dispatch.dispatch(input_batch, "test-session")
+
+        self.assertEqual(result["status"], "not_sure")
+        self.assertEqual(result["eligible_routes"], ["review"])
+        self.assertIn("reset before launch", result["reason"])
+        opener.return_value.open.assert_called_once()
+        rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")

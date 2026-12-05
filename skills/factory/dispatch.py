@@ -6,6 +6,7 @@ are configured by this command.
 """
 
 from collections import Counter
+from datetime import datetime, timezone
 from http.client import HTTPException
 import json
 import os
@@ -57,7 +58,24 @@ def native_argv(value):
 
 
 def prepare(batch):
-    pools = batch["subscriptions"]
+    pools = {}
+    resets = {}
+    for pool, quota in batch["subscriptions"].items():
+        # v1.1 batches supplied only the native snapshot text.
+        snapshot = quota if isinstance(quota, str) else quota["snapshot"]
+        if not isinstance(snapshot, str) or not snapshot.strip():
+            raise ValueError("Supply a native quota snapshot for each subscription")
+        pools[pool] = snapshot
+        reset = quota.get("reset_at") if isinstance(quota, dict) else None
+        if reset is not None:
+            try:
+                cutoff = datetime.fromisoformat(reset.replace("Z", "+00:00"))
+            except (AttributeError, ValueError):
+                raise ValueError("Use an ISO 8601 quota reset time with its UTC offset") from None
+            if cutoff.tzinfo is None:
+                raise ValueError("Include the UTC offset in the quota reset time")
+            resets[pool] = cutoff
+            pools[pool] = f"{snapshot} Earliest displayed reset: {cutoff.isoformat()}."
     routes = batch["routes"]
     workers = batch["workers"]
     known = set()
@@ -77,7 +95,7 @@ def prepare(batch):
             not any("{thinking}" in arg for arg in command[1:])
         ):
             raise ValueError("Bind the native argv to the route's model and thinking level")
-        if not isinstance(pools.get(route["pool"]), str) or not pools[route["pool"]].strip():
+        if route["pool"] not in pools:
             raise ValueError("Supply quota evidence for the subscription of every eligible route")
     if not workers:
         raise ValueError("Supply at least one ready worker")
@@ -99,7 +117,7 @@ def prepare(batch):
         brief = worker.get("brief", worker["description"])
         if not isinstance(brief, str) or not brief.strip() or "\0" in brief or "\0" in worker["role"]:
             raise ValueError("Supply a readable worker brief")
-    return pools, routes, workers
+    return pools, resets, routes, workers
 
 
 def select(key, worker, subscriptions, routes, assigned):
@@ -152,8 +170,14 @@ def select(key, worker, subscriptions, routes, assigned):
         raise SelectorUnavailable("Jev unavailable or returned an invalid answer. Check host access") from None
 
 
+def current_routes(choices, routes, resets):
+    now = datetime.now(timezone.utc)
+    expired = {pool for pool, reset in resets.items() if reset <= now}
+    return [route for route in choices if routes[route]["pool"] not in expired]
+
+
 def dispatch(batch, session):
-    pools, routes, workers = prepare(batch)
+    pools, resets, routes, workers = prepare(batch)
     key = os.environ.get("TYPESAFE_API_KEY", "")
     problem = None if key.strip() and "\r" not in key and "\n" not in key else (
         "Supply TYPESAFE_API_KEY through the host secret store"
@@ -162,17 +186,29 @@ def dispatch(batch, session):
     rex_env = {name: value for name, value in os.environ.items() if name != "TYPESAFE_API_KEY"}
     for worker in workers:
         name = worker["id"]
-        if not worker["routes"]:
-            yield {"id": name, "status": "not_sure", "reason": "No eligible worker route with verified headroom"}
+        if worker["description"].strip().casefold() == name.strip().casefold():
+            yield {"id": name, "status": "invalid_input",
+                   "reason": "Use a short task description, not the assignment ID"}
+            continue
+        eligible = current_routes(worker["routes"], routes, resets)
+        if not eligible:
+            reason = ("Native quota readings passed their reset. Refresh before using those subscriptions."
+                      if worker["routes"] else "No eligible worker route with verified headroom")
+            yield {"id": name, "status": "not_sure", "reason": reason, "eligible_routes": eligible}
             continue
         choice, probability, reason = None, None, problem
         if problem is None:
             try:
-                choice, probability, reason = select(key, worker, pools, routes, assigned)
+                choice, probability, reason = select(key, {**worker, "routes": eligible}, pools, routes, assigned)
             except SelectorUnavailable as exc:
                 problem = reason = str(exc)
+        # A reset can occur while the selector is answering.
+        eligible = current_routes(eligible, routes, resets)
+        if choice is not None and choice not in eligible:
+            choice, probability, reason = None, None, "Selected quota reading reset before launch. Refresh it."
         if choice is None:
-            yield {"id": name, "status": "not_sure", "reason": reason, "probability": probability}
+            yield {"id": name, "status": "not_sure", "reason": reason,
+                   "probability": probability, "eligible_routes": eligible}
             continue
         route = routes[choice]
         brief = f"Role: {worker['role']}\n\n{worker.get('brief', worker['description'])}"
@@ -182,8 +218,9 @@ def dispatch(batch, session):
             )
             for part in route["argv"]
         ]
-        launch = ["rex", "run", "-s", session, "-c", worker["cwd"], "--shell=none",
-                  "--label", name, "--focus=false", "--keep-open", "--json", "--", *command]
+        title = f"{route['provider']}/{route['model']} {route['thinking']} · {worker['role']} · {name}"
+        launch = ["rex", "window", "new", "-s", session, "-c", worker["cwd"], "--shell=none",
+                  "--focus=false", "--keep-open", "--json", title, "--", *command]
         result = {"id": name, "route": choice, "selector": JEV_MODEL, "probability": probability,
                   **{field: route[field] for field in ROUTE_FIELDS}}
         # A failed creation response may still have opened a pane.
@@ -209,14 +246,16 @@ def main() -> int:
     try:
         for item in dispatch(json.load(sys.stdin), session):
             print(json.dumps(item), flush=True)
-            if item["status"] != "pane_opened":
-                result_code = 1
+            if item["status"] == "invalid_input":
+                result_code = 2
+            elif item["status"] != "pane_opened":
+                result_code = max(result_code, 1)
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         diagnostic = str(exc) if type(exc) is ValueError else "Repair the batch JSON"
         print(f"{diagnostic}. See the Factory model-selection reference.", file=sys.stderr)
         return 2
     if result_code:
-        print("Resolve not_sure with foreman judgment. Inspect launch_unverified before retrying.",
+        print("Repair invalid_input. Resolve not_sure with foreman judgment. Inspect launch_unverified before retrying.",
               file=sys.stderr)
     return result_code
 
