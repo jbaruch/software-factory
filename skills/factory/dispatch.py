@@ -170,6 +170,12 @@ def select(key, worker, subscriptions, routes, assigned):
         raise SelectorUnavailable("Jev unavailable or returned an invalid answer. Check host access") from None
 
 
+def current_routes(choices, routes, resets):
+    now = datetime.now(timezone.utc)
+    expired = {pool for pool, reset in resets.items() if reset <= now}
+    return [route for route in choices if routes[route]["pool"] not in expired]
+
+
 def dispatch(batch, session):
     pools, resets, routes, workers = prepare(batch)
     key = os.environ.get("TYPESAFE_API_KEY", "")
@@ -184,9 +190,7 @@ def dispatch(batch, session):
             yield {"id": name, "status": "invalid_input",
                    "reason": "Use a short task description, not the assignment ID"}
             continue
-        now = datetime.now(timezone.utc)
-        expired = {pool for pool, reset in resets.items() if reset <= now}
-        eligible = [route for route in worker["routes"] if routes[route]["pool"] not in expired]
+        eligible = current_routes(worker["routes"], routes, resets)
         if not eligible:
             reason = ("Native quota readings passed their reset. Refresh before using those subscriptions."
                       if worker["routes"] else "No eligible worker route with verified headroom")
@@ -198,6 +202,10 @@ def dispatch(batch, session):
                 choice, probability, reason = select(key, {**worker, "routes": eligible}, pools, routes, assigned)
             except SelectorUnavailable as exc:
                 problem = reason = str(exc)
+        # A reset can occur while the selector is answering.
+        eligible = current_routes(eligible, routes, resets)
+        if choice is not None and choice not in eligible:
+            choice, probability, reason = None, None, "Selected quota reading reset before launch. Refresh it."
         if choice is None:
             yield {"id": name, "status": "not_sure", "reason": reason,
                    "probability": probability, "eligible_routes": eligible}

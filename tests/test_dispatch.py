@@ -148,6 +148,29 @@ class DispatchTest(unittest.TestCase):
             list(dispatch.dispatch(input_batch, "test-session"))
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "datetime", wraps=datetime)
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_reset_crossed_during_jev_call_prevents_launch(self, rex, opener, clock):
+        clock.now.side_effect = [
+            datetime(2026, 12, 5, 21, 59, 59, tzinfo=timezone.utc),
+            datetime(2026, 12, 5, 22, 0, 0, tzinfo=timezone.utc),
+        ]
+        input_batch = batch()
+        input_batch["subscriptions"]["included-a"] = {
+            "snapshot": "Verified before the reset", "reset_at": "2026-12-05T16:00:00-06:00",
+        }
+        opener.return_value.open.return_value = answer("small")
+
+        result, = dispatch.dispatch(input_batch, "test-session")
+
+        self.assertEqual(result["status"], "not_sure")
+        self.assertEqual(result["eligible_routes"], ["review"])
+        self.assertIn("reset before launch", result["reason"])
+        opener.return_value.open.assert_called_once()
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_not_sure_and_tie_do_not_prevent_eligible_workers_from_launching(self, rex, opener):
