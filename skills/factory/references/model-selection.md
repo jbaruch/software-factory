@@ -62,7 +62,7 @@ The script sends each worker's role, short description, eligible model options, 
 
 Supply the earliest upcoming native reset among applicable windows as `reset_at`, including its UTC offset. Use `null` when the provider does not display a reset. Do not reuse a reading after its reset. Older snapshot strings remain readable but cannot enforce a reset.
 
-Read the JSON line for each worker. `pane_opened` gives the chosen route and Rex references, not evidence of a live worker. Verify the process or collect an immediate exit. Repair an `invalid_input` row and resubmit only that assignment. Inspect Rex before retrying a `launch_unverified` row. The command exits 0 if all windows opened, 1 if any result needs the foreman, and 2 for invalid input or missing Rex context. It writes no additional state.
+Read the JSON line for each worker. `pane_opened` gives the chosen route, `fit_probability`, any preference `probability`, and Rex references. A sole eligible route has no preference score. Verify the process or collect an immediate exit. Repair an `invalid_input` row and resubmit only that assignment. Inspect Rex before retrying a `launch_unverified` row. The command exits 0 if all windows opened, 1 if any result needs the foreman, and 2 for invalid input or missing Rex context. It writes no additional state.
 
 For `not_sure`, use the same role, task, usage, burn rate, and reset evidence. Choose the least costly adequate model and effort from `eligible_routes`. If the list is empty, name the missing capability or refresh the quota evidence for a new selection. Record why the route fits and has room. Use the selected native command and a window title in the selector's order, such as `codex/gpt-6.2-sol medium · QA · 1483-backup`:
 

@@ -42,13 +42,13 @@ def batch(count=1):
     }
 
 
-def answer(choice, probability=0.8, model=dispatch.JEV_MODEL):
-    return BytesIO(json.dumps({
-        "model": model,
-        "answers": {dispatch.QUESTION: {
+def answer(choice=None, probability=0.8, model=dispatch.JEV_MODEL, fit=0.8):
+    answers: dict[str, dict[str, object]] = {dispatch.FIT_QUESTION: {"type": "noul", "noul": fit}}
+    if choice is not None:
+        answers[dispatch.QUESTION] = {
             "type": "choice", "choice": choice, "probabilities": {choice: probability},
-        }},
-    }).encode())
+        }
+    return BytesIO(json.dumps({"model": model, "answers": answers}).encode())
 
 
 def opened(command, **kwargs):
@@ -73,10 +73,13 @@ class DispatchTest(unittest.TestCase):
 
         self.assertEqual([item["route"] for item in results], ["small", *(["review"] * 9)])
         self.assertEqual({item["status"] for item in results}, {"pane_opened"})
+        self.assertEqual({item["fit_probability"] for item in results}, {0.8})
         self.assertEqual(rex.call_count, 10)
         self.assertEqual(requests[-1]["state"]["subscriptions"]["included-b"]["new_launches"], 8)
         self.assertEqual(requests[0]["state"]["role"], "QA reader")
         self.assertEqual(requests[0]["state"]["task"], "Check the pinned change")
+        self.assertEqual(set(requests[0]["questions"]), {dispatch.FIT_QUESTION, dispatch.QUESTION})
+        self.assertEqual(set(requests[0]["questions"][dispatch.QUESTION]["criteria"]), {"small", "review"})
         self.assertIn("up 10 points", requests[0]["state"]["subscriptions"]["included-a"]["snapshot"])
         for request_data in requests:
             serialized = json.dumps(request_data)
@@ -125,7 +128,7 @@ class DispatchTest(unittest.TestCase):
             "included-a": {"snapshot": "Previously had room", "reset_at": "2026-12-05T16:00:00-06:00"},
             "included-b": {"snapshot": "Verified current headroom", "reset_at": "2026-12-06T16:00:00-06:00"},
         }
-        opener.return_value.open.return_value = answer("not_sure")
+        opener.return_value.open.return_value = answer(fit=0.45)
 
         expired, undecided = dispatch.dispatch(input_batch, "test-session")
 
@@ -136,7 +139,8 @@ class DispatchTest(unittest.TestCase):
         request = json.loads(opener.return_value.open.call_args.args[0].data)
         self.assertEqual(set(request["state"]["subscriptions"]), {"included-b"})
         self.assertIn("2026-12-06T16:00:00-06:00", request["state"]["subscriptions"]["included-b"]["snapshot"])
-        self.assertEqual(set(request["questions"][dispatch.QUESTION]["criteria"]), {"review", "not_sure"})
+        self.assertEqual(set(request["questions"]), {dispatch.FIT_QUESTION})
+        self.assertEqual(set(request["state"]["routes"]), {"review"})
         rex.assert_not_called()
 
     def test_reject_quota_reset_without_offset(self):
@@ -173,21 +177,53 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_not_sure_and_tie_do_not_prevent_eligible_workers_from_launching(self, rex, opener):
-        opener.return_value.open.side_effect = [answer("not_sure"), answer("review", 0.5), answer("small")]
+    def test_both_majorities_are_required_and_other_workers_still_launch(self, rex, opener):
+        opener.return_value.open.side_effect = [
+            answer("review", 0.99, fit=0.5), answer("review", 0.5, fit=0.9), answer("small"),
+        ]
         results = list(dispatch.dispatch(batch(3), "test-session"))
         self.assertEqual([item["status"] for item in results], ["not_sure", "not_sure", "pane_opened"])
+        self.assertEqual(results[0]["fit_probability"], 0.5)
+        self.assertIsNone(results[0]["probability"])
+        self.assertEqual(results[1]["probability"], 0.5)
+        self.assertEqual(results[1]["fit_probability"], 0.9)
         self.assertEqual(rex.call_count, 1)
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_one_route_uses_only_the_suitability_question(self, rex, opener):
+        workers = batch()
+        workers["workers"][0]["routes"] = ["review"]
+        opener.return_value.open.return_value = answer(fit=0.51)
+
+        result, = dispatch.dispatch(workers, "test-session")
+
+        self.assertEqual(result["route"], "review")
+        self.assertEqual(result["status"], "pane_opened")
+        self.assertEqual(result["fit_probability"], 0.51)
+        self.assertIsNone(result["probability"])
+        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        self.assertEqual(set(request["questions"]), {dispatch.FIT_QUESTION})
+        opener.return_value.open.assert_called_once()
+        rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run")
     def test_unlisted_choice_or_wrong_model_never_launches(self, rex, opener):
-        opener.return_value.open.side_effect = [answer("review"), answer("small", model="unapproved-model")]
-        workers = batch(2)
-        workers["workers"][0]["routes"] = ["small"]
-        self.assertEqual(list(dispatch.dispatch(workers, "test-session"))[0]["status"], "not_sure")
+        opener.return_value.open.side_effect = [answer("unlisted"), answer("small", model="unapproved-model")]
         self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
+        self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_invalid_suitability_answer_never_launches(self, rex, opener):
+        opener.return_value.open.return_value = answer("small", fit=float("nan"))
+        result, = dispatch.dispatch(batch(), "test-session")
+        self.assertEqual(result["status"], "not_sure")
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
