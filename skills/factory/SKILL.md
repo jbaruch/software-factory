@@ -14,10 +14,12 @@ Process steps in order. Do not skip ahead.
 - Name the concrete reason for any idle seats.
 - Use `rex skill show` for unfamiliar commands.
 - Choose the specialists the work needs, including required independent verification.
+- Name each specialist's job, not just Reader or Writer.
 - Isolate writers under the repository's rules.
 - Assign required checks and Git steps the writer cannot run to the foreman before launch.
 - Give each worker the exact brief, readable inputs, and tools the assignment needs.
 - Ask for a short result with the artifact, checks, and blockers.
+- Give the next specialist the exact finding or candidate revision when their work is ready.
 
 Proceed immediately to Step 2.
 
@@ -25,7 +27,7 @@ Proceed immediately to Step 2.
 
 Use the [worker selector](references/model-selection.md) for every new worker, including replacements and retries. Submit ready seats together when possible. Never copy a native launch as the default.
 
-The selector opens decided routes through Rex. On `not_sure`, choose deliberately from the same role, task, subscription usage, burn rate, and reset evidence. Record the choice and one-line reason in the existing assignment, then launch that route through Rex. Never bypass the selector on the first attempt.
+The selector opens named Rex windows for decided routes. On `not_sure`, choose deliberately from the same role, task, and eligible subscription evidence. Record the choice and one-line reason in the existing assignment. Use the same window naming for a foreman launch. Never bypass the selector on the first attempt.
 
 Pass `--ephemeral` on every one-shot `codex exec` launch through Rex, including reviews and retries. Never retry without it. Leave interactive Codex sessions unchanged.
 
@@ -43,7 +45,7 @@ Use native runs that exit after reporting. If the pane holds the only copy of th
 - Read the terminal result once.
 - Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
 - Capture only for missing evidence or failure.
-- Close the settled pane after saving what is needed to resume.
+- Close each settled worker window once its result is saved.
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.
 - Verify the expected result with repository checks and independent review.
