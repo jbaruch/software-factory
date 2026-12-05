@@ -135,6 +135,7 @@ class DispatchTest(unittest.TestCase):
         opener.return_value.open.assert_called_once()
         request = json.loads(opener.return_value.open.call_args.args[0].data)
         self.assertEqual(set(request["state"]["subscriptions"]), {"included-b"})
+        self.assertIn("2026-12-06T16:00:00-06:00", request["state"]["subscriptions"]["included-b"]["snapshot"])
         self.assertEqual(set(request["questions"][dispatch.QUESTION]["criteria"]), {"review", "not_sure"})
         rex.assert_not_called()
 

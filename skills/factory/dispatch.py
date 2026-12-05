@@ -75,6 +75,7 @@ def prepare(batch):
             if cutoff.tzinfo is None:
                 raise ValueError("Include the UTC offset in the quota reset time")
             resets[pool] = cutoff
+            pools[pool] = f"{snapshot} Earliest displayed reset: {cutoff.isoformat()}."
     routes = batch["routes"]
     workers = batch["workers"]
     known = set()
