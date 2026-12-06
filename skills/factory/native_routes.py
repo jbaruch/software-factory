@@ -70,21 +70,44 @@ def usage_panel(binary, provider, cwd, env, session, read):
         output(["rex", "window", "close", "-s", session, window_id], cwd, env)
 
 
-def grok_reading(screen):
+def panel_reset(value, formats, now, horizon, local=False):
+    """Decode the exact native reset fields, not free-form time expressions."""
+    # Current-year host-clock assumption approved for these native provider fields:
+    # https://github.com/jbaruch/software-factory/pull/326#issuecomment-7449739425
+    for fmt in formats:
+        has_date = "%d" in fmt
+        try:
+            parsed = (datetime.strptime(f"{value} {now.year}", f"{fmt} %Y")
+                      if has_date else datetime.strptime(value, fmt))
+        except ValueError:
+            continue
+        if has_date:
+            if now.month == 12 and parsed.month == 1:
+                parsed = parsed.replace(year=now.year + 1)
+        else:
+            parsed = now.replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
+            if parsed < now:
+                parsed += timedelta(days=1)
+        reset = parsed.astimezone() if local else parsed.replace(tzinfo=now.tzinfo)
+        return reset.isoformat() if now < reset <= now + horizon else None
+    return None
+
+
+def grok_reading(screen, now=None):
     match = re.search(r"Weekly limit \(([^)]+)\)(?:(?!Resets:)[\s\S])*?\b(\d+(?:\.\d+)?)%", screen)
     reset = re.search(r"Resets:\s*([A-Za-z]+ \d+, \d+:\d+)", screen)
     if not match or not reset:
         return None
-    now = datetime.now().astimezone()
-    when = datetime.strptime(f"{reset[1]} {now.year}", "%B %d, %H:%M %Y").astimezone()
-    if when < now - timedelta(days=350):
-        when = when.replace(year=now.year + 1)
+    clock = datetime.now().astimezone() if now is None else now
+    when = panel_reset(reset[1], ("%B %d, %H:%M",), clock, timedelta(days=8), local=now is None)
+    if when is None:
+        return None
     return pool(f"Native Grok included weekly quota ({match[1]})", [
-        window("weekly", 100 - float(match[2]), when.isoformat()),
+        window("weekly", 100 - float(match[2]), when),
     ])
 
 
-def claude_reading(screen):
+def claude_reading(screen, now=None):
     matches = re.findall(
         r"(Current session|Current week \((?:all models|[A-Za-z]+)\))\s*\n"
         r"[^\n]*?\b(\d+(?:\.\d+)?)% used\s*\n\s*Resets ([^\n(]+)\(([^)]+)\)",
@@ -93,24 +116,13 @@ def claude_reading(screen):
     windows = {}
     for name, used, clock, zone_name in matches:
         zone = ZoneInfo(zone_name)
-        now = datetime.now(zone)
+        current = datetime.now(zone) if now is None else now.astimezone(zone)
         clock = clock.strip().replace(" at ", " ")
-        for fmt in ("%b %d %I:%M%p", "%b %d %I%p", "%I:%M%p", "%I%p"):
-            try:
-                t = (datetime.strptime(f"{clock} {now.year}", f"{fmt} %Y")
-                     if "%b" in fmt else datetime.strptime(clock, fmt))
-            except ValueError:
-                continue
-            if "%b" in fmt:
-                reset = t.replace(tzinfo=zone)
-                if reset < now - timedelta(days=350):
-                    reset = reset.replace(year=now.year + 1)
-            else:
-                reset = now.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
-                if reset < now:
-                    reset += timedelta(days=1)
-            windows[name] = window(name, 100 - float(used), reset.isoformat())
-            break
+        horizon = timedelta(hours=6) if name == "Current session" else timedelta(days=8)
+        reset = panel_reset(clock, ("%b %d %I:%M%p", "%b %d %I%p", "%I:%M%p", "%I%p"), current, horizon)
+        if reset is None:
+            return None
+        windows[name] = window(name, 100 - float(used), reset)
     return windows if "Current week (all models)" in windows else None
 
 

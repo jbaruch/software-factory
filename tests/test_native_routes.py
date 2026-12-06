@@ -1,8 +1,14 @@
+from datetime import datetime
 import json
 import unittest
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from skills.factory import native_routes as native
+
+
+CST = ZoneInfo("America/Chicago")
+READ_AT = datetime(2024, 12, 7, 10, tzinfo=CST)
 
 
 class NativeRouteTest(unittest.TestCase):
@@ -10,7 +16,8 @@ class NativeRouteTest(unittest.TestCase):
         reading = native.claude_reading(
             "Current session\n████   73% used\nResets Dec 7 at 1:30pm (America/Chicago)\n\n"
             "Current week (all models)\n░   7% used\nResets Dec 12 at 4pm (America/Chicago)\n\n"
-            "Current week (Fable)\n░   0% used\nResets Dec 12 at 4pm (America/Chicago)\n"
+            "Current week (Fable)\n░   0% used\nResets Dec 12 at 4pm (America/Chicago)\n",
+            now=READ_AT,
         )
         assert reading is not None
         self.assertEqual(reading["Current session"]["remaining_pct"], 27)
@@ -20,9 +27,19 @@ class NativeRouteTest(unittest.TestCase):
     def test_grok_reads_the_included_weekly_allowance_not_session_tokens(self):
         screen = ("Context usage 13%\n│ Weekly limit (SuperGrok) │\n│   │\n│ ███  21.5% │\n"
                   "│ Resets: December 9, 10:40 │\nSession usage: no model calls yet")
-        reading = native.grok_reading(screen)
+        reading = native.grok_reading(screen, now=READ_AT)
         assert reading is not None
         self.assertEqual(reading["windows"][0]["remaining_pct"], 78.5)
+        self.assertEqual(reading["windows"][0]["reset_at"], "2024-12-09T10:40:00-06:00")
+
+    def test_native_date_uses_the_host_year_and_handles_new_year_without_guessing(self):
+        at = datetime(2024, 12, 31, 13, tzinfo=CST)
+        row = "│ Weekly limit (SuperGrok) │\n│ ███ 21% │\n│ Resets: {} │\n"
+        reading = native.grok_reading(row.format("January 2, 10:40"), now=at)
+        assert reading is not None
+        self.assertEqual(reading["windows"][0]["reset_at"], "2025-01-02T10:40:00-06:00")
+        self.assertIsNone(native.grok_reading(row.format("February 1, 10:40"), now=at))
+        self.assertIsNone(native.grok_reading(row.format("in three days"), now=at))
 
     @patch.object(native, "output")
     def test_probe_closes_its_pane_without_answering_a_trust_prompt(self, output):
@@ -51,7 +68,7 @@ class NativeRouteTest(unittest.TestCase):
             "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
             "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n",
             json.dumps({"status": "SUCCESS", "num_turns": 0,
-                        "response": "Gemini Models\tWeekly Limit Remaining\t97.28%\t2026-12-13T01:29:40Z\n"}),
+                        "response": "Gemini Models\tWeekly Limit Remaining\t97.28%\t2024-12-13T01:29:40Z\n"}),
         ]
         pools, models = native.agy("agy", "/", {}, "test")
         self.assertEqual([model[1:3] for model in models], [("low", "gemini"), ("medium", "gemini")])
