@@ -1,4 +1,4 @@
-"""Decide worker routes with Jev, then launch via Rex.
+"""Decide worker routes with Jev or give read-only PR planning advice.
 
 Read one foreman-owned batch JSON object on stdin. Write one JSON line per
 worker as it settles at the launch boundary. A host-local quota sample informs
@@ -19,10 +19,12 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 if __package__:
+    from . import pr_planning
     from .native_routes import discover
     from .quota_samples import add_measured_burn
     from .specialists import ROLE_BRIEFS, role_choices
 else:
+    import pr_planning
     from native_routes import discover
     from quota_samples import add_measured_burn
     from specialists import ROLE_BRIEFS, role_choices
@@ -264,6 +266,27 @@ def chosen_answer(result, question, criteria):
     return choice, preference
 
 
+def choose(key, state, questions):
+    payload = {"model": JEV_MODEL, "state": state, "questions": questions}
+    request = Request(JEV_ENDPOINT, json.dumps(payload).encode(), {
+        "Authorization": "Bearer " + key,
+        "Content-Type": "application/json",
+    })
+    try:
+        with build_opener(NoRedirect()).open(request, timeout=10) as response:
+            result = json.load(response)
+        if result["model"] != JEV_MODEL:
+            raise ValueError("Unexpected selector model")
+        return {name: chosen_answer(result, name, question["criteria"]) for name, question in questions.items()}
+    except HTTPError as exc:
+        code = exc.code
+        exc.close()
+        raise SelectorUnavailable(f"Jev HTTP {code}. Check the host credential, access, or quota") from None
+    except (OSError, ValueError, TypeError, KeyError, HTTPException):
+        # Provider diagnostics may contain the request or credential.
+        raise SelectorUnavailable("Jev unavailable or returned an invalid answer. Check host access") from None
+
+
 def select(key, worker, subscriptions, routes, assigned):
     options = {route: {field: routes[route][field] for field in (*ROUTE_FIELDS, "fit")}
                for route in worker["routes"]}
@@ -278,44 +301,25 @@ def select(key, worker, subscriptions, routes, assigned):
     if roles is not None:
         questions[ROLE_QUESTION] = {"type": "choice", "instructions": ROLE_PROMPT, "criteria": roles}
     now = datetime.now(timezone.utc)
-    payload = {
-        "model": JEV_MODEL,
-        "state": {
-            "role": role,
-            "task": worker["description"],
-            "access": worker["access"],
-            "subscriptions": {
-                pool: usage_for_jev(subscriptions[pool], assigned[subscriptions[pool].get("shared_pool", pool)], now)
-                for pool in sorted(pools)
-            },
-            "routes": options,
+    state = {
+        "role": role,
+        "task": worker["description"],
+        "access": worker["access"],
+        "subscriptions": {
+            pool: usage_for_jev(subscriptions[pool], assigned[subscriptions[pool].get("shared_pool", pool)], now)
+            for pool in sorted(pools)
         },
-        "questions": questions,
+        "routes": options,
     }
-    request = Request(JEV_ENDPOINT, json.dumps(payload).encode(), {
-        "Authorization": "Bearer " + key,
-        "Content-Type": "application/json",
-    })
-    try:
-        with build_opener(NoRedirect()).open(request, timeout=10) as response:
-            result = json.load(response)
-        if result["model"] != JEV_MODEL:
-            raise ValueError("Unexpected selector model")
-        choice, preference = chosen_answer(result, QUESTION, criteria)
-        if roles is not None:
-            role, _ = chosen_answer(result, ROLE_QUESTION, roles)
-            if role == "not_sure":
-                return None, None, None, "Jev could not choose a specialist. Name the role or clarify the requested result"
-        if choice == "not_sure":
-            return role, None, preference, "Jev answered not_sure"
-        return role, choice, preference, None
-    except HTTPError as exc:
-        code = exc.code
-        exc.close()
-        raise SelectorUnavailable(f"Jev HTTP {code}. Check the host credential, access, or quota") from None
-    except (OSError, ValueError, TypeError, KeyError, HTTPException):
-        # Provider diagnostics may contain the request or credential.
-        raise SelectorUnavailable("Jev unavailable or returned an invalid answer. Check host access") from None
+    answers = choose(key, state, questions)
+    choice, preference = answers[QUESTION]
+    if roles is not None:
+        role, _ = answers[ROLE_QUESTION]
+        if role == "not_sure":
+            return None, None, None, "Jev could not choose a specialist. Name the role or clarify the requested result"
+    if choice == "not_sure":
+        return role, None, preference, "Jev answered not_sure"
+    return role, choice, preference, None
 
 
 def current_routes(choices, routes, pools, resets):
@@ -452,15 +456,34 @@ def observe_worker(session, block):
     return {"state": "unverified"}
 
 
-def main(jev_unavailable: str | None = None) -> int:
-    session = os.environ.get("REX_SESSION")
-    if not session:
-        print("Run from the foreman's Rex session on the worker host", file=sys.stderr)
-        return 2
-    result_code = 0
+def plan_main(request, jev_unavailable):
+    repo, subject = pr_planning.read_subject(request)
     try:
         if jev_unavailable is not None:
-            workers = host_workers(json.load(sys.stdin))
+            raise SelectorUnavailable(JEV_UNAVAILABLE[jev_unavailable])
+        key = os.environ.get("TYPESAFE_API_KEY", "")
+        if not key.strip() or "\r" in key or "\n" in key:
+            raise SelectorUnavailable("Supply TYPESAFE_API_KEY through the host secret store")
+        print(json.dumps(pr_planning.recommend(repo, subject, lambda state, questions: choose(key, state, questions))))
+        return 0
+    except (SelectorUnavailable, pr_planning.PlanningUnavailable) as exc:
+        print(json.dumps({"status": "unavailable", "reason": str(exc)}))
+        print(f"{exc}. Continue PR planning without a recommendation.", file=sys.stderr)
+        return 1
+
+
+def main(jev_unavailable: str | None = None) -> int:
+    result_code = 0
+    try:
+        request = json.load(sys.stdin)
+        if isinstance(request, dict) and set(request) == {"plan_pr"}:
+            return plan_main(request["plan_pr"], jev_unavailable)
+        session = os.environ.get("REX_SESSION")
+        if not session:
+            print("Run from the foreman's Rex session on the worker host", file=sys.stderr)
+            return 2
+        if jev_unavailable is not None:
+            workers = host_workers(request)
             for worker in workers:
                 if error := description_error(worker):
                     raise ValueError(error)
@@ -474,7 +497,7 @@ def main(jev_unavailable: str | None = None) -> int:
         if not key.strip() or "\r" in key or "\n" in key:
             raise ValueError("Supply TYPESAFE_API_KEY through the host secret store")
         quota_path = Path.home() / ".local/state/software-factory/quota-samples-v1.sqlite3"
-        for item in dispatch(host_batch(json.load(sys.stdin), session), session, quota_path):
+        for item in dispatch(host_batch(request, session), session, quota_path):
             if item["status"] == "pane_opened":
                 item["process"] = observe_worker(session, item["rex"]["block_ids"][0])
             print(json.dumps(item), flush=True)
