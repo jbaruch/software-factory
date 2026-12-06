@@ -543,14 +543,23 @@ class DispatchTest(unittest.TestCase):
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": ""})
-    def test_host_outage_does_not_return_receipts_for_an_invalid_batch(self):
+    @patch.object(dispatch, "discover")
+    def test_host_outage_does_not_return_receipts_for_an_invalid_batch(self, discover):
         worker = {key: val for key, val in batch()["workers"][0].items() if key != "routes"}
-        with patch.object(sys, "stdin", StringIO(json.dumps({"workers": [worker, worker]}))), \
-             patch.object(sys, "stdout", StringIO()) as out, \
-             patch.object(sys, "stderr", StringIO()) as err:
-            self.assertEqual(dispatch.main("tunnel"), 2)
-        self.assertEqual(out.getvalue(), "")
-        self.assertIn("Use a unique ID", err.getvalue())
+        for bad_worker, reason in (
+            (worker, "Use a unique ID"),
+            ({**worker, "id": "copy", "description": "COPY"}, "not the assignment ID"),
+            ({**worker, "id": "bad-brief", "brief": []}, "Supply a readable worker brief"),
+            ({**worker, "id": "bad-role", "role": None}, "Supply a readable role"),
+        ):
+            with self.subTest(reason=reason):
+                with patch.object(sys, "stdin", StringIO(json.dumps({"workers": [worker, bad_worker]}))), \
+                     patch.object(sys, "stdout", StringIO()) as out, \
+                     patch.object(sys, "stderr", StringIO()) as err:
+                    self.assertEqual(dispatch.main("tunnel"), 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn(reason, err.getvalue())
+        discover.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")

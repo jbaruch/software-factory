@@ -151,6 +151,39 @@ def quota_evidence(quota):
     return evidence, cutoff
 
 
+def validate_workers(workers):
+    if not isinstance(workers, list) or not workers:
+        raise ValueError("Supply at least one ready worker")
+    known = set()
+    for worker in workers:
+        if not isinstance(worker, dict) or not all(
+            isinstance(worker.get(field), str) and worker[field].strip()
+            for field in ("id", "description", "cwd")
+        ):
+            raise ValueError("Supply the worker ID, description, and checkout")
+        name = worker["id"]
+        if name in known:
+            raise ValueError("Use a unique ID for each worker")
+        known.add(name)
+        checkout = Path(worker["cwd"])
+        if not checkout.is_absolute() or not checkout.is_dir():
+            raise ValueError("Use an existing absolute checkout on the Rex host")
+        if worker.get("access") not in ACCESS:
+            raise ValueError("State whether the assignment needs read or write access and shell tools")
+        brief = worker.get("brief", worker["description"])
+        if not isinstance(brief, str) or not brief.strip() or "\0" in brief:
+            raise ValueError("Supply a readable worker brief")
+        if "role" in worker and (not isinstance(worker["role"], str) or not worker["role"].strip()
+                                 or "\0" in worker["role"]):
+            raise ValueError("Supply a readable role name or omit it")
+
+
+def description_error(worker):
+    if worker["description"].strip().casefold() == worker["id"].strip().casefold():
+        return "Use a short task description, not the assignment ID"
+    return None
+
+
 def prepare(batch):
     pools = {}
     resets = {}
@@ -160,7 +193,6 @@ def prepare(batch):
             resets[pool] = cutoff
     routes = batch["routes"]
     workers = batch["workers"]
-    known = set()
     for key, route in routes.items():
         command = native_argv(route["argv"])
         if key == "not_sure" or command.count("{brief}") != 1:
@@ -181,31 +213,12 @@ def prepare(batch):
             raise ValueError("Supply quota evidence for the subscription of every eligible route")
         if route["access"] not in ACCESS:
             raise ValueError("Describe the access verified for each native launch profile")
-    if not workers:
-        raise ValueError("Supply at least one ready worker")
+    validate_workers(workers)
     for worker in workers:
-        if not all(isinstance(worker[field], str) and worker[field].strip()
-                   for field in ("id", "description", "cwd")):
-            raise ValueError("Supply the worker ID, description, and checkout")
-        name = worker["id"]
-        if name in known:
-            raise ValueError("Use a unique ID for each worker")
-        known.add(name)
-        checkout = Path(worker["cwd"])
-        if not checkout.is_absolute() or not checkout.is_dir():
-            raise ValueError("Use an existing absolute checkout on the Rex host")
         if not isinstance(worker["routes"], list) or not all(
             isinstance(route, str) and route in routes for route in worker["routes"]
         ):
             raise ValueError("Use only known route IDs in each worker's eligible routes")
-        if worker["access"] not in ACCESS:
-            raise ValueError("State whether the assignment needs read or write access and shell tools")
-        brief = worker.get("brief", worker["description"])
-        if not isinstance(brief, str) or not brief.strip() or "\0" in brief:
-            raise ValueError("Supply a readable worker brief")
-        if "role" in worker and (not isinstance(worker["role"], str) or not worker["role"].strip()
-                                 or "\0" in worker["role"]):
-            raise ValueError("Supply a readable role name or omit it")
     return pools, resets, routes, workers
 
 
@@ -340,9 +353,8 @@ def dispatch(batch, session, quota_path=None):
     rex_env = {name: value for name, value in os.environ.items() if name != "TYPESAFE_API_KEY"}
     for worker in workers:
         name = worker["id"]
-        if worker["description"].strip().casefold() == name.strip().casefold():
-            yield {"id": name, "status": "invalid_input",
-                   "reason": "Use a short task description, not the assignment ID"}
+        if error := description_error(worker):
+            yield {"id": name, "status": "invalid_input", "reason": error}
             continue
         matching = [route for route in worker["routes"] if routes[route]["access"] == worker["access"]]
         eligible = current_routes(matching, routes, pools, resets)
@@ -400,19 +412,9 @@ def host_workers(request):
     if not isinstance(request, dict) or set(request) != {"workers"}:
         raise ValueError("Supply only workers. Factory discovers native models and quota")
     workers = request["workers"]
-    if not isinstance(workers, list) or not workers:
-        raise ValueError("Supply at least one ready worker")
-    for worker in workers:
-        if not isinstance(worker, dict) or "routes" in worker or worker.get("access") not in ACCESS:
-            raise ValueError("Supply the worker's required access, not a provider or route list")
-        if not all(isinstance(worker.get(field), str) and worker[field].strip()
-                   for field in ("id", "description", "cwd")):
-            raise ValueError("Supply the worker ID, task description, and checkout")
-        cwd = Path(worker["cwd"])
-        if not cwd.is_absolute() or not cwd.is_dir():
-            raise ValueError("Use an existing absolute checkout on the Rex host")
-    if len({worker["id"] for worker in workers}) != len(workers):
-        raise ValueError("Use a unique ID for each worker")
+    validate_workers(workers)
+    if any("routes" in worker for worker in workers):
+        raise ValueError("Supply the worker's required access, not a provider or route list")
     return workers
 
 
@@ -459,6 +461,9 @@ def main(jev_unavailable: str | None = None) -> int:
     try:
         if jev_unavailable is not None:
             workers = host_workers(json.load(sys.stdin))
+            for worker in workers:
+                if error := description_error(worker):
+                    raise ValueError(error)
             reason = JEV_UNAVAILABLE[jev_unavailable]
             for worker in workers:
                 print(json.dumps({"id": worker["id"], "status": "not_sure",
