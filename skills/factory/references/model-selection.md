@@ -13,7 +13,6 @@ On Mini, the existing `~/.local/bin/factory-jev-dispatch` takes the same `dispat
   "workers": [
     {
       "id": "verify-1483",
-      "role": "Backup readback verifier",
       "description": "Compare the local evidence and return any mismatch. No shell or edits are needed.",
       "access": "read",
       "cwd": "/absolute/path/to/isolated-checkout"
@@ -22,17 +21,17 @@ On Mini, the existing `~/.local/bin/factory-jev-dispatch` takes the same `dispat
 }
 ```
 
-Use a real task description, not the ID. Name the specialist and its authorized access. Use `read` or `write` for file tools without shell. Use `read-shell` or `write-shell` when the worker may use shell in its sandbox, even for simple file operations. For a file-only writer, name the exact readable inputs and paths it may edit. Assign required checks and Git operations the worker cannot run to the foreman. An optional `brief` carries these details locally. No model, provider, ballot, quota, or command belongs in this input.
+Use a real task description, not the ID. State the authorized access. Omit `role` to select an ordinary [specialist](specialists.md) with the model and effort. Name a role to request it explicitly. Use `read` or `write` for file tools without shell. Use `read-shell` or `write-shell` when the worker may use shell in its sandbox, even for simple file operations. For a file-only writer, name the exact readable inputs and paths it may edit. Assign required checks and Git operations the worker cannot run to the foreman. An optional `brief` carries these details locally. No model, provider, ballot, quota, or command belongs in this input.
 
 The script reads native catalogs and the included subscription windows once per batch. It uses the current host and account. Put any optional `FACTORY_PROBE_CWD` in the host's existing launcher environment, only if it needs an already trusted checkout for native Grok or Claude quota views. These reads use temporary Rex panes, never send a model prompt, and close their own panes. Do not grant trust or switch accounts to clear a probe failure. If a pool is unavailable, the script explains why and still evaluates the others. Effort variants share their actual native quota pool.
 
-The script sends each role, short description, approved access, eligible model options and quota evidence to TypeSafe. Keep the description free of secrets and private implementation details. It keeps the optional full brief, checkout and argv local. It checks access and quota before selection and rechecks quota before launch. See `skills/factory/dispatch.py` (`dispatch`, `main`) for the selection and failure contract.
+The script sends the short description, approved access, any named role, eligible model options and quota evidence to TypeSafe. Keep the description free of secrets and private implementation details. It keeps the optional full brief, checkout and argv local. It prepends the selected role instructions to the local assignment. It checks access and quota before selection and rechecks quota before launch. See `skills/factory/dispatch.py` (`dispatch`, `main`) for the selection and failure contract.
 
 The launcher supplies measured burn, estimated time to empty, and a forecast at reset when comparable readings exist. Forecasts inform ranking. Current short and weekly limits still decide eligibility. Use a live quota refusal from a worker over a conflicting cached reading. See `skills/factory/quota_samples.py` (`MIN_INTERVAL`, `MAX_INTERVAL`, `observe`) for sampling and `skills/factory/dispatch.py` (`usage_for_jev`) for forecasts.
 
 Factory owns `~/.local/state/software-factory/quota-samples-v1.sqlite3`. Schema v1 holds one row per native pool and window with the reset instant, observation instant, remaining percentage and optional last measured burn. Only the launcher reads or replaces it, during refills. It keeps no task data or credentials. Missing, incompatible, or unreadable samples do not prevent a refill. Clear this local history when changing the host's native subscription account.
 
-Read the JSON line for each worker. `pane_opened` gives the model, effort, pool, Rex references, and an immediate process readback. Count a running process, collect a terminal exit, and inspect an unverified process before counting or retrying it. Repair an `invalid_input` row and resubmit only that assignment. Inspect Rex before retrying a `launch_unverified` row. Denied tools, no expected artifact, or no actionable output is not acceptance even if the worker exited 0. Preserve any actual edits before handoff or retry.
+Read the JSON line for each worker. `pane_opened` gives the role, model, effort, pool, Rex references, and an immediate process readback. Count a running process, collect a terminal exit, and inspect an unverified process before counting or retrying it. Repair an `invalid_input` row and resubmit only that assignment. Inspect Rex before retrying a `launch_unverified` row. Denied tools, no expected artifact, or no actionable output is not acceptance even if the worker exited 0. Preserve any actual edits before handoff or retry.
 
 For `not_sure`, read the concrete reason. When the request itself lacks a required input, fix that input and resubmit only that assignment. For a genuine judgment call, use the same task, access and eligible subscription evidence. Record the reason for the choice in the existing task. Do not guess missing quota, widen permissions, enable overage, or fall back to a paid API. Use a shell-free, named Rex window with the same selector title order if a foreman must launch directly. Preserve `--ephemeral` on one-shot Codex launches.
 

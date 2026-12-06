@@ -19,7 +19,8 @@ class PackageTest(unittest.TestCase):
             reference.parent.mkdir(parents=True)
             (root / "agent-plugin.yaml").write_bytes((ROOT / "agent-plugin.yaml").read_bytes())
             for path in (skill / "SKILL.md", reference, skill / "dispatch.py",
-                         skill / "native_routes.py", skill / "quota_samples.py"):
+                         skill / "native_routes.py", skill / "quota_samples.py",
+                         skill / "specialists.py", skill / "references/specialists.md"):
                 path.write_bytes((ROOT / path.relative_to(root)).read_bytes())
             (skill / "launcher.py").touch()
             with self.assertRaisesRegex(ValueError, "only its instructions"):
