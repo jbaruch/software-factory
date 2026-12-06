@@ -9,6 +9,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from http.client import HTTPException
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -20,24 +21,34 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 # Re-evaluate on demand when changing the version or the routing question.
 JEV_MODEL = "jev-1.14.0"
-FIT_QUESTION = "worker-route-fit-v2"
-QUESTION = "worker-route-v2"
-MIN_PROBABILITY = 0.5
+FIT_QUESTION = "worker-route-fit-v3"
+QUESTION = "worker-route-v3"
+MIN_FIT = 0.5
 ROUTE_FIELDS = ("provider", "model", "thinking", "pool")
 FIT_PROMPT = (
-    "Can at least one listed route defensibly perform this worker role within verified included capacity? "
-    "Look for a real missing or contradictory requirement, not a tie between routes. "
-    "Missing comparative burn after reset is not disqualifying."
+    "Decide if route {} is adequate for this assignment on its own. "
+    "The foreman offered it after checking the native tools, permissions and included quota. "
+    "Use that evidence unless the task exposes a specific capability mismatch or the quota evidence contradicts it. "
+    "Do not reject a route just because a better route exists, the comparison is close, or burn is unmeasured. "
+    "Judge whether its model and effort match the work: low for routine checks, medium for unfamiliar multi-step work, "
+    "stronger or deeper when concrete ambiguity or consequence warrants it. "
+    "Do not assume capabilities not established in the supplied evidence."
 )
 FIT_CRITERIA = {
-    "true": "At least one listed model, thinking level, permissions and subscription can support the described task.",
-    "false": "No listed route supports the task or there is material missing or contradictory evidence about every route.",
+    "true": "The described tools, permissions, model and effort suit this task and its pool has verified included headroom.",
+    "false": "A material required capability or verified included headroom for this route is absent, unknown, or contradicted.",
 }
 PROMPT = (
-    "Select the best of these listed native worker routes. Match task demands to the least costly adequate model "
-    "and effort. Prefer more available subscription runway and fewer already-assigned launches when fit is comparable. "
-    "Use the described capabilities and give no provider a default priority. Missing measured burn immediately "
-    "after a reset is not a deficit. If more than one route is defensible, choose one based on the observed factors."
+    "Select one listed route for this task. Use the described capabilities, not a permanent provider ranking. "
+    "Start with task fit: prefer a modest model and low thinking for a small clear edit, local check or documentation. "
+    "Use medium for unfamiliar multi-step work. Use stronger models and deeper thinking for ambiguous design, "
+    "difficult debugging, or high-impact independent review. Do not choose deeper thinking just because quota is "
+    "plentiful, or choose a weak model with high thinking as a substitute for needed capability. "
+    "Among routes that can do the job, evaluate the tightest applicable short and weekly windows together. "
+    "Prefer runway that is likely to last until reset over faster depletion at the measured burn. At comparable "
+    "runway prefer fewer active and newly assigned launches in the same pool. Count shared pools once. "
+    "Missing measured burn is not a deficit; compare verified remaining quota, reset timing and current work. "
+    "When several routes are equally defensible, still choose one."
 )
 
 
@@ -63,25 +74,63 @@ def native_argv(value):
     return value
 
 
+def quota_reset(value):
+    if value is None:
+        return None
+    try:
+        reset = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        raise ValueError("Use an ISO 8601 quota reset time with its UTC offset") from None
+    if reset.tzinfo is None:
+        raise ValueError("Include the UTC offset in the quota reset time")
+    return reset
+
+
+def quota_evidence(quota):
+    if isinstance(quota, str):
+        quota = {"snapshot": quota}
+    snapshot = quota["snapshot"]
+    if not isinstance(snapshot, str) or not snapshot.strip():
+        raise ValueError("Supply a native quota snapshot for each subscription")
+    evidence = {"snapshot": snapshot}
+    windows = []
+    cutoffs = [quota_reset(quota.get("reset_at"))]
+    for window in quota.get("windows", []):
+        name, remaining = window["name"], window["remaining_pct"]
+        if (not isinstance(name, str) or not name.strip()
+                or type(remaining) not in (int, float) or not 0 <= remaining <= 100):
+            raise ValueError("Give each measured quota window a name and remaining percentage from 0 to 100")
+        item = {"name": name, "remaining_pct": remaining}
+        reset = quota_reset(window.get("reset_at"))
+        if reset:
+            cutoffs.append(reset)
+            item["reset_at"] = reset
+        burn = window.get("burn_pph")
+        if burn is not None:
+            if type(burn) not in (int, float) or not math.isfinite(burn) or burn < 0:
+                raise ValueError("Report only a measured nonnegative burn rate in percentage points per hour")
+            item["burn_pph"] = burn
+        windows.append(item)
+    if windows:
+        evidence["windows"] = windows
+    active = quota.get("active_workers")
+    if active is not None:
+        if type(active) is not int or active < 0:
+            raise ValueError("Report the observed nonnegative count of active workers")
+        evidence["active_workers"] = active
+    cutoff = min((value for value in cutoffs if value is not None), default=None)
+    if cutoff:
+        evidence["snapshot"] = f"{snapshot} Earliest displayed reset: {cutoff.isoformat()}."
+    return evidence, cutoff
+
+
 def prepare(batch):
     pools = {}
     resets = {}
     for pool, quota in batch["subscriptions"].items():
-        # v1.1 batches supplied only the native snapshot text.
-        snapshot = quota if isinstance(quota, str) else quota["snapshot"]
-        if not isinstance(snapshot, str) or not snapshot.strip():
-            raise ValueError("Supply a native quota snapshot for each subscription")
-        pools[pool] = snapshot
-        reset = quota.get("reset_at") if isinstance(quota, dict) else None
-        if reset is not None:
-            try:
-                cutoff = datetime.fromisoformat(reset.replace("Z", "+00:00"))
-            except (AttributeError, ValueError):
-                raise ValueError("Use an ISO 8601 quota reset time with its UTC offset") from None
-            if cutoff.tzinfo is None:
-                raise ValueError("Include the UTC offset in the quota reset time")
+        pools[pool], cutoff = quota_evidence(quota)
+        if cutoff:
             resets[pool] = cutoff
-            pools[pool] = f"{snapshot} Earliest displayed reset: {cutoff.isoformat()}."
     routes = batch["routes"]
     workers = batch["workers"]
     known = set()
@@ -132,20 +181,44 @@ def probability(value):
     return value
 
 
+def usage_for_jev(evidence, assigned, now):
+    usage = {**evidence, "new_launches": assigned}
+    if "windows" in evidence:
+        windows = []
+        for window in evidence["windows"]:
+            item = dict(window)
+            reset = item.pop("reset_at", None)
+            if reset:
+                hours = max(0, (reset - now).total_seconds() / 3600)
+                item["reset_at"] = reset.isoformat()
+                item["hours_to_reset"] = round(hours, 2)
+                if "burn_pph" in item:
+                    remaining = item["remaining_pct"] - item["burn_pph"] * hours
+                    item["projected_remaining_pct_at_reset"] = round(max(0, remaining), 2)
+            windows.append(item)
+        usage["windows"] = windows
+    return usage
+
+
 def select(key, worker, subscriptions, routes, assigned):
     options = {route: {field: routes[route][field] for field in (*ROUTE_FIELDS, "fit")}
                for route in worker["routes"]}
     pools = {option["pool"] for option in options.values()}
-    questions = {FIT_QUESTION: {"type": "noul", "instructions": FIT_PROMPT, "criteria": FIT_CRITERIA}}
+    fit_questions = {route: f"{FIT_QUESTION}-{i}" for i, route in enumerate(options)}
+    questions = {
+        name: {"type": "noul", "instructions": FIT_PROMPT.format(json.dumps(route)), "criteria": FIT_CRITERIA}
+        for route, name in fit_questions.items()
+    }
     if len(options) > 1:
         questions[QUESTION] = {"type": "choice", "instructions": PROMPT, "criteria": options}
+    now = datetime.now(timezone.utc)
     payload = {
         "model": JEV_MODEL,
         "state": {
             "role": worker["role"],
             "task": worker["description"],
             "subscriptions": {
-                pool: {"snapshot": subscriptions[pool], "new_launches": assigned[pool]}
+                pool: usage_for_jev(subscriptions[pool], assigned[pool], now)
                 for pool in sorted(pools)
             },
             "routes": options,
@@ -160,21 +233,27 @@ def select(key, worker, subscriptions, routes, assigned):
         with build_opener(NoRedirect()).open(request, timeout=10) as response:
             result = json.load(response)
         answers = result["answers"]
-        fit = answers[FIT_QUESTION]
-        if result["model"] != JEV_MODEL or fit["type"] != "noul":
-            raise ValueError("Unexpected model or suitability answer type")
-        fit_score = probability(fit["noul"])
-        if fit_score <= MIN_PROBABILITY:
-            return None, None, fit_score, "Jev did not find a defensible eligible route"
+        if result["model"] != JEV_MODEL:
+            raise ValueError("Unexpected selector model")
+        preference = None
         if len(options) == 1:
-            return next(iter(options)), None, fit_score, None
-        answer = answers[QUESTION]
-        choice = answer["choice"]
-        if answer["type"] != "choice" or not isinstance(choice, str) or choice not in options:
-            raise ValueError("Invalid route choice")
-        preference = probability(answer["probabilities"][choice])
-        if preference <= MIN_PROBABILITY:
-            return None, preference, fit_score, "Jev did not give any eligible route a majority probability"
+            choice = next(iter(options))
+        else:
+            answer = answers[QUESTION]
+            choice = answer["choice"]
+            scores = answer["probabilities"]
+            if (answer["type"] != "choice" or not isinstance(choice, str) or choice not in options
+                    or not isinstance(scores, dict) or scores.keys() != options.keys()):
+                raise ValueError("Invalid route choice")
+            preference = probability(scores[choice])
+            if not preference or max(map(probability, scores.values())) != preference:
+                raise ValueError("Selected route is not a preference winner")
+        fit = answers[fit_questions[choice]]
+        if fit["type"] != "noul":
+            raise ValueError("Unexpected suitability answer type")
+        fit_score = probability(fit["noul"])
+        if fit_score <= MIN_FIT:
+            return None, preference, fit_score, "Jev did not verify that its selected route fits"
         return choice, preference, fit_score, None
     except HTTPError as exc:
         code = exc.code
@@ -185,10 +264,12 @@ def select(key, worker, subscriptions, routes, assigned):
         raise SelectorUnavailable("Jev unavailable or returned an invalid answer. Check host access") from None
 
 
-def current_routes(choices, routes, resets):
+def current_routes(choices, routes, pools, resets):
     now = datetime.now(timezone.utc)
     expired = {pool for pool, reset in resets.items() if reset <= now}
-    return [route for route in choices if routes[route]["pool"] not in expired]
+    exhausted = {pool for pool, evidence in pools.items()
+                 if any(window["remaining_pct"] == 0 for window in evidence.get("windows", []))}
+    return [route for route in choices if routes[route]["pool"] not in expired | exhausted]
 
 
 def dispatch(batch, session):
@@ -205,9 +286,9 @@ def dispatch(batch, session):
             yield {"id": name, "status": "invalid_input",
                    "reason": "Use a short task description, not the assignment ID"}
             continue
-        eligible = current_routes(worker["routes"], routes, resets)
+        eligible = current_routes(worker["routes"], routes, pools, resets)
         if not eligible:
-            reason = ("Native quota readings passed their reset. Refresh before using those subscriptions."
+            reason = ("Native quota is exhausted or the reading passed its reset. Refresh before using those subscriptions."
                       if worker["routes"] else "No eligible worker route with verified headroom")
             yield {"id": name, "status": "not_sure", "reason": reason, "eligible_routes": eligible}
             continue
@@ -218,7 +299,7 @@ def dispatch(batch, session):
             except SelectorUnavailable as exc:
                 problem = reason = str(exc)
         # A reset can occur while the selector is answering.
-        eligible = current_routes(eligible, routes, resets)
+        eligible = current_routes(eligible, routes, pools, resets)
         if choice is not None and choice not in eligible:
             choice, reason = None, "Selected quota reading reset before launch. Refresh it."
         if choice is None:
@@ -237,7 +318,7 @@ def dispatch(batch, session):
         launch = ["rex", "window", "new", "-s", session, "-c", worker["cwd"], "--shell=none",
                   "--focus=false", "--keep-open", "--json", title, "--", *command]
         result = {"id": name, "route": choice, "selector": JEV_MODEL, "probability": preference,
-                  "fit_probability": fit,
+                  "fit_probability": fit, "eligible_routes": eligible,
                   **{field: route[field] for field in ROUTE_FIELDS}}
         # A failed creation response may still have opened a pane.
         assigned[route["pool"]] += 1

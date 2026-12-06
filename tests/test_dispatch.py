@@ -42,11 +42,18 @@ def batch(count=1):
     }
 
 
-def answer(choice=None, probability=0.8, model=dispatch.JEV_MODEL, fit=0.8):
-    answers: dict[str, dict[str, object]] = {dispatch.FIT_QUESTION: {"type": "noul", "noul": fit}}
+def answer(choice=None, probability=0.8, model=dispatch.JEV_MODEL, fit=0.8,
+           candidates=("small", "review"), scores=None):
+    answers: dict[str, dict[str, object]] = {
+        f"{dispatch.FIT_QUESTION}-{i}": {"type": "noul", "noul": fit if route == choice or choice is None else 0.9}
+        for i, route in enumerate(candidates if choice is not None else candidates[:1])
+    }
     if choice is not None:
+        if scores is None:
+            scores = {r: probability if r == choice else (1 - probability) / (len(candidates) - 1)
+                      for r in candidates}
         answers[dispatch.QUESTION] = {
-            "type": "choice", "choice": choice, "probabilities": {choice: probability},
+            "type": "choice", "choice": choice, "probabilities": scores,
         }
     return BytesIO(json.dumps({"model": model, "answers": answers}).encode())
 
@@ -78,7 +85,9 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(requests[-1]["state"]["subscriptions"]["included-b"]["new_launches"], 8)
         self.assertEqual(requests[0]["state"]["role"], "QA reader")
         self.assertEqual(requests[0]["state"]["task"], "Check the pinned change")
-        self.assertEqual(set(requests[0]["questions"]), {dispatch.FIT_QUESTION, dispatch.QUESTION})
+        self.assertEqual(set(requests[0]["questions"]), {
+            f"{dispatch.FIT_QUESTION}-0", f"{dispatch.FIT_QUESTION}-1", dispatch.QUESTION,
+        })
         self.assertEqual(set(requests[0]["questions"][dispatch.QUESTION]["criteria"]), {"small", "review"})
         self.assertIn("up 10 points", requests[0]["state"]["subscriptions"]["included-a"]["snapshot"])
         for request_data in requests:
@@ -139,7 +148,7 @@ class DispatchTest(unittest.TestCase):
         request = json.loads(opener.return_value.open.call_args.args[0].data)
         self.assertEqual(set(request["state"]["subscriptions"]), {"included-b"})
         self.assertIn("2026-12-06T16:00:00-06:00", request["state"]["subscriptions"]["included-b"]["snapshot"])
-        self.assertEqual(set(request["questions"]), {dispatch.FIT_QUESTION})
+        self.assertEqual(set(request["questions"]), {f"{dispatch.FIT_QUESTION}-0"})
         self.assertEqual(set(request["state"]["routes"]), {"review"})
         rex.assert_not_called()
 
@@ -157,6 +166,7 @@ class DispatchTest(unittest.TestCase):
     @patch.object(dispatch.subprocess, "run")
     def test_reset_crossed_during_jev_call_prevents_launch(self, rex, opener, clock):
         clock.now.side_effect = [
+            datetime(2026, 12, 5, 21, 59, 59, tzinfo=timezone.utc),
             datetime(2026, 12, 5, 21, 59, 59, tzinfo=timezone.utc),
             datetime(2026, 12, 5, 22, 0, 0, tzinfo=timezone.utc),
         ]
@@ -177,17 +187,38 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_both_majorities_are_required_and_other_workers_still_launch(self, rex, opener):
+    def test_selected_route_must_fit_and_other_workers_still_launch(self, rex, opener):
         opener.return_value.open.side_effect = [
             answer("review", 0.99, fit=0.5), answer("review", 0.5, fit=0.9), answer("small"),
         ]
         results = list(dispatch.dispatch(batch(3), "test-session"))
-        self.assertEqual([item["status"] for item in results], ["not_sure", "not_sure", "pane_opened"])
+        self.assertEqual([item["status"] for item in results], ["not_sure", "pane_opened", "pane_opened"])
         self.assertEqual(results[0]["fit_probability"], 0.5)
-        self.assertIsNone(results[0]["probability"])
+        self.assertEqual(results[0]["probability"], 0.99)
         self.assertEqual(results[1]["probability"], 0.5)
         self.assertEqual(results[1]["fit_probability"], 0.9)
-        self.assertEqual(rex.call_count, 1)
+        self.assertEqual(rex.call_count, 2)
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_clear_fit_with_plurality_can_launch_among_three_routes(self, rex, opener):
+        workers = batch()
+        alternate = {**workers["routes"]["review"], "model": "sample-alternate"}
+        workers["routes"]["alternate"] = alternate
+        workers["workers"][0]["routes"].append("alternate")
+        opener.return_value.open.return_value = answer(
+            "review", candidates=("small", "review", "alternate"),
+            scores={"small": 0.35, "review": 0.4, "alternate": 0.25}, fit=0.84,
+        )
+
+        result, = dispatch.dispatch(workers, "test-session")
+
+        self.assertEqual(result["status"], "pane_opened")
+        self.assertEqual(result["route"], "review")
+        self.assertEqual(result["probability"], 0.4)
+        self.assertEqual(result["fit_probability"], 0.84)
+        rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
@@ -204,7 +235,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["fit_probability"], 0.51)
         self.assertIsNone(result["probability"])
         request = json.loads(opener.return_value.open.call_args.args[0].data)
-        self.assertEqual(set(request["questions"]), {dispatch.FIT_QUESTION})
+        self.assertEqual(set(request["questions"]), {f"{dispatch.FIT_QUESTION}-0"})
         opener.return_value.open.assert_called_once()
         rex.assert_called_once()
 
@@ -225,6 +256,52 @@ class DispatchTest(unittest.TestCase):
         result, = dispatch.dispatch(batch(), "test-session")
         self.assertEqual(result["status"], "not_sure")
         rex.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_inconsistent_preference_answer_never_launches(self, rex, opener):
+        opener.return_value.open.return_value = answer("small", scores={"small": 0.4, "review": 0.6})
+        result, = dispatch.dispatch(batch(), "test-session")
+        self.assertEqual(result["status"], "not_sure")
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "datetime", wraps=datetime)
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_structured_quota_blocks_exhausted_window_and_supplies_runway(self, rex, opener, clock):
+        clock.now.return_value = datetime(2026, 12, 5, 22, tzinfo=timezone.utc)
+        workers = batch(2)
+        workers["workers"][0]["routes"] = ["small"]
+        workers["subscriptions"] = {
+            "included-a": {"snapshot": "The 5h window is spent.", "windows": [
+                {"name": "5h", "remaining_pct": 0}, {"name": "weekly", "remaining_pct": 90},
+            ]},
+            "included-b": {"snapshot": "Two known windows.", "active_workers": 1, "windows": [
+                {"name": "5h", "remaining_pct": 80, "burn_pph": 10, "reset_at": "2026-12-06T00:00:00Z"},
+                {"name": "weekly", "remaining_pct": 95},
+            ]},
+        }
+        opener.return_value.open.return_value = answer(fit=0.8)
+
+        blocked, launched = dispatch.dispatch(workers, "test-session")
+
+        self.assertEqual(blocked["eligible_routes"], [])
+        self.assertEqual(launched["route"], "review")
+        self.assertEqual(launched["eligible_routes"], ["review"])
+        opener.return_value.open.assert_called_once()
+        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        subscriptions = request["state"]["subscriptions"]
+        self.assertEqual(set(subscriptions), {"included-b"})
+        usage = subscriptions["included-b"]
+        self.assertEqual((usage["active_workers"], usage["new_launches"]), (1, 0))
+        short, weekly = usage["windows"]
+        self.assertEqual(short["hours_to_reset"], 2)
+        self.assertEqual(short["projected_remaining_pct_at_reset"], 60)
+        self.assertNotIn("burn_pph", weekly)
+        self.assertNotIn("projected_remaining_pct_at_reset", weekly)
+        rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
