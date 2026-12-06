@@ -53,7 +53,7 @@ def answer(choice=None, probability=0.8, model=dispatch.JEV_MODEL, fit=0.8,
             scores = {r: probability if r == choice else (1 - probability) / (len(candidates) - 1)
                       for r in candidates}
         answers[dispatch.QUESTION] = {
-            "type": "choice", "choice": choice, "probabilities": scores,
+            "type": "choice", "choice": choice, "probabilities": {"not_sure": 0, **scores},
         }
     return BytesIO(json.dumps({"model": model, "answers": answers}).encode())
 
@@ -88,7 +88,8 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(set(requests[0]["questions"]), {
             f"{dispatch.FIT_QUESTION}-0", f"{dispatch.FIT_QUESTION}-1", dispatch.QUESTION,
         })
-        self.assertEqual(set(requests[0]["questions"][dispatch.QUESTION]["criteria"]), {"small", "review"})
+        self.assertEqual(set(requests[0]["questions"][dispatch.QUESTION]["criteria"]),
+                         {"small", "review", "not_sure"})
         self.assertIn("up 10 points", requests[0]["state"]["subscriptions"]["included-a"]["snapshot"])
         for request_data in requests:
             serialized = json.dumps(request_data)
@@ -238,6 +239,22 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(set(request["questions"]), {f"{dispatch.FIT_QUESTION}-0"})
         opener.return_value.open.assert_called_once()
         rex.assert_called_once()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_explicit_uncertainty_hands_back_without_trying_other_routes(self, rex, opener):
+        opener.return_value.open.return_value = answer(
+            "not_sure", scores={"small": 0.25, "review": 0.2, "not_sure": 0.55},
+        )
+
+        result, = dispatch.dispatch(batch(), "test-session")
+
+        self.assertEqual(result["status"], "not_sure")
+        self.assertEqual(result["reason"], "Jev answered not_sure")
+        self.assertEqual(result["eligible_routes"], ["small", "review"])
+        opener.return_value.open.assert_called_once()
+        rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
