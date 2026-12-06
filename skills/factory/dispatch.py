@@ -1,8 +1,8 @@
 """Decide worker routes with Jev, then launch via Rex.
 
 Read one foreman-owned batch JSON object on stdin. Write one JSON line per
-worker as it settles at the launch boundary. No files, accounts, or schedules
-are configured by this command.
+worker as it settles at the launch boundary. A host-local quota sample informs
+balancing. The command configures no accounts or schedules.
 """
 
 from collections import Counter
@@ -19,8 +19,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 if __package__:
     from .native_routes import discover
+    from .quota_samples import add_measured_burn
 else:
     from native_routes import discover
+    from quota_samples import add_measured_burn
 
 
 JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
@@ -92,6 +94,9 @@ def quota_evidence(quota):
     if not isinstance(snapshot, str) or not snapshot.strip():
         raise ValueError("Supply a native quota snapshot for each subscription")
     evidence = {"snapshot": snapshot}
+    observed = quota.get("observed_at")
+    if type(observed) in (int, float) and math.isfinite(observed):
+        evidence["observed_at"] = observed
     if "shared_pool" in quota:
         evidence["shared_pool"] = quota["shared_pool"]
     windows = []
@@ -187,7 +192,8 @@ def probability(value):
 
 
 def usage_for_jev(evidence, assigned, now):
-    usage = {**evidence, "new_launches": assigned}
+    usage = {k: v for k, v in evidence.items() if k != "observed_at"}
+    usage["new_launches"] = assigned
     if "windows" in evidence:
         windows = []
         for window in evidence["windows"]:
@@ -199,7 +205,11 @@ def usage_for_jev(evidence, assigned, now):
                 item["hours_to_reset"] = round(hours, 2)
                 if "burn_pph" in item:
                     remaining = item["remaining_pct"] - item["burn_pph"] * hours
-                    item["projected_remaining_pct_at_reset"] = round(max(0, remaining), 2)
+                    item["projected_remaining_pct_at_reset"] = round(remaining, 2)
+                    if item["burn_pph"] > 0:
+                        runway = item["remaining_pct"] / item["burn_pph"]
+                        if math.isfinite(runway):
+                            item["hours_to_empty"] = round(runway, 2)
             windows.append(item)
         usage["windows"] = windows
     return usage
@@ -266,8 +276,10 @@ def current_routes(choices, routes, pools, resets):
     return [route for route in choices if routes[route]["pool"] not in expired | exhausted]
 
 
-def dispatch(batch, session):
+def dispatch(batch, session, quota_path=None):
     pools, resets, routes, workers = prepare(batch)
+    if quota_path is not None:
+        add_measured_burn(pools, quota_path)
     key = os.environ.get("TYPESAFE_API_KEY", "")
     problem = None if key.strip() and "\r" not in key and "\n" not in key else (
         "Supply TYPESAFE_API_KEY through the host secret store"
@@ -394,7 +406,8 @@ def main() -> int:
         key = os.environ.get("TYPESAFE_API_KEY", "")
         if not key.strip() or "\r" in key or "\n" in key:
             raise ValueError("Supply TYPESAFE_API_KEY through the host secret store")
-        for item in dispatch(host_batch(json.load(sys.stdin), session), session):
+        quota_path = Path.home() / ".local/state/software-factory/quota-samples-v1.sqlite3"
+        for item in dispatch(host_batch(json.load(sys.stdin), session), session, quota_path):
             if item["status"] == "pane_opened":
                 item["process"] = observe_worker(session, item["rex"]["block_ids"][0])
             print(json.dumps(item), flush=True)
