@@ -281,6 +281,7 @@ def discover(session, accesses, env):
             return provider, {}, {}, None
         try:
             pools, models = collect(binary, cwd, env, session)
+            observed = time.time()
             options = {
                 f"{provider}/{name}/{effort}/{access}": {
                     "provider": provider, "model": name, "thinking": effort, "pool": f"{provider}/{group}",
@@ -290,7 +291,8 @@ def discover(session, accesses, env):
             }
             if not options:
                 raise Unavailable("no native models in the verified launch profiles")
-            return provider, {f"{provider}/{name}": value for name, value in pools.items()}, options, None
+            return provider, {f"{provider}/{name}": {**value, "observed_at": observed}
+                              for name, value in pools.items()}, options, None
         except Unavailable as exc:
             return provider, {}, {}, str(exc)
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, ZoneInfoNotFoundError):

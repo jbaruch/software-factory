@@ -1,10 +1,11 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -59,6 +60,35 @@ def opened(command, **kwargs):
 
 
 class DispatchTest(unittest.TestCase):
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "datetime", wraps=datetime)
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_measured_burn_reaches_jev_without_turning_a_forecast_into_a_quota_limit(self, rex, opener, clock):
+        first = datetime(2024, 12, 5, 12, tzinfo=timezone.utc)
+        reset = (first + timedelta(hours=10)).isoformat()
+        workers = batch()
+        opener.return_value.open.side_effect = [answer("review"), answer("review")]
+        path = Path(self.enterContext(TemporaryDirectory())) / "quota.sqlite3"
+
+        inputs = []
+        for at, remaining in ((first, 34), (first + timedelta(hours=1), 30)):
+            clock.now.return_value = at
+            workers["subscriptions"]["included-b"] = {
+                "snapshot": "Current included allowance", "observed_at": at.timestamp(),
+                "windows": [{"name": "weekly", "remaining_pct": remaining, "reset_at": reset}],
+            }
+            result, = dispatch.dispatch(workers, "test-session", path)
+            self.assertEqual(result["status"], "pane_opened")
+            state = json.loads(opener.return_value.open.call_args.args[0].data)["state"]
+            inputs.append(state["subscriptions"]["included-b"]["windows"][0])
+
+        self.assertNotIn("burn_pph", inputs[0])
+        self.assertEqual(inputs[1]["burn_pph"], 4)
+        self.assertEqual(inputs[1]["hours_to_empty"], 7.5)
+        self.assertEqual(inputs[1]["projected_remaining_pct_at_reset"], -6)
+        self.assertEqual(rex.call_count, 2)
+
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch.subprocess, "run")
     def test_process_readback_distinguishes_live_terminal_and_unverified(self, rex):
