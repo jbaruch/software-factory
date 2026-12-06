@@ -25,6 +25,15 @@ def output(argv, cwd, env, stdin=None):
 
 
 def window(name, remaining, reset=None):
+    if type(remaining) not in (int, float) or not 0 <= remaining <= 100:
+        raise Unavailable("native quota percentage was out of range")
+    if reset is not None:
+        try:
+            instant = datetime.fromisoformat(reset.replace("Z", "+00:00"))
+        except (AttributeError, ValueError) as exc:
+            raise Unavailable("native quota reset was not an ISO timestamp") from exc
+        if instant.tzinfo is None:
+            raise Unavailable("native quota reset did not include an offset")
     return {"name": name, "remaining_pct": remaining, **({"reset_at": reset} if reset else {})}
 
 
@@ -74,6 +83,7 @@ def panel_reset(value, formats, now, horizon, local=False):
     """Decode the exact native reset fields, not free-form time expressions."""
     # Current-year host-clock assumption approved for these native provider fields:
     # https://github.com/jbaruch/software-factory/pull/326#issuecomment-7449739425
+    # Bounded parser assumptions contract: https://github.com/jbaruch/coding-policy/pull/933
     for fmt in formats:
         has_date = "%d" in fmt
         try:

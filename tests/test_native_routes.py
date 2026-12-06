@@ -81,3 +81,13 @@ class NativeRouteTest(unittest.TestCase):
         self.assertIn("read-only", profiles["read-shell"])
         self.assertIn("workspace-write", profiles["write-shell"])
         self.assertTrue(all("--ephemeral" in command for command in profiles.values()))
+
+    @patch.object(native, "output")
+    def test_agy_rejects_a_placeholder_reset_in_the_provider_probe(self, output):
+        output.side_effect = [
+            "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n",
+            json.dumps({"status": "SUCCESS", "num_turns": 0,
+                        "response": "Gemini Models\tWeekly Limit Remaining\t100%\tNot available\n"}),
+        ]
+        with self.assertRaisesRegex(native.Unavailable, "not an ISO timestamp"):
+            native.agy("agy", "/", {}, "test")
