@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from email.message import Message
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -511,6 +511,46 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
         rex.assert_not_called()
         opener.assert_not_called()
+
+    @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": ""})
+    @patch.object(dispatch, "discover")
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_host_outage_reports_each_assignment_once_without_a_key_or_probes(self, rex, opener, discover):
+        workers = batch(3)["workers"]
+        for worker in workers:
+            del worker["routes"]
+        request = json.dumps({"workers": workers})
+        for outage, reason in (
+            ("route", "Mini Jev route is not provisioned"),
+            ("tunnel", "Mini Jev SSH tunnel is unavailable"),
+            ("gateway", "Mini Jev gateway did not respond through its SSH tunnel"),
+        ):
+            with self.subTest(outage=outage):
+                with patch.object(sys, "stdin", StringIO(request)), \
+                     patch.object(sys, "stdout", StringIO()) as out, \
+                     patch.object(sys, "stderr", StringIO()) as err:
+                    self.assertEqual(dispatch.main(outage), 1)
+                self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [
+                    {"id": worker["id"], "status": "not_sure", "reason": reason, "eligible_routes": []}
+                    for worker in workers
+                ])
+                self.assertEqual(err.getvalue().splitlines(), [
+                    f"{reason}. No workers launched. Use foreman judgment."
+                ])
+        discover.assert_not_called()
+        opener.assert_not_called()
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": ""})
+    def test_host_outage_does_not_return_receipts_for_an_invalid_batch(self):
+        worker = {key: val for key, val in batch()["workers"][0].items() if key != "routes"}
+        with patch.object(sys, "stdin", StringIO(json.dumps({"workers": [worker, worker]}))), \
+             patch.object(sys, "stdout", StringIO()) as out, \
+             patch.object(sys, "stderr", StringIO()) as err:
+            self.assertEqual(dispatch.main("tunnel"), 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("Use a unique ID", err.getvalue())
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")

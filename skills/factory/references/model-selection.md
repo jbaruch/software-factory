@@ -35,4 +35,6 @@ Read the JSON line for each worker. `pane_opened` gives the role, model, effort,
 
 For `not_sure`, read the concrete reason. When the request itself lacks a required input, fix that input and resubmit only that assignment. For a genuine judgment call, use the same task, access and eligible subscription evidence. Record the reason for the choice in the existing task. Do not guess missing quota, widen permissions, enable overage, or fall back to a paid API. Use a shell-free, named Rex window with the same selector title order if a foreman must launch directly. Preserve `--ephemeral` on one-shot Codex launches.
 
-The command exits 0 when all windows opened, 1 when a result needs foreman attention, and 2 for invalid input or missing Rex context. It does not write a registry, change permissions, or schedule probes.
+The Mini launcher reports an unavailable Jev route, SSH tunnel, or gateway once per batch. Affected assignments return `not_sure` with the same reason and no eligible-route evidence or launches.
+
+The command exits 0 when all windows opened, 1 when a result needs foreman attention, and 2 for invalid input, missing credentials, or missing Rex context. It does not write a registry, change permissions, or schedule probes.
