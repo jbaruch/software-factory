@@ -56,7 +56,8 @@ class PlanningTest(unittest.TestCase):
             [item(201, "Accept running-late contract references",
                   body="Refs https://github.com/example/Consumer/pull/202\nPart of #101")],
             [item(202, "Accept calendar-charge contract references",
-                  body="## Summary\nAccept the exact charge reference without the old rule.\n\n"
+                  body="<!--\nDO-NOT-SEND-TEMPLATE #999\n\n-->\n"
+                       "## Summary\nAccept the exact charge reference without the old rule.\n\n"
                        "Part of #101\nDO-NOT-SEND-RAW-BODY"),
              item(203, "Accept Host authority references", draft=True, body="Part of #101"),
              item(204, "Accept Admin heartbeat references", draft=True)],
@@ -66,6 +67,7 @@ class PlanningTest(unittest.TestCase):
         def choose(request, **_):
             payload = json.loads(request.data)
             self.assertNotIn("DO-NOT-SEND-RAW-BODY", json.dumps(payload))
+            self.assertNotIn("DO-NOT-SEND-TEMPLATE", json.dumps(payload))
             self.assertEqual(payload["state"]["current"]["links"][0], {
                 "repo": "example/consumer", "number": 101, "parent": True,
             })
@@ -78,6 +80,7 @@ class PlanningTest(unittest.TestCase):
                              ["101", "202", "102"])
             self.assertEqual(backlog[203]["status"], "draft")
             self.assertEqual(linked[1]["summary"], "Accept the exact charge reference without the old rule.")
+            self.assertEqual([link["number"] for link in linked[1]["links"]], [101])
             return response(payload, "202", "compatibility")
 
         opener.return_value.open.side_effect = choose

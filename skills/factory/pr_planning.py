@@ -5,6 +5,8 @@ import os
 import re
 import subprocess
 
+# Advisory-only standing approval for both questions on jev-1.14.0:
+# https://github.com/jbaruch/software-factory/pull/332#issuecomment-7465192158
 MATCH = "pr-combination-v2"
 REASON = "pr-combination-reason-v2"
 # https://docs.typesafe.ai/primitives/choice — 255 options including no-match and uncertainty.
@@ -72,7 +74,7 @@ def summary(body):
     if prose.startswith("## Summary"):
         prose = prose.partition("\n")[2].lstrip()
     paragraph = prose.split("\n\n", 1)[0].split("```", 1)[0]
-    paragraph = re.sub(r"`[^`\n]+`|https?://\S+|<!--.*?-->", "", paragraph)
+    paragraph = re.sub(r"`[^`\n]+`|https?://\S+", "", paragraph)
     return " ".join(paragraph.split())[:360]
 
 
@@ -96,7 +98,8 @@ def card(item, *, repo, pull):
         raise ValueError("Unexpected GitHub item")
     if pull and type(item["draft"]) is not bool:
         raise ValueError("Unexpected GitHub PR draft status")
-    body = item.get("body") or ""
+    # Hidden templates are neither summary prose nor dependency links.
+    body = re.sub(r"<!--.*?(?:-->|\Z)", "", item.get("body") or "", flags=re.DOTALL)
     return {
         "number": number,
         "kind": "pr" if pull else "issue",
