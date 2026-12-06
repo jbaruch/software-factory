@@ -174,6 +174,115 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_role_loads_its_own_instructions_into_the_exact_native_prompt(self, rex, opener):
+        data = batch()
+        data["workers"][0].update(
+            role="code-review",
+            description="Review the pinned patch for a one-line input-contract regression.",
+            brief="Candidate abc123, read /local/exact.patch. Keep $(literal) as data.",
+        )
+        opener.return_value.open.return_value = answer("small")
+
+        result, = dispatch.dispatch(data, "test-session")
+
+        self.assertEqual(result["role"], "code-review")
+        command = rex.call_args.args[0]
+        self.assertIn("codex/sample-small low · code-review · worker-0", command)
+        self.assertEqual(command.count("--ephemeral"), 1)
+        prompt = command[-1]
+        self.assertIn("If the exact diff is missing, report that gap", prompt)
+        self.assertIn("Do not implement fixes.", prompt)
+        self.assertIn("Candidate abc123, read /local/exact.patch. Keep $(literal) as data.", prompt)
+        self.assertIn("Do not use Bash, shell, or Git.", prompt)
+        self.assertNotIn(dispatch.ROLE_BRIEFS["judge"], prompt)
+        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        self.assertEqual(request["state"]["role"], "code-review")
+        self.assertEqual(request["state"]["task"], data["workers"][0]["description"])
+        self.assertNotIn("/local/exact.patch", json.dumps(request))
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_missing_role_uses_the_same_request_to_select_and_preload(self, rex, opener):
+        fixture = batch()
+        del fixture["workers"][0]["role"]
+        fixture["workers"][0]["description"] = "Independently check the exact diff for a regression."
+
+        def respond(request, **_):
+            document = json.loads(request.data)
+            questions = document["questions"]
+            self.assertEqual(set(questions), {dispatch.QUESTION, dispatch.ROLE_QUESTION})
+            choices = questions[dispatch.ROLE_QUESTION]["criteria"]
+            self.assertIn("code-review", choices)
+            self.assertIn("not_sure", choices)
+            self.assertFalse({"judge", "release", "foreman", "standby-reasoner", "backend"} & choices.keys())
+            self.assertNotIn("/local/evidence", json.dumps(document))
+            response = json.load(answer("review"))
+            response["answers"][dispatch.ROLE_QUESTION] = {
+                "type": "choice", "choice": "code-review",
+                "probabilities": {role: 0.4 if role == "code-review" else 0 for role in choices},
+            }
+            return BytesIO(json.dumps(response).encode())
+
+        opener.return_value.open.side_effect = respond
+        result, = dispatch.dispatch(fixture, "test-session")
+
+        opener.return_value.open.assert_called_once()
+        self.assertEqual((result["role"], result["route"]), ("code-review", "review"))
+        command = rex.call_args.args[0]
+        self.assertIn("grok/sample-review high · code-review · worker-0", command)
+        self.assertIn(dispatch.ROLE_BRIEFS["code-review"], command[-1])
+        self.assertIn("Read /local/evidence", command[-1])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run")
+    def test_uncertain_invalid_or_disallowed_role_cannot_launch(self, rex, opener):
+        cases = (
+            ("not_sure", {"not_sure": 1}),
+            ("judge", {"judge": 1}),
+            ("qa", {"qa": 0}),
+            ("qa", {"qa": 0.2, "code-review": 0.8}),
+        )
+        for selected, scores in cases:
+            with self.subTest(selected=selected, scores=scores):
+                fixture = batch()
+                del fixture["workers"][0]["role"]
+                response = json.load(answer("review"))
+                candidates = dispatch.role_choices("read")
+                response["answers"][dispatch.ROLE_QUESTION] = {
+                    "type": "choice", "choice": selected,
+                    "probabilities": {**dict.fromkeys(candidates, 0), **scores},
+                }
+                opener.return_value.open.return_value = BytesIO(json.dumps(response).encode())
+
+                result, = dispatch.dispatch(fixture, "test-session")
+                self.assertEqual(result["status"], "not_sure")
+                if selected == "not_sure":
+                    self.assertIn("Name the role", result["reason"])
+        rex.assert_not_called()
+
+    def test_writer_roles_do_not_offer_read_only_review_or_adjudication(self):
+        options = dispatch.role_choices("write-shell")
+        self.assertIn("test-automation", options)
+        self.assertIn("backend", options)
+        self.assertNotIn("code-review", options)
+        self.assertNotIn("qa", options)
+        self.assertNotIn("judge", options)
+
+    def test_each_role_receives_its_own_instructions_without_other_roles(self):
+        self.assertEqual(len(dispatch.ROLE_BRIEFS), 24)
+        self.assertEqual(len(set(dispatch.ROLE_BRIEFS.values())), 24)
+        for role, instructions in dispatch.ROLE_BRIEFS.items():
+            with self.subTest(role=role):
+                prompt = dispatch.worker_brief({
+                    "role": role, "description": "One specific result.", "access": "read-shell",
+                })
+                self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\nOne specific result.")
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_copied_id_does_not_reach_jev_or_block_the_other_worker(self, rex, opener):
         input_batch = batch(2)
         input_batch["workers"][0]["description"] = " WORKER-0 "

@@ -13,8 +13,12 @@ Process steps in order. Do not skip ahead.
 - Count live assignments, not panes.
 - Name the concrete reason for any idle seats.
 - Use `rex skill show` for unfamiliar commands.
-- Choose the specialists the work needs, including required independent verification.
-- Name each specialist's job, not just Reader or Writer.
+- Prepare the specialist assignments the work needs, including required independent verification. Read the specialist reference.
+
+  ```text
+  skills/factory/references/specialists.md
+  ```
+
 - Isolate writers under the repository's rules.
 - Assign required checks and Git steps the writer cannot run to the foreman before launch.
 - Give each worker the exact brief, readable inputs, and tools the assignment needs.
