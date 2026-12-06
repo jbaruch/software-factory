@@ -104,24 +104,28 @@ def panel_reset(value, formats, now, horizon, local=False):
 
 
 def grok_reading(screen, now=None):
-    match = re.search(r"Weekly limit \(([^)]+)\)(?:(?!Resets:)[\s\S])*?\b(\d+(?:\.\d+)?)%", screen)
-    reset = re.search(r"Resets:\s*([A-Za-z]+ \d+, \d+:\d+)", screen)
-    if not match or not reset:
+    fields = re.search(
+        r"^[ \t│]*Weekly limit \(([^)\n]+)\)[ \t│]*\n"
+        r"(?:[ \t│]*\n){0,2}[ \t│█░]*(\d{1,3}(?:\.\d+)?)%[ \t│]*\n"
+        r"(?:[ \t│]*\n){0,2}[ \t│]*Resets:[ \t]+([A-Za-z]+ \d{1,2}, \d{1,2}:\d{2})[ \t│]*$",
+        screen, re.MULTILINE,
+    )
+    if not fields:
         return None
     clock = datetime.now().astimezone() if now is None else now
-    when = panel_reset(reset[1], ("%B %d, %H:%M",), clock, timedelta(days=8), local=now is None)
+    when = panel_reset(fields[3], ("%B %d, %H:%M",), clock, timedelta(days=8), local=now is None)
     if when is None:
         return None
-    return pool(f"Native Grok included weekly quota ({match[1]})", [
-        window("weekly", 100 - float(match[2]), when),
+    return pool(f"Native Grok included weekly quota ({fields[1]})", [
+        window("weekly", 100 - float(fields[2]), when),
     ])
 
 
 def claude_reading(screen, now=None):
     matches = re.findall(
-        r"(Current session|Current week \((?:all models|[A-Za-z]+)\))\s*\n"
-        r"[^\n]*?\b(\d+(?:\.\d+)?)% used\s*\n\s*Resets ([^\n(]+)\(([^)]+)\)",
-        screen,
+        r"^[ \t]*(Current session|Current week \((?:all models|[A-Za-z]+)\))[ \t]*\n"
+        r"[^\n]*?\b(\d+(?:\.\d+)?)% used[ \t]*\n[ \t]*Resets ([^\n(]+)\(([^)\n]+)\)[ \t]*$",
+        screen, re.MULTILINE,
     )
     windows = {}
     for name, used, clock, zone_name in matches:
