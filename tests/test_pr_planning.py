@@ -47,17 +47,20 @@ class PlanningTest(unittest.TestCase):
     @patch.object(dispatch, "build_opener")
     @patch.object(pr_planning.subprocess, "run")
     def test_reads_every_page_and_selects_the_shared_delivery_boundary(self, run, opener):
-        pages = [
+        issues = [
             [item(101, "Move always-loaded API contract rules into their skills"),
-             item(201, "Accept running-late contract references", pull=True, body="Part of #101")],
-            [item(202, "Accept calendar-charge contract references", pull=True,
+             {"number": 203, "pull_request": {}}],
+            [item(3000, "Fix unrelated runner crash")],
+        ]
+        pulls = [
+            [item(201, "Accept running-late contract references", body="Part of #101")],
+            [item(202, "Accept calendar-charge contract references",
                   body="## Summary\nAccept the exact charge reference without the old rule.\n\n"
                        "Part of #101\nDO-NOT-SEND-RAW-BODY"),
-             item(203, "Accept Host authority references", pull=True, draft=True, body="Part of #101"),
-             item(204, "Accept Admin heartbeat references", pull=True, draft=True),
-             item(3000, "Fix unrelated runner crash")],
+             item(203, "Accept Host authority references", draft=True, body="Part of #101"),
+             item(204, "Accept Admin heartbeat references", draft=True)],
         ]
-        run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(pages))
+        run.side_effect = [subprocess.CompletedProcess([], 0, stdout=json.dumps(pages)) for pages in (issues, pulls)]
 
         def choose(request, **_):
             payload = json.loads(request.data)
@@ -77,13 +80,14 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(result["candidate"]["url"], "https://github.com/example/consumer/pull/202")
         self.assertIn("compatibility", result["reason"])
         opener.return_value.open.assert_called_once()
-        run.assert_called_once()
-        self.assertEqual(run.call_args.args[0], [
-            "gh", "api", "--hostname", "github.com",
-            "/repos/example/consumer/issues?state=open&per_page=100", "--paginate", "--slurp",
-        ])
-        for name in ("TYPESAFE_API_KEY", "HTTPS_PROXY", "SSL_CERT_FILE"):
-            self.assertNotIn(name, run.call_args.kwargs["env"])
+        self.assertEqual(run.call_count, 2)
+        for call, collection in zip(run.call_args_list, ("issues", "pulls")):
+            self.assertEqual(call.args[0], [
+                "gh", "api", "--hostname", "github.com",
+                f"/repos/example/consumer/{collection}?state=open&per_page=100", "--paginate", "--slurp",
+            ])
+            for name in ("TYPESAFE_API_KEY", "HTTPS_PROXY", "SSL_CERT_FILE"):
+                self.assertNotIn(name, call.kwargs["env"])
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
@@ -105,7 +109,7 @@ class PlanningTest(unittest.TestCase):
     @patch.object(dispatch, "build_opener")
     @patch.object(pr_planning, "github")
     def test_rejects_an_unlisted_item_without_retry(self, github, opener):
-        github.return_value = [[item(201, "Current task"), item(202, "Adjacent task")]]
+        github.side_effect = [[[item(201, "Current task"), item(202, "Adjacent task")]], [[]]]
         opener.return_value.open.side_effect = lambda request, **_: response(
             json.loads(request.data), "9999", "compatibility"
         )
@@ -130,8 +134,8 @@ class PlanningTest(unittest.TestCase):
     @patch.object(dispatch, "build_opener")
     @patch.object(pr_planning, "github")
     def test_no_shortlist_when_the_full_open_backlog_exceeds_the_jev_limit(self, github, opener):
-        github.return_value = [[item(number, f"Open work {number}")
-                               for number in range(1, pr_planning.MAX_CANDIDATES + 2)]]
+        github.side_effect = [[[item(number, f"Open work {number}")
+                                for number in range(1, pr_planning.MAX_CANDIDATES + 2)]], [[]]]
         status, result, _ = self.invoke(request={"plan_pr": {"repo": "example/repo", "scope": "A correction"}})
         assert result is not None
         self.assertEqual((status, result["status"]), (1, "unavailable"))

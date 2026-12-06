@@ -18,6 +18,8 @@ Give the current GitHub issue or PR number. For unfiled work, use `scope` instea
 
 The planner uses existing `gh` access. It reads the full open backlog in the named repository. It sends titles, short summary excerpts, status, labels, and issue links to Jev. It does not send raw body fields or read comments or diffs. It does not send credentials as input to the model. See `skills/factory/pr_planning.py` at `recommend` for the decision contract.
 
-Read the one JSON result. A `recommend` result names one candidate URL and the proposed shared delivery boundary. Verify the actual scopes and readiness before grouping. `keep_separate` and `not_sure` are valid results. An `unavailable` result names the failure. Continue ordinary planning if there is no usable recommendation. Never hold ready work for the planner.
+Read the one JSON result. A `recommend` result names one candidate URL and a proposed shared delivery boundary. Verify the boundary against both scopes and their readiness before grouping. `keep_separate` and `not_sure` are valid results. An `unavailable` result names the failure. Continue ordinary planning if there is no usable recommendation. Never hold ready work for the planner.
+
+Split delivery when compatibility, rollout, rollback, or live verification needs differ.
 
 The command exits 0 for a valid result, 1 when unavailable, or 2 for invalid input. It does not create, edit, close, or merge any issue or PR. Keep ordinary repository review and release requirements.
