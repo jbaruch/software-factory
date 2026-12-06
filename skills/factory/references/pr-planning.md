@@ -16,7 +16,11 @@ On Mini, use `~/.local/bin/factory-jev-dispatch "$FACTORY_SKILL/dispatch.py"` wi
 
 Give the current GitHub issue or PR number. For unfiled work, use `scope` instead of `number`. Give a short, non-sensitive description.
 
+Use the existing parent issue link when scoping one part of a larger change.
+
 The planner uses existing `gh` access. It reads the full open backlog in the named repository. It sends titles, short summary excerpts, status, labels, and issue links to Jev. It does not send raw body fields or read comments or diffs. It does not send credentials as input to the model. See `skills/factory/pr_planning.py` at `recommend` for the decision contract.
+
+Jev sees the parent and linked work before the rest of the open backlog. Only open items from the current repository can share the PR. Linked items from another repository supply rollout or compatibility context. The planner reads those exact items without scanning their repositories.
 
 Read the one JSON result. A `recommend` result names one candidate URL and a proposed shared delivery boundary. Verify the boundary against both scopes and their readiness before grouping. `keep_separate` and `not_sure` are valid results. An `unavailable` result names the failure. Continue ordinary planning if there is no usable recommendation. Never hold ready work for the planner.
 

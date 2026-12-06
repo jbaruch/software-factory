@@ -50,10 +50,11 @@ class PlanningTest(unittest.TestCase):
         issues = [
             [item(101, "Move always-loaded API contract rules into their skills"),
              {"number": 203, "pull_request": {}}],
-            [item(3000, "Fix unrelated runner crash")],
+            [item(102, "Fix unrelated runner crash")],
         ]
         pulls = [
-            [item(201, "Accept running-late contract references", body="Part of #101")],
+            [item(201, "Accept running-late contract references",
+                  body="Refs https://github.com/example/Consumer/pull/202\nPart of #101")],
             [item(202, "Accept calendar-charge contract references",
                   body="## Summary\nAccept the exact charge reference without the old rule.\n\n"
                        "Part of #101\nDO-NOT-SEND-RAW-BODY"),
@@ -65,11 +66,18 @@ class PlanningTest(unittest.TestCase):
         def choose(request, **_):
             payload = json.loads(request.data)
             self.assertNotIn("DO-NOT-SEND-RAW-BODY", json.dumps(payload))
-            self.assertEqual(payload["state"]["current"]["links"], [101])
+            self.assertEqual(payload["state"]["current"]["links"][0], {
+                "repo": "example/consumer", "number": 101, "parent": True,
+            })
+            linked = payload["state"]["linked_work"]
+            self.assertEqual([card["number"] for card in linked], [101, 202])
+            self.assertTrue(all(card["candidate"] for card in linked))
             backlog = {row["number"]: row for row in payload["state"]["open_backlog"]}
-            self.assertEqual(set(backlog), {101, 202, 203, 204, 3000})
+            self.assertEqual(set(backlog), {102, 203, 204})
+            self.assertEqual(list(payload["questions"][pr_planning.MATCH]["criteria"])[:3],
+                             ["101", "202", "102"])
             self.assertEqual(backlog[203]["status"], "draft")
-            self.assertEqual(backlog[202]["summary"], "Accept the exact charge reference without the old rule.")
+            self.assertEqual(linked[1]["summary"], "Accept the exact charge reference without the old rule.")
             return response(payload, "202", "compatibility")
 
         opener.return_value.open.side_effect = choose
@@ -148,6 +156,44 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual((status, result), (2, None))
         self.assertIn("owner/repository", error)
         github.assert_not_called()
+
+    @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(pr_planning, "github")
+    def test_parent_links_add_exact_cross_repo_context_without_neighbor_scanning(self, github, opener):
+        github.side_effect = [
+            [[item(101, "One compatibility migration", body=(
+                "Depends on https://github.com/Example/Provider/pull/202\n"
+                "Refs example/provider#202\nRefs #99"
+            )), item(105, "Unrelated backlog task")]],
+            [[item(201, "Accept migrated references", body="Part of #101")]],
+            item(202, "Remove the old requirement after consumer upgrade", pull=True),
+            item(202, "Remove the old requirement after consumer upgrade",
+                 body="Part of https://github.com/other/repo/issues/303"),
+            {**item(99, "Earlier compatible release"), "state": "closed"},
+        ]
+
+        def choose(request, **_):
+            payload = json.loads(request.data)
+            linked = payload["state"]["linked_work"]
+            self.assertEqual([(row["repo"], row["number"], row["candidate"]) for row in linked], [
+                ("example/consumer", 101, True), ("example/provider", 202, False),
+                ("example/consumer", 99, False),
+            ])
+            self.assertEqual(set(payload["questions"][pr_planning.MATCH]["criteria"]),
+                             {"101", "105", "keep_separate", "not_sure"})
+            return response(payload, "keep_separate", "not_sure")
+
+        opener.return_value.open.side_effect = choose
+        status, result, err = self.invoke(request={"plan_pr": {"repo": "example/consumer", "number": 201}})
+        assert result is not None
+        self.assertEqual((status, result["status"], err), (0, "keep_separate", ""))
+        self.assertEqual([call.args[0] for call in github.call_args_list], [
+            "/repos/example/consumer/issues?state=open&per_page=100",
+            "/repos/example/consumer/pulls?state=open&per_page=100",
+            "/repos/example/provider/issues/202", "/repos/example/provider/pulls/202",
+            "/repos/example/consumer/issues/99",
+        ])
 
 
 if __name__ == "__main__":
