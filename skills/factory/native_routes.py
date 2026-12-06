@@ -43,11 +43,11 @@ def usage_panel(binary, provider, cwd, env, session, read):
         ["rex", "window", "new", "-s", session, "-c", cwd, "--shell=none", "--focus=false",
          "--keep-open", "--json", f"{provider} native quota", "--", binary], cwd, env,
     ))
-    block, = new["block_ids"]
     window_id = new["window_id"]
-    target = ["-s", session, "-b", block]
-    deadline = time.monotonic() + 12
     try:
+        block, = new["block_ids"]
+        target = ["-s", session, "-b", block]
+        deadline = time.monotonic() + 12
         sent = entered = False
         while time.monotonic() < deadline:
             screen = output(["rex", "capture", *target, "--trim", "--unwrap"], cwd, env)
@@ -223,7 +223,8 @@ def codex(binary, cwd, env, _session):
 
 def profiles(provider, binary):
     if provider == "codex":
-        for access in ("read", "read-shell", "write", "write-shell"):
+        # Codex reads and edits through its shell tool as well as native tools.
+        for access in ("read-shell", "write-shell"):
             mode = "read-only" if access.startswith("read") else "workspace-write"
             yield access, [binary, "exec", "--ephemeral", "--sandbox", mode, "--model", "{model}",
                            "-c", "model_reasoning_effort={thinking}", "{brief}"]

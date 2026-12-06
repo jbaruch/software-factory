@@ -39,6 +39,13 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(output.call_args.args[0][-1], "owned")
 
     @patch.object(native, "output")
+    def test_quota_pane_with_a_malformed_block_list_is_still_closed(self, output):
+        output.side_effect = [json.dumps({"window_id": "owned", "block_ids": []}), ""]
+        with self.assertRaises(ValueError):
+            native.usage_panel("grok", "grok", "/", {}, "test", native.grok_reading)
+        self.assertEqual(output.call_args.args[0], ["rex", "window", "close", "-s", "test", "owned"])
+
+    @patch.object(native, "output")
     def test_agy_efforts_use_the_single_native_gemini_pool(self, output):
         output.side_effect = [
             "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
@@ -50,3 +57,10 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual([model[1:3] for model in models], [("low", "gemini"), ("medium", "gemini")])
         self.assertEqual(pools["gemini"]["windows"][0]["remaining_pct"], 97.28)
         self.assertEqual(set(dict(native.profiles("agy", "agy"))), {"read", "write"})
+
+    def test_codex_offers_its_actual_shell_based_profiles(self):
+        profiles = dict(native.profiles("codex", "codex"))
+        self.assertEqual(set(profiles), {"read-shell", "write-shell"})
+        self.assertIn("read-only", profiles["read-shell"])
+        self.assertIn("workspace-write", profiles["write-shell"])
+        self.assertTrue(all("--ephemeral" in command for command in profiles.values()))
