@@ -13,7 +13,7 @@ Process steps in order. Do not skip ahead.
 - Count live assignments, not panes.
 - Name the concrete reason for any idle seats.
 - Use `rex skill show` for unfamiliar commands.
-- Prepare the specialist assignments the work needs, including required independent verification. Read the specialist reference.
+- Prepare the specialist assignments the work needs, including required independent verification. Read the specialist reference in this Factory installation.
 
   ```text
   skills/factory/references/specialists.md

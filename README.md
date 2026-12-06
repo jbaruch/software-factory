@@ -1,10 +1,12 @@
 # Software Factory
 
-A small skill for choosing models and balancing native subscriptions across parallel software assignments. Its on-demand Jev selector chooses each worker's route from current native usage and the assignment. Rex runs the agents and passes messages. Run `rex skill show` for its built-in guide. Your repository owns its development and release workflow.
+A small skill for choosing specialists, models, and thinking levels across parallel software assignments. Its on-demand Jev selector uses the task and current native subscription usage. Rex runs the agents and passes messages. Run `rex skill show` for its built-in guide. Your repository owns its development and release workflow.
 
 To adopt the skill in a project, run `acr install github:jbaruch/software-factory`, then `acr realize`.
 
-Realize the skill for the foreman's agent. Rex workers need their briefs, not a Factory installation. An Antigravity foreman reads the shared skill copy. Enable it with `sharedSkills: true` in `agents.yaml` and use [ACR's supported adapter combinations](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md).
+Realize the skill for the foreman's agent. Rex workers need their briefs, not a Factory installation. The selector discovers eligible Claude Code, Codex, Grok, and Antigravity worker routes on the Rex host.
+
+Enable `sharedSkills: true` for Antigravity foremen. Grok reads the shared tree or one compatible native skill tree. Use [ACR's supported adapter combinations](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md). For a standalone install, download a verified release and use the skill under `skills/factory` in that package. Read its references and invoke its selector from that same installed copy.
 
 | Skill | Purpose |
 | --- | --- |
@@ -12,4 +14,6 @@ Realize the skill for the foreman's agent. Rex workers need their briefs, not a 
 
 ## Existing Factory runs
 
-This package no longer ships a runtime or hooks. It does not upgrade or remove a shared runtime, change scheduled jobs, or migrate task records. Finish already-started legacy work through its existing runtime and keep its records. If a project still needs the old commands for new work, pin its Factory dependency to the [legacy runtime release](https://github.com/jbaruch/software-factory/releases/tag/v0.39.54) with `acr install github:jbaruch/software-factory@v0.39.54 --pin`. On a host with an active shared runtime, use that installed entrypoint for existing work rather than activating another version.
+Use the current skill for all new assignments. Remove legacy skill entries from new-session discovery after the current skill is available.
+
+This package ships no runtime or hooks. Keep the original runtime and state for existing legacy assignments and owner-bound cleanup. Use the installed owner entrypoint to collect old work or release an owned checkout. Preserve unique edits and original receipts. Confirm removal before cleaning its branch. Leave pinned maintenance jobs on their existing runtime until their owner verifies a replacement. Do not install or activate legacy Factory for new work.
