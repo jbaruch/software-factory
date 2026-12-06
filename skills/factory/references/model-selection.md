@@ -1,6 +1,6 @@
 # Worker selection
 
-Submit ready assignments together from the foreman's Rex session on the worker host:
+Set `FACTORY_SKILL` to the loaded Factory skill directory. Use the same installed version for the specialist reference and the launcher. Submit ready assignments together from the foreman's Rex session on the worker host:
 
 ```sh
 python3 -B "$FACTORY_SKILL/dispatch.py" < "$ready_json"
