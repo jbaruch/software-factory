@@ -1,0 +1,150 @@
+"""Offline coverage for the whole-backlog read-only planning mode."""
+
+from io import BytesIO, StringIO
+import json
+import os
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+with patch.object(sys, "dont_write_bytecode", True):
+    from skills.factory import dispatch, pr_planning
+
+
+def item(number, title, *, pull=False, draft=False, body=""):
+    row = {"number": number, "title": title, "state": "open", "draft": draft, "body": body}
+    if pull:
+        row["pull_request"] = {}
+    return row
+
+
+def response(payload, choice, reason):
+    chosen = {pr_planning.MATCH: choice, pr_planning.REASON: reason}
+    return BytesIO(json.dumps({
+        "model": dispatch.JEV_MODEL,
+        "answers": {
+            name: {"type": "choice", "choice": selected,
+                   "probabilities": {option: float(option == selected) for option in question["criteria"]}}
+            for name, question in payload["questions"].items()
+            for selected in (chosen[name],)
+        },
+    }).encode())
+
+
+class PlanningTest(unittest.TestCase):
+    def invoke(self, *, request=None, outage=None):
+        if request is None:
+            request = {"plan_pr": {"repo": "example/consumer", "number": 201}}
+        with patch.object(sys, "stdin", StringIO(json.dumps(request))), \
+             patch.object(sys, "stdout", StringIO()) as output, \
+             patch.object(sys, "stderr", StringIO()) as error:
+            status = dispatch.main(outage)
+        return status, json.loads(output.getvalue()) if output.getvalue() else None, error.getvalue()
+
+    @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only", "HTTPS_PROXY": "fixture-proxy",
+                             "SSL_CERT_FILE": "fixture-ca", "REX_SESSION": ""})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(pr_planning.subprocess, "run")
+    def test_reads_every_page_and_selects_the_shared_delivery_boundary(self, run, opener):
+        pages = [
+            [item(101, "Move always-loaded API contract rules into their skills"),
+             item(201, "Accept running-late contract references", pull=True, body="Part of #101")],
+            [item(202, "Accept calendar-charge contract references", pull=True,
+                  body="## Summary\nAccept the exact charge reference without the old rule.\n\n"
+                       "Part of #101\nDO-NOT-SEND-RAW-BODY"),
+             item(203, "Accept Host authority references", pull=True, draft=True, body="Part of #101"),
+             item(204, "Accept Admin heartbeat references", pull=True, draft=True),
+             item(3000, "Fix unrelated runner crash")],
+        ]
+        run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(pages))
+
+        def choose(request, **_):
+            payload = json.loads(request.data)
+            self.assertNotIn("DO-NOT-SEND-RAW-BODY", json.dumps(payload))
+            self.assertEqual(payload["state"]["current"]["links"], [101])
+            backlog = {row["number"]: row for row in payload["state"]["open_backlog"]}
+            self.assertEqual(set(backlog), {101, 202, 203, 204, 3000})
+            self.assertEqual(backlog[203]["status"], "draft")
+            self.assertEqual(backlog[202]["summary"], "Accept the exact charge reference without the old rule.")
+            return response(payload, "202", "compatibility")
+
+        opener.return_value.open.side_effect = choose
+        status, result, err = self.invoke()
+        assert result is not None
+        self.assertEqual((status, err), (0, ""))
+        self.assertEqual(result["status"], "recommend")
+        self.assertEqual(result["candidate"]["url"], "https://github.com/example/consumer/pull/202")
+        self.assertIn("compatibility", result["reason"])
+        opener.return_value.open.assert_called_once()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], [
+            "gh", "api", "--hostname", "github.com",
+            "/repos/example/consumer/issues?state=open&per_page=100", "--paginate", "--slurp",
+        ])
+        for name in ("TYPESAFE_API_KEY", "HTTPS_PROXY", "SSL_CERT_FILE"):
+            self.assertNotIn(name, run.call_args.kwargs["env"])
+
+    @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(pr_planning, "github")
+    def test_unfiled_work_can_stay_separate_or_hand_back_uncertainty(self, github, opener):
+        github.return_value = [[item(202, "A separate release boundary", pull=True)]]
+        request = {"plan_pr": {"repo": "example/consumer", "scope": "Fix the build error"}}
+        for choice in ("keep_separate", "not_sure"):
+            with self.subTest(choice=choice):
+                opener.return_value.open.side_effect = lambda request, **_: response(
+                    json.loads(request.data), choice, "not_sure"
+                )
+                status, result, err = self.invoke(request=request)
+                assert result is not None
+                self.assertEqual((status, result["status"], err), (0, choice, ""))
+                self.assertNotIn("candidate", result)
+
+    @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(pr_planning, "github")
+    def test_rejects_an_unlisted_item_without_retry(self, github, opener):
+        github.return_value = [[item(201, "Current task"), item(202, "Adjacent task")]]
+        opener.return_value.open.side_effect = lambda request, **_: response(
+            json.loads(request.data), "9999", "compatibility"
+        )
+        status, result, err = self.invoke()
+        assert result is not None
+        self.assertEqual((status, result["status"]), (1, "unavailable"))
+        self.assertIn("Continue PR planning", err)
+        opener.return_value.open.assert_called_once()
+
+    @patch.object(dispatch, "build_opener")
+    @patch.object(pr_planning, "github")
+    def test_host_outage_keeps_its_original_reason_without_reads(self, github, opener):
+        status, result, err = self.invoke(outage="tunnel")
+        assert result is not None
+        self.assertEqual((status, result["status"]), (1, "unavailable"))
+        self.assertIn("SSH tunnel", result["reason"])
+        self.assertEqual(len(err.splitlines()), 1)
+        github.assert_not_called()
+        opener.assert_not_called()
+
+    @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(pr_planning, "github")
+    def test_no_shortlist_when_the_full_open_backlog_exceeds_the_jev_limit(self, github, opener):
+        github.return_value = [[item(number, f"Open work {number}")
+                               for number in range(1, pr_planning.MAX_CANDIDATES + 2)]]
+        status, result, _ = self.invoke(request={"plan_pr": {"repo": "example/repo", "scope": "A correction"}})
+        assert result is not None
+        self.assertEqual((status, result["status"]), (1, "unavailable"))
+        self.assertIn("full open backlog", result["reason"])
+        opener.assert_not_called()
+
+    @patch.object(pr_planning, "github")
+    def test_invalid_repo_is_rejected_before_any_read(self, github):
+        status, result, error = self.invoke(request={"plan_pr": {"repo": "other/../path", "number": 201}})
+        self.assertEqual((status, result), (2, None))
+        self.assertIn("owner/repository", error)
+        github.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

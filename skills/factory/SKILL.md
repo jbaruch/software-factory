@@ -12,7 +12,8 @@ Process steps in order. Do not skip ahead.
 - At admission, when work becomes ready, and after collecting a terminal result, prepare independent ready assignments for the open seats before waiting.
 - Count live assignments, not panes.
 - Name the concrete reason for any idle seats.
-- Ask which related changes in one repository can share one reviewable PR. Keep investigation and independent patches parallel. Split delivery when compatibility, rollout, rollback, or live verification needs differ.
+- Run the [PR planner](references/pr-planning.md) once when planning each new PR.
+- Keep investigation and independent patches parallel.
 - Use `rex skill show` for unfamiliar commands.
 - Prepare the specialist assignments the work needs, including required independent verification. Read the specialist reference in this Factory installation.
 
