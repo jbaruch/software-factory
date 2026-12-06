@@ -24,37 +24,33 @@ def batch(count=1):
         },
         "routes": {
             "small": {"provider": "codex", "pool": "included-a", "model": "sample-small",
-                      "thinking": "low", "fit": "Bounded checks",
+                      "thinking": "low", "access": "read", "fit": "Bounded checks",
                       "argv": ["codex", "exec", "--ephemeral", "--model",
                                                   "{model}", "-c", "model_reasoning_effort={thinking}",
                                                   "{brief}"]},
             "review": {"provider": "grok", "pool": "included-b", "model": "sample-review",
-                       "thinking": "high", "fit": "Independent review on long diffs",
+                       "thinking": "high", "access": "read", "fit": "Independent review on long diffs",
                        "argv": ["grok", "--model", "{model}", "--effort",
                                                     "{thinking}", "-p", "{brief}"]},
         },
         "workers": [
             {"id": f"worker-{index}", "role": "QA reader", "description": "Check the pinned change",
-             "brief": "Read /local/evidence and preserve $() literally.", "cwd": ROOT,
+             "brief": "Read /local/evidence and preserve $() literally.", "cwd": ROOT, "access": "read",
              "routes": ["small", "review"]}
             for index in range(count)
         ],
     }
 
 
-def answer(choice=None, probability=0.8, model=dispatch.JEV_MODEL, fit=0.8,
+def answer(choice, probability=0.8, model=dispatch.JEV_MODEL,
            candidates=("small", "review"), scores=None):
-    answers: dict[str, dict[str, object]] = {
-        f"{dispatch.FIT_QUESTION}-{i}": {"type": "noul", "noul": fit if route == choice or choice is None else 0.9}
-        for i, route in enumerate(candidates if choice is not None else candidates[:1])
-    }
-    if choice is not None:
-        if scores is None:
-            scores = {r: probability if r == choice else (1 - probability) / (len(candidates) - 1)
-                      for r in candidates}
-        answers[dispatch.QUESTION] = {
-            "type": "choice", "choice": choice, "probabilities": {"not_sure": 0, **scores},
-        }
+    keys = (*candidates, "not_sure")
+    if scores is None:
+        scores = {route: probability if route == choice else (1 - probability) / (len(keys) - 1)
+                  for route in keys}
+    answers = {dispatch.QUESTION: {
+        "type": "choice", "choice": choice, "probabilities": {"not_sure": 0, **scores},
+    }}
     return BytesIO(json.dumps({"model": model, "answers": answers}).encode())
 
 
@@ -63,6 +59,41 @@ def opened(command, **kwargs):
 
 
 class DispatchTest(unittest.TestCase):
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch.subprocess, "run")
+    def test_process_readback_distinguishes_live_terminal_and_unverified(self, rex):
+        for view, expected in (
+            ({"foreground": {"pid": 31}, "last_exit": None}, {"state": "running", "pid": 31}),
+            ({"last_exit": {"exit_code": 0}}, {"state": "terminal", "exit_code": 0}),
+            ({}, {"state": "unverified"}),
+        ):
+            with self.subTest(view=view):
+                rex.return_value = subprocess.CompletedProcess(["rex"], 0, json.dumps(view))
+                self.assertEqual(dispatch.observe_worker("session", "block"), expected)
+                self.assertNotIn("TYPESAFE_API_KEY", rex.call_args.kwargs["env"])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "discover")
+    def test_launcher_supplies_the_ballot_and_never_passes_jev_key_to_probes(self, discover):
+        fixture = batch()
+        worker = {k: v for k, v in fixture["workers"][0].items() if k != "routes"}
+        discover.return_value = fixture["subscriptions"], fixture["routes"], {}
+
+        prepared = dispatch.host_batch({"workers": [worker]}, "test-session")
+
+        self.assertEqual(prepared["workers"][0]["routes"], ["small", "review"])
+        self.assertEqual(discover.call_args.args[:2], ("test-session", {"read"}))
+        self.assertNotIn("TYPESAFE_API_KEY", discover.call_args.args[2])
+        discover.assert_called_once()
+
+    @patch.object(dispatch, "discover")
+    def test_caller_cannot_replace_native_discovery_with_a_handwritten_ballot(self, discover):
+        with self.assertRaisesRegex(ValueError, "Factory discovers"):
+            dispatch.host_batch(batch(), "test-session")
+        with self.assertRaisesRegex(ValueError, "not a provider or route list"):
+            dispatch.host_batch({"workers": batch()["workers"]}, "test-session")
+        discover.assert_not_called()
+
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
@@ -80,14 +111,11 @@ class DispatchTest(unittest.TestCase):
 
         self.assertEqual([item["route"] for item in results], ["small", *(["review"] * 9)])
         self.assertEqual({item["status"] for item in results}, {"pane_opened"})
-        self.assertEqual({item["fit_probability"] for item in results}, {0.8})
         self.assertEqual(rex.call_count, 10)
         self.assertEqual(requests[-1]["state"]["subscriptions"]["included-b"]["new_launches"], 8)
         self.assertEqual(requests[0]["state"]["role"], "QA reader")
         self.assertEqual(requests[0]["state"]["task"], "Check the pinned change")
-        self.assertEqual(set(requests[0]["questions"]), {
-            f"{dispatch.FIT_QUESTION}-0", f"{dispatch.FIT_QUESTION}-1", dispatch.QUESTION,
-        })
+        self.assertEqual(set(requests[0]["questions"]), {dispatch.QUESTION})
         self.assertEqual(set(requests[0]["questions"][dispatch.QUESTION]["criteria"]),
                          {"small", "review", "not_sure"})
         self.assertIn("up 10 points", requests[0]["state"]["subscriptions"]["included-a"]["snapshot"])
@@ -105,7 +133,9 @@ class DispatchTest(unittest.TestCase):
         ])
         self.assertEqual(first.args[0][-6:], [
             "--ephemeral", "--model", "sample-small", "-c", "model_reasoning_effort=low",
-            "Role: QA reader\n\nRead /local/evidence and preserve $() literally.",
+            "Role: QA reader\n\nRead /local/evidence and preserve $() literally.\n\n"
+            "Use only the native file-reading tools. Do not use Bash, shell, or Git. "
+            "If a required tool is denied, report the blocker and any changes already made.",
         ])
         self.assertNotIn("TYPESAFE_API_KEY", first.kwargs["env"])
         self.assertEqual(rex.call_args_list[1].args[0][-7:-1],
@@ -138,7 +168,7 @@ class DispatchTest(unittest.TestCase):
             "included-a": {"snapshot": "Previously had room", "reset_at": "2026-12-05T16:00:00-06:00"},
             "included-b": {"snapshot": "Verified current headroom", "reset_at": "2026-12-06T16:00:00-06:00"},
         }
-        opener.return_value.open.return_value = answer(fit=0.45)
+        opener.return_value.open.return_value = answer("not_sure", candidates=("review",))
 
         expired, undecided = dispatch.dispatch(input_batch, "test-session")
 
@@ -149,7 +179,7 @@ class DispatchTest(unittest.TestCase):
         request = json.loads(opener.return_value.open.call_args.args[0].data)
         self.assertEqual(set(request["state"]["subscriptions"]), {"included-b"})
         self.assertIn("2026-12-06T16:00:00-06:00", request["state"]["subscriptions"]["included-b"]["snapshot"])
-        self.assertEqual(set(request["questions"]), {f"{dispatch.FIT_QUESTION}-0"})
+        self.assertEqual(set(request["questions"]), {dispatch.QUESTION})
         self.assertEqual(set(request["state"]["routes"]), {"review"})
         rex.assert_not_called()
 
@@ -188,29 +218,32 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_selected_route_must_fit_and_other_workers_still_launch(self, rex, opener):
-        opener.return_value.open.side_effect = [
-            answer("review", 0.99, fit=0.5), answer("review", 0.5, fit=0.9), answer("small"),
-        ]
-        results = list(dispatch.dispatch(batch(3), "test-session"))
+    def test_incompatible_profiles_never_reach_jev_and_other_workers_still_launch(self, rex, opener):
+        workers = batch(3)
+        workers["workers"][0]["access"] = "write"
+        workers["routes"]["review"]["access"] = "write-shell"
+        opener.return_value.open.side_effect = [answer("small", candidates=("small",)) for _ in range(2)]
+        results = list(dispatch.dispatch(workers, "test-session"))
+
         self.assertEqual([item["status"] for item in results], ["not_sure", "pane_opened", "pane_opened"])
-        self.assertEqual(results[0]["fit_probability"], 0.5)
-        self.assertEqual(results[0]["probability"], 0.99)
-        self.assertEqual(results[1]["probability"], 0.5)
-        self.assertEqual(results[1]["fit_probability"], 0.9)
+        self.assertEqual(results[0]["eligible_routes"], [])
+        self.assertIn("No verified write launch profile", results[0]["reason"])
         self.assertEqual(rex.call_count, 2)
+        self.assertEqual(opener.return_value.open.call_count, 2)
+        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        self.assertEqual(set(request["state"]["routes"]), {"small"})
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_clear_fit_with_plurality_can_launch_among_three_routes(self, rex, opener):
+    def test_plurality_can_launch_among_three_compatible_routes(self, rex, opener):
         workers = batch()
         alternate = {**workers["routes"]["review"], "model": "sample-alternate"}
         workers["routes"]["alternate"] = alternate
         workers["workers"][0]["routes"].append("alternate")
         opener.return_value.open.return_value = answer(
             "review", candidates=("small", "review", "alternate"),
-            scores={"small": 0.35, "review": 0.4, "alternate": 0.25}, fit=0.84,
+            scores={"small": 0.35, "review": 0.4, "alternate": 0.25},
         )
 
         result, = dispatch.dispatch(workers, "test-session")
@@ -218,25 +251,23 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["status"], "pane_opened")
         self.assertEqual(result["route"], "review")
         self.assertEqual(result["probability"], 0.4)
-        self.assertEqual(result["fit_probability"], 0.84)
         rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_one_route_uses_only_the_suitability_question(self, rex, opener):
+    def test_one_route_still_has_explicit_uncertainty(self, rex, opener):
         workers = batch()
         workers["workers"][0]["routes"] = ["review"]
-        opener.return_value.open.return_value = answer(fit=0.51)
+        opener.return_value.open.return_value = answer("review", candidates=("review",))
 
         result, = dispatch.dispatch(workers, "test-session")
 
         self.assertEqual(result["route"], "review")
         self.assertEqual(result["status"], "pane_opened")
-        self.assertEqual(result["fit_probability"], 0.51)
-        self.assertIsNone(result["probability"])
+        self.assertEqual(result["probability"], 0.8)
         request = json.loads(opener.return_value.open.call_args.args[0].data)
-        self.assertEqual(set(request["questions"]), {f"{dispatch.FIT_QUESTION}-0"})
+        self.assertEqual(set(request["questions"]), {dispatch.QUESTION})
         opener.return_value.open.assert_called_once()
         rex.assert_called_once()
 
@@ -268,8 +299,8 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(dispatch.subprocess, "run")
-    def test_invalid_suitability_answer_never_launches(self, rex, opener):
-        opener.return_value.open.return_value = answer("small", fit=float("nan"))
+    def test_nonfinite_preference_never_launches(self, rex, opener):
+        opener.return_value.open.return_value = answer("small", probability=float("nan"))
         result, = dispatch.dispatch(batch(), "test-session")
         self.assertEqual(result["status"], "not_sure")
         rex.assert_not_called()
@@ -300,7 +331,7 @@ class DispatchTest(unittest.TestCase):
                 {"name": "weekly", "remaining_pct": 95},
             ]},
         }
-        opener.return_value.open.return_value = answer(fit=0.8)
+        opener.return_value.open.return_value = answer("review", candidates=("review",))
 
         blocked, launched = dispatch.dispatch(workers, "test-session")
 

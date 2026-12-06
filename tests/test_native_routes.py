@@ -1,0 +1,52 @@
+import json
+import unittest
+from unittest.mock import patch
+
+from skills.factory import native_routes as native
+
+
+class NativeRouteTest(unittest.TestCase):
+    def test_claude_windows_stay_distinct(self):
+        reading = native.claude_reading(
+            "Current session\n████   73% used\nResets Dec 7 at 1:30pm (America/Chicago)\n\n"
+            "Current week (all models)\n░   7% used\nResets Dec 12 at 4pm (America/Chicago)\n\n"
+            "Current week (Fable)\n░   0% used\nResets Dec 12 at 4pm (America/Chicago)\n"
+        )
+        assert reading is not None
+        self.assertEqual(reading["Current session"]["remaining_pct"], 27)
+        self.assertEqual(reading["Current week (all models)"]["remaining_pct"], 93)
+        self.assertEqual(reading["Current week (Fable)"]["remaining_pct"], 100)
+
+    def test_grok_reads_the_included_weekly_allowance_not_session_tokens(self):
+        screen = ("Context usage 13%\n│ Weekly limit (SuperGrok) │\n│   │\n│ ███  21.5% │\n"
+                  "│ Resets: December 9, 10:40 │\nSession usage: no model calls yet")
+        reading = native.grok_reading(screen)
+        assert reading is not None
+        self.assertEqual(reading["windows"][0]["remaining_pct"], 78.5)
+
+    @patch.object(native, "output")
+    def test_probe_closes_its_pane_without_answering_a_trust_prompt(self, output):
+        output.side_effect = [
+            json.dumps({"window_id": "owned", "block_ids": ["block"]}),
+            "Do you trust the contents of this directory?", "",
+        ]
+        with self.assertRaisesRegex(native.Unavailable, "existing trusted"):
+            native.usage_panel("grok", "grok", "/", {}, "test", native.grok_reading)
+        self.assertEqual(
+            [call.args[0][:3] for call in output.call_args_list],
+            [["rex", "window", "new"], ["rex", "capture", "-s"], ["rex", "window", "close"]],
+        )
+        self.assertEqual(output.call_args.args[0][-1], "owned")
+
+    @patch.object(native, "output")
+    def test_agy_efforts_use_the_single_native_gemini_pool(self, output):
+        output.side_effect = [
+            "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n"
+            "gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\n",
+            json.dumps({"status": "SUCCESS", "num_turns": 0,
+                        "response": "Gemini Models\tWeekly Limit Remaining\t97.28%\t2026-12-13T01:29:40Z\n"}),
+        ]
+        pools, models = native.agy("agy", "/", {}, "test")
+        self.assertEqual([model[1:3] for model in models], [("low", "gemini"), ("medium", "gemini")])
+        self.assertEqual(pools["gemini"]["windows"][0]["remaining_pct"], 97.28)
+        self.assertEqual(set(dict(native.profiles("agy", "agy"))), {"read", "write"})

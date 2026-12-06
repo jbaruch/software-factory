@@ -1,0 +1,280 @@
+"""Read the local native catalogs and included quota for one refill."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+from select import select
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+class Unavailable(Exception):
+    pass
+
+
+def output(argv, cwd, env, stdin=None):
+    return subprocess.run(
+        argv, cwd=cwd, env=env, input=stdin, text=True, capture_output=True, check=True, timeout=12,
+    ).stdout
+
+
+def window(name, remaining, reset=None):
+    return {"name": name, "remaining_pct": remaining, **({"reset_at": reset} if reset else {})}
+
+
+def unix_reset(value):
+    return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else None
+
+
+def pool(label, windows):
+    if not windows:
+        raise Unavailable("native included quota not reported")
+    return {"snapshot": label, "windows": windows}
+
+
+def usage_panel(binary, provider, cwd, env, session, read):
+    new = json.loads(output(
+        ["rex", "window", "new", "-s", session, "-c", cwd, "--shell=none", "--focus=false",
+         "--keep-open", "--json", f"{provider} native quota", "--", binary], cwd, env,
+    ))
+    block, = new["block_ids"]
+    window_id = new["window_id"]
+    target = ["-s", session, "-b", block]
+    deadline = time.monotonic() + 12
+    try:
+        sent = entered = False
+        while time.monotonic() < deadline:
+            screen = output(["rex", "capture", *target, "--trim", "--unwrap"], cwd, env)
+            if "Do you trust the contents" in screen or "Yes, I trust this folder" in screen:
+                raise Unavailable("use an existing trusted checkout for native quota")
+            if entered:
+                reading = read(screen)
+                if reading:
+                    return reading
+            elif re.search(r"(?m)^\s*(?:│\s*)?❯", screen):
+                if re.search(r"(?m)^\s*(?:│\s*)?❯[^\n]*\/usage", screen):
+                    output(["rex", "send-key", *target, "enter"], cwd, env)
+                    entered = True
+                elif not sent:
+                    output(["rex", "send", *target, "/usage"], cwd, env)
+                    sent = True
+            time.sleep(0.15)
+        raise Unavailable("native /usage did not return a recognized reading")
+    finally:
+        output(["rex", "window", "close", "-s", session, window_id], cwd, env)
+
+
+def grok_reading(screen):
+    match = re.search(r"Weekly limit \(([^)]+)\)(?:(?!Resets:)[\s\S])*?\b(\d+(?:\.\d+)?)%", screen)
+    reset = re.search(r"Resets:\s*([A-Za-z]+ \d+, \d+:\d+)", screen)
+    if not match or not reset:
+        return None
+    now = datetime.now().astimezone()
+    when = datetime.strptime(f"{reset[1]} {now.year}", "%B %d, %H:%M %Y").astimezone()
+    if when < now - timedelta(days=350):
+        when = when.replace(year=now.year + 1)
+    return pool(f"Native Grok included weekly quota ({match[1]})", [
+        window("weekly", 100 - float(match[2]), when.isoformat()),
+    ])
+
+
+def claude_reading(screen):
+    matches = re.findall(
+        r"(Current session|Current week \((?:all models|[A-Za-z]+)\))\s*\n"
+        r"[^\n]*?\b(\d+(?:\.\d+)?)% used\s*\n\s*Resets ([^\n(]+)\(([^)]+)\)",
+        screen,
+    )
+    windows = {}
+    for name, used, clock, zone_name in matches:
+        zone = ZoneInfo(zone_name)
+        now = datetime.now(zone)
+        clock = clock.strip().replace(" at ", " ")
+        for fmt in ("%b %d %I:%M%p", "%b %d %I%p", "%I:%M%p", "%I%p"):
+            try:
+                t = (datetime.strptime(f"{clock} {now.year}", f"{fmt} %Y")
+                     if "%b" in fmt else datetime.strptime(clock, fmt))
+            except ValueError:
+                continue
+            if "%b" in fmt:
+                reset = t.replace(tzinfo=zone)
+                if reset < now - timedelta(days=350):
+                    reset = reset.replace(year=now.year + 1)
+            else:
+                reset = now.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
+                if reset < now:
+                    reset += timedelta(days=1)
+            windows[name] = window(name, 100 - float(used), reset.isoformat())
+            break
+    return windows if "Current week (all models)" in windows else None
+
+
+def claude(binary, cwd, env, session):
+    request = {"type": "control_request", "request_id": "catalog", "request": {"subtype": "initialize"}}
+    auth = json.loads(output([binary, "auth", "status", "--json"], cwd, env))
+    if auth.get("authMethod") != "claude.ai" or auth.get("apiProvider") != "firstParty":
+        raise Unavailable("not a Claude subscription login")
+    with TemporaryDirectory(prefix="factory-claude-catalog-", dir=env.get("MINI_SCRATCH")) as scratch:
+        result = output([binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                         "--verbose", "--no-session-persistence"], scratch, env, json.dumps(request) + "\n")
+    models = next((row["response"]["response"]["models"] for row in map(json.loads, result.splitlines())
+                   if row.get("type") == "control_response"
+                   and row["response"].get("request_id") == "catalog"), [])
+    windows = usage_panel(binary, "claude", cwd, env, session, claude_reading)
+    common = [windows[key] for key in ("Current session", "Current week (all models)") if key in windows]
+    pools = {"claude": pool("Native Claude subscription quota", common)}
+    found = []
+    for model in models:
+        name = model["value"]
+        if name not in ("haiku", "sonnet", "opus", "fable"):
+            continue
+        limit = f"Current week ({name.capitalize()})"
+        if name == "fable" and limit not in windows:
+            continue
+        group = name if limit in windows else "claude"
+        if limit in windows:
+            pools[group] = pool(f"Native Claude subscription quota including {name}", [*common, windows[limit]])
+        found.extend((name, effort, group, model.get("description") or model["displayName"])
+                     for effort in model.get("supportedEffortLevels", []) if effort in ("low", "medium", "high", "xhigh"))
+    for quota in pools.values():
+        quota["shared_pool"] = "claude"
+    return pools, found
+
+
+def grok(binary, cwd, env, session):
+    catalog = output([binary, "models"], cwd, env)
+    if "logged in with grok.com" not in catalog:
+        raise Unavailable("not a Grok subscription login")
+    quota = usage_panel(binary, "grok", cwd, env, session, grok_reading)
+    models = re.findall(r"(?m)^\s*[*-]\s+(grok-[\w.-]+)(?:\s|$)", catalog)
+    return {"grok": quota}, [(name, effort, "grok", name) for name in models for effort in ("low", "high")]
+
+
+def agy(binary, cwd, env, _session):
+    catalog = output([binary, "models"], cwd, env)
+    usage = json.loads(output([binary, "usage", "--json"], cwd, env))
+    if usage.get("status") != "SUCCESS" or usage.get("num_turns") != 0:
+        raise Unavailable("native included Gemini quota not reported")
+    quotas = re.findall(r"(?m)^Gemini Models\tWeekly Limit Remaining\t([\d.]+)%\t([^\t\n]+)$",
+                        usage["response"])
+    if len(quotas) != 1:
+        raise Unavailable("cannot match the native Gemini quota group")
+    remaining, reset = quotas[0]
+    models = []
+    for line in catalog.splitlines():
+        name, sep, label = line.partition("\t")
+        match = re.fullmatch(r"gemini-[\w.-]+-(low|medium|high|xhigh)", name)
+        if sep and match:
+            models.append((name, match[1], "gemini", label))
+    return {"gemini": pool("Native Antigravity Gemini weekly quota", [
+        window("weekly", float(remaining), reset),
+    ])}, models
+
+
+def codex(binary, cwd, env, _session):
+    commands = [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "factory", "version": "1.0"}}},
+        {"method": "initialized"}, {"id": 2, "method": "model/list", "params": {"limit": 50}},
+        {"id": 3, "method": "account/rateLimits/read"},
+    ]
+    # Keep stdin open until async native replies have arrived.
+    with subprocess.Popen([binary, "app-server", "--listen", "stdio://"], cwd=cwd, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            proc.stdin.write("".join(json.dumps(command) + "\n" for command in commands).encode())
+            proc.stdin.flush()
+            deadline = time.monotonic() + 10
+            data, replies = b"", {}
+            while 2 not in replies or 3 not in replies:
+                if not select([proc.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                    raise Unavailable("native Codex metadata timed out")
+                more = os.read(proc.stdout.fileno(), 65536)
+                if not more:
+                    raise Unavailable("native Codex metadata closed before replying")
+                data += more
+                while b"\n" in data:
+                    line, data = data.split(b"\n", 1)
+                    response = json.loads(line)
+                    if response.get("id") in (2, 3):
+                        replies[response["id"]] = response["result"]
+                if time.monotonic() >= deadline:
+                    raise Unavailable("native Codex metadata timed out")
+        finally:
+            proc.kill()
+    limits = replies[3]["rateLimitsByLimitId"]
+    if set(limits) != {"codex"}:
+        raise Unavailable("cannot match multiple native Codex quota groups to the current catalog")
+    quota = pool("Native Codex subscription quota", [
+        window(f"{entry['windowDurationMins']}m", 100 - entry["usedPercent"], unix_reset(entry["resetsAt"]))
+        for key in ("primary", "secondary") if (entry := limits["codex"].get(key))
+    ])
+    models = [(model["id"], effort["reasoningEffort"], "codex", model.get("description") or model["displayName"])
+              for model in replies[2]["data"] if not model.get("hidden")
+              for effort in model["supportedReasoningEfforts"]
+              if effort["reasoningEffort"] in ("low", "medium", "high", "xhigh")]
+    return {"codex": quota}, models
+
+
+def profiles(provider, binary):
+    if provider == "codex":
+        for access in ("read", "read-shell", "write", "write-shell"):
+            mode = "read-only" if access.startswith("read") else "workspace-write"
+            yield access, [binary, "exec", "--ephemeral", "--sandbox", mode, "--model", "{model}",
+                           "-c", "model_reasoning_effort={thinking}", "{brief}"]
+    elif provider == "claude":
+        yield "read", [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}",
+                       "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
+    elif provider == "grok":
+        yield "read", [binary, "--model", "{model}", "--reasoning-effort", "{thinking}",
+                       "--permission-mode", "dontAsk", "--disable-web-search", "--no-subagents", "-p", "{brief}"]
+    elif provider == "agy":
+        base = [binary, "--model", "{model}", "--effort", "{thinking}", "--sandbox",
+                "--settings", '{"useG1Credits":false}',
+                "--print-timeout", "180s", "--output-format", "json"]
+        yield "read", [*base, "-p", "{brief}"]
+        yield "write", [*base, "--mode", "accept-edits", "-p", "{brief}"]
+
+
+def discover(session, accesses, env):
+    cwd = str(Path(env.get("FACTORY_PROBE_CWD", os.getcwd())).resolve())
+    subscriptions, routes, unavailable = {}, {}, {}
+
+    def probe(provider, collect):
+        binary = shutil.which(provider, path=env.get("PATH"))
+        if binary is None:
+            return provider, {}, {}, "native executable not installed"
+        commands = {access: argv for access, argv in profiles(provider, binary) if access in accesses}
+        if not commands:
+            return provider, {}, {}, None
+        try:
+            pools, models = collect(binary, cwd, env, session)
+            options = {
+                f"{provider}/{name}/{effort}/{access}": {
+                    "provider": provider, "model": name, "thinking": effort, "pool": f"{provider}/{group}",
+                    "fit": label, "access": access, "argv": argv,
+                }
+                for name, effort, group, label in models for access, argv in commands.items()
+            }
+            if not options:
+                raise Unavailable("no native models in the verified launch profiles")
+            return provider, {f"{provider}/{name}": value for name, value in pools.items()}, options, None
+        except Unavailable as exc:
+            return provider, {}, {}, str(exc)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, ZoneInfoNotFoundError):
+            return provider, {}, {}, "native model or quota query returned no usable reading"
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        for provider, pools, options, error in executor.map(
+            lambda pair: probe(*pair), (("codex", codex), ("claude", claude), ("grok", grok), ("agy", agy)),
+        ):
+            subscriptions.update(pools)
+            routes.update(options)
+            if error:
+                unavailable[provider] = error
+    return subscriptions, routes, unavailable

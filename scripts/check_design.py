@@ -14,7 +14,7 @@ def check(root: Path = ROOT) -> None:
 
     skill = root / "skills/factory"
     files = {path.relative_to(skill).as_posix() for path in skill.rglob("*") if path.is_file()}
-    if files != {"SKILL.md", "references/model-selection.md", "dispatch.py"}:
+    if files != {"SKILL.md", "references/model-selection.md", "dispatch.py", "native_routes.py"}:
         raise ValueError("The Factory skill must contain only its instructions and selector")
 
     for target in re.findall(r"\]\(([^)]+)\)", (skill / "SKILL.md").read_text()):
