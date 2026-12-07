@@ -125,6 +125,9 @@ class PlanningTest(unittest.TestCase):
             [[item(202, "Switch the standing inbox consumers", body=(
                 "## Summary\nReuse a host-held inventory.\n\nPart of #101\n\n"
                 "```text\n## Rollout\nDO-NOT-SEND-FENCED-EXAMPLE\n```\n"
+                "~~~~markdown\n## Rollout\nDO-NOT-SEND-TILDE-EXAMPLE\n~~~\n"
+                "## Rollout\nDO-NOT-SEND-AFTER-SHORT-FENCE\n````\n"
+                "## Verification\nDO-NOT-SEND-AFTER-WRONG-CHARACTER\n  ~~~~~ \n"
                 "## Verification\nVerify the new standing bindings and paired consumer.\n\n"
                 "## Rollout\nCut over only after the host and runner task-tab path has been verified live.\n"
                 "## Notes\nDO-NOT-SEND-LATER-NOTES"
@@ -151,6 +154,13 @@ class PlanningTest(unittest.TestCase):
         assert result is not None
         self.assertEqual((status, result["status"], err), (0, "keep_separate", ""))
         opener.return_value.open.assert_called_once()
+
+    def test_unclosed_fence_cannot_supply_summary_links_or_delivery_evidence(self):
+        record = pr_planning.card(
+            item(202, "Example", body="~~~markdown\n## Rollout\nExample prose.\nRefs #101\n"),
+            repo="example/consumer", pull=True,
+        )
+        self.assertEqual((record["summary"], record["delivery"], record["links"]), ("", "", []))
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")

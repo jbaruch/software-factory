@@ -18,6 +18,7 @@ ITEM_LINK = re.compile(
 )
 PARENT_LINE = re.compile(r"(?i)^[ \t]*(?:[-*][ \t]+)?part of\b")
 DELIVERY_HEADINGS = ("rollout", "deployment", "verification", "acceptance", "test plan")
+FENCE_LINE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 NO_MATCH = {
     "keep_separate": "No other open record should join this PR now.",
     "not_sure": "The available metadata is insufficient to judge a shared delivery boundary.",
@@ -79,10 +80,27 @@ def summary(body):
     return " ".join(paragraph.split())[:360]
 
 
+def without_fences(body):
+    # Only top-level Markdown sections are parsed.
+    # https://spec.commonmark.org/0.31.2/#fenced-code-blocks
+    fence = ""
+    prose = []
+    for line in body.splitlines():
+        match = FENCE_LINE.fullmatch(line)
+        if fence:
+            if match and match[1].startswith(fence) and not match[2].strip(" \t"):
+                fence = ""
+        elif match and (match[1][0] == "~" or "`" not in match[2]):
+            fence = match[1]
+            prose.append("")
+        else:
+            prose.append(line)
+    return "\n".join(prose)
+
+
 def delivery_evidence(body):
-    prose = re.sub(r"(?ms)^\s*```.*?(?:^[ \t]*```[^\n]*$|\Z)", "", body)
     notes = {}
-    for section in re.split(r"(?m)^#{1,6}[ \t]+", prose)[1:]:
+    for section in re.split(r"(?m)^#{1,6}[ \t]+", body)[1:]:
         heading, _, detail = section.partition("\n")
         name = heading.strip(" \t\r#").casefold()
         if name in DELIVERY_HEADINGS:
@@ -111,7 +129,7 @@ def card(item, *, repo, pull):
     if pull and type(item["draft"]) is not bool:
         raise ValueError("Unexpected GitHub PR draft status")
     # Hidden templates are neither summary prose nor dependency links.
-    body = re.sub(r"<!--.*?(?:-->|\Z)", "", item.get("body") or "", flags=re.DOTALL)
+    body = without_fences(re.sub(r"<!--.*?(?:-->|\Z)", "", item.get("body") or "", flags=re.DOTALL))
     return {
         "number": number,
         "kind": "pr" if pull else "issue",
