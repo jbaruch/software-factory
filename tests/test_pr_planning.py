@@ -119,6 +119,42 @@ class PlanningTest(unittest.TestCase):
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
     @patch.object(pr_planning, "github")
+    def test_delivery_evidence_reaches_jev_for_ordered_changes(self, github, opener):
+        github.side_effect = [
+            [[item(101, "Give the host safe browser ownership")]],
+            [[item(202, "Switch the standing inbox consumers", body=(
+                "## Summary\nReuse a host-held inventory.\n\nPart of #101\n\n"
+                "```text\n## Rollout\nDO-NOT-SEND-FENCED-EXAMPLE\n```\n"
+                "## Verification\nVerify the new standing bindings and paired consumer.\n\n"
+                "## Rollout\nCut over only after the host and runner task-tab path has been verified live.\n"
+                "## Notes\nDO-NOT-SEND-LATER-NOTES"
+            ))]],
+        ]
+        scope = (
+            "Part of #101. Ship task-owned browser tabs first. Verify the matching host and runner live "
+            "before switching standing inbox consumers."
+        )
+
+        def choose(request, **_):
+            payload = json.loads(request.data)
+            self.assertEqual(payload["state"]["current"]["scope"], scope)
+            candidate = payload["state"]["open_backlog"][0]
+            self.assertIn("Cut over only after", candidate["delivery"])
+            self.assertIn("paired consumer", candidate["delivery"])
+            self.assertNotIn("DO-NOT-SEND", json.dumps(payload))
+            instructions = payload["questions"][pr_planning.MATCH]["instructions"]
+            self.assertIn("A prerequisite is not a reason to combine", instructions)
+            return response(payload, "keep_separate", "not_sure")
+
+        opener.return_value.open.side_effect = choose
+        status, result, err = self.invoke(request={"plan_pr": {"repo": "example/consumer", "scope": scope}})
+        assert result is not None
+        self.assertEqual((status, result["status"], err), (0, "keep_separate", ""))
+        opener.return_value.open.assert_called_once()
+
+    @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(dispatch, "build_opener")
+    @patch.object(pr_planning, "github")
     def test_rejects_an_unlisted_item_without_retry(self, github, opener):
         github.side_effect = [[[item(201, "Current task"), item(202, "Adjacent task")]], [[]]]
         opener.return_value.open.side_effect = lambda request, **_: response(
