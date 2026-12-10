@@ -27,6 +27,10 @@ Process steps in order. Do not skip ahead.
   ```
 
 - Isolate writers under the repository's rules.
+- Never lock a task worktree.
+- Write worker input files under `.factory-input/` in the worker's checkout.
+- Add `/.factory-input/` once to `info/exclude` under `git rev-parse --git-common-dir`.
+- Tell each worker to stop every process it starts before reporting.
 - Assign required checks and Git steps the writer cannot run to the foreman before launch.
 - Give each worker the exact brief, readable inputs, and tools the assignment needs.
 - Ask for a short result with the artifact, checks, and blockers.
@@ -55,6 +59,8 @@ Use native runs that exit after reporting. If the pane holds the only copy of th
 - Collect immediate exits.
 - Read the terminal result once.
 - Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
+- Stop any process still running from the worker's checkout or temporary directory.
+- Remove a reader's worktree with `git worktree remove` once its result is saved.
 - Capture only for missing evidence or failure.
 - Close each settled worker window once its result is saved.
 - Notify the next owner only for a real handoff.
