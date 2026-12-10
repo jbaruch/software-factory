@@ -27,6 +27,7 @@ Process steps in order. Do not skip ahead.
   ```
 
 - Isolate writers under the repository's rules.
+- Create every worker worktree under `~/.worktrees`, never in a plan, scratch, or temporary directory.
 - Never lock a task worktree.
 - Write worker input files under `.factory-input/` in the worker's checkout.
 - Add `/.factory-input/` once to `info/exclude` under `git rev-parse --git-common-dir`.
