@@ -90,8 +90,10 @@ class NativeRouteTest(unittest.TestCase):
     def test_claude_shell_writer_runs_in_the_closed_sandbox(self):
         profiles = dict(native.profiles("claude", "claude"))
         self.assertIn("Read,Glob,Grep", profiles["read"])
-        self.assertTrue(all("--strict-mcp-config" in command and "--mcp-config" not in command
-                            for command in profiles.values()))
+        for command in profiles.values():
+            self.assertIn("--strict-mcp-config", command)
+            self.assertNotIn("--mcp-config", command)
+            self.assertEqual(command[command.index("--setting-sources") + 1], "")
         self.assertIn("Read,Glob,Grep,Edit,Write", profiles["write"])
         self.assertNotIn("--settings", profiles["write"])
         shell = profiles["write-shell"]
@@ -99,7 +101,6 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(json.loads(shell[shell.index("--settings") + 1]),
                          {"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                                       "allowUnsandboxedCommands": False}})
-        self.assertEqual(shell[shell.index("--setting-sources") + 1], "")
 
     def test_grok_file_writer_denies_the_shell(self):
         write = dict(native.profiles("grok", "grok"))["write"]

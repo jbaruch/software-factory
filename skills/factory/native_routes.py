@@ -265,13 +265,15 @@ def profiles(provider, binary):
             yield access, [binary, "exec", "--ephemeral", "--sandbox", mode, "--model", "{model}",
                            "-c", "model_reasoning_effort={thinking}", "{brief}"]
     elif provider == "claude":
-        # No MCP servers: inherited connectors would add tools outside these profiles and the sandbox.
-        base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}", "--strict-mcp-config"]
+        # No inherited settings or MCP servers: their hooks, allowances and connectors would act outside these
+        # profiles and the sandbox.
+        base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}", "--strict-mcp-config",
+                "--setting-sources", ""]
         yield "read", [*base, "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
         yield "write", [*base, "--permission-mode", "acceptEdits", "--tools", "Read,Glob,Grep,Edit,Write"]
-        # Only this sandbox applies: no inherited allowances, Bash writes stay in the checkout and temporary
-        # directories, the network is blocked, and startup fails without sandbox support.
-        yield "write-shell", [*base, "--setting-sources", "", "--permission-mode", "acceptEdits",
+        # Bash writes stay in the checkout and temporary directories, the network is blocked, and startup fails
+        # without sandbox support.
+        yield "write-shell", [*base, "--permission-mode", "acceptEdits",
                               "--tools", "Read,Glob,Grep,Edit,Write,Bash", "--settings", CLAUDE_SANDBOX]
     elif provider == "grok":
         yield "read", [binary, "--model", "{model}", "--reasoning-effort", "{thinking}",
