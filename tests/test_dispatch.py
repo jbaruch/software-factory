@@ -107,11 +107,12 @@ class DispatchTest(unittest.TestCase):
     def test_launcher_supplies_the_ballot_and_never_passes_jev_key_to_probes(self, discover):
         fixture = batch()
         worker = {k: v for k, v in fixture["workers"][0].items() if k != "routes"}
-        discover.return_value = fixture["subscriptions"], fixture["routes"], {}
+        discover.return_value = fixture["subscriptions"], fixture["routes"], {"grok": "not a Grok subscription login"}
 
         prepared = dispatch.host_batch({"workers": [worker]}, "test-session")
 
         self.assertEqual(prepared["workers"][0]["routes"], ["small", "review"])
+        self.assertEqual(prepared["unavailable"], {"grok": "not a Grok subscription login"})
         self.assertEqual(discover.call_args.args[:2], ("test-session", {"read"}))
         self.assertNotIn("TYPESAFE_API_KEY", discover.call_args.args[2])
         discover.assert_called_once()
@@ -472,6 +473,7 @@ class DispatchTest(unittest.TestCase):
                 {"name": "weekly", "remaining_pct": 95},
             ]},
         }
+        workers["unavailable"] = {"claude": "native /usage did not return a recognized reading"}
         opener.return_value.open.return_value = answer("review", candidates=("review",))
 
         blocked, launched = dispatch.dispatch(workers, "test-session")
@@ -479,6 +481,8 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(blocked["eligible_routes"], [])
         self.assertTrue(blocked["reason"].startswith("Native quota is exhausted"))
         self.assertIn("No read profile exists for codex.", blocked["reason"])
+        self.assertTrue(blocked["reason"].endswith(
+            " Unavailable now: claude: native /usage did not return a recognized reading."))
         self.assertEqual(launched["route"], "review")
         self.assertEqual(launched["eligible_routes"], ["review"])
         opener.return_value.open.assert_called_once()

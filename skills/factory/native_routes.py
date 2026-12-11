@@ -248,8 +248,6 @@ def codex(binary, cwd, env, _session):
 
 
 PROVIDERS = ("codex", "claude", "grok", "agy")
-CLAUDE_SANDBOX = json.dumps({"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
-                                         "allowUnsandboxedCommands": False}})
 
 
 def providers_without(access):
@@ -260,27 +258,24 @@ def providers_without(access):
 def profiles(provider, binary):
     if provider == "codex":
         # Codex reads and edits through its shell tool as well as native tools.
-        for access in ("read-shell", "write-shell"):
-            mode = "read-only" if access.startswith("read") else "workspace-write"
-            yield access, [binary, "exec", "--ephemeral", "--sandbox", mode, "--model", "{model}",
-                           "-c", "model_reasoning_effort={thinking}", "{brief}"]
+        base = [binary, "exec", "--ephemeral", "--model", "{model}", "-c", "model_reasoning_effort={thinking}"]
+        yield "read-shell", [*base, "--sandbox", "read-only", "{brief}"]
+        # Shell writers run like the foreman: no sandbox or approval prompts.
+        yield "write-shell", [*base, "--dangerously-bypass-approvals-and-sandbox", "{brief}"]
     elif provider == "claude":
-        # No inherited settings or MCP servers: their hooks, allowances and connectors would act outside these
-        # profiles and the sandbox.
-        base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}", "--strict-mcp-config",
-                "--setting-sources", ""]
-        yield "read", [*base, "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
-        yield "write", [*base, "--permission-mode", "acceptEdits", "--tools", "Read,Glob,Grep,Edit,Write"]
-        # Bash writes stay in the checkout and temporary directories, the network is blocked, and startup fails
-        # without sandbox support.
-        yield "write-shell", [*base, "--permission-mode", "acceptEdits",
-                              "--tools", "Read,Glob,Grep,Edit,Write,Bash", "--settings", CLAUDE_SANDBOX]
+        base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}"]
+        # No inherited settings or MCP servers: their hooks, allowances and connectors would act outside the
+        # file-only tool lists.
+        isolated = [*base, "--strict-mcp-config", "--setting-sources", ""]
+        yield "read", [*isolated, "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
+        yield "write", [*isolated, "--permission-mode", "acceptEdits", "--tools", "Read,Glob,Grep,Edit,Write"]
+        yield "write-shell", [*base, "--dangerously-skip-permissions"]
     elif provider == "grok":
-        # Grok reaches MCP servers through its use_tool meta-tool unless they are denied. It gets no writer: its
-        # inherited hooks cannot be turned off and its macOS sandbox cannot block child network.
-        yield "read", [binary, "--model", "{model}", "--reasoning-effort", "{thinking}",
-                       "--permission-mode", "dontAsk", "--deny", "mcp__*", "--disable-web-search", "--no-subagents",
-                       "-p", "{brief}"]
+        base = [binary, "--model", "{model}", "--reasoning-effort", "{thinking}"]
+        # Grok reaches MCP servers through its use_tool meta-tool unless they are denied.
+        yield "read", [*base, "--permission-mode", "dontAsk", "--deny", "mcp__*", "--disable-web-search",
+                       "--no-subagents", "-p", "{brief}"]
+        yield "write-shell", [*base, "--permission-mode", "bypassPermissions", "--sandbox", "disabled", "-p", "{brief}"]
     elif provider == "agy":
         base = [binary, "--model", "{model}", "--effort", "{thinking}", "--sandbox",
                 "--settings", '{"useG1Credits":false}',

@@ -85,36 +85,41 @@ class NativeRouteTest(unittest.TestCase):
         writers = {provider: {access for access, _ in native.profiles(provider, provider)} & {"write", "write-shell"}
                    for provider in native.PROVIDERS}
         self.assertEqual(writers, {"codex": {"write-shell"}, "claude": {"write", "write-shell"},
-                                   "grok": set(), "agy": {"write"}})
+                                   "grok": {"write-shell"}, "agy": {"write"}})
 
-    def test_claude_shell_writer_runs_in_the_closed_sandbox(self):
+    def test_shell_writers_run_without_sandbox_or_prompts(self):
+        unconfined = {"codex": "--dangerously-bypass-approvals-and-sandbox", "claude": "--dangerously-skip-permissions"}
+        for provider, flag in unconfined.items():
+            shell = dict(native.profiles(provider, provider))["write-shell"]
+            self.assertIn(flag, shell)
+            self.assertNotIn("--sandbox", shell)
+            self.assertNotIn("--setting-sources", shell)
+        grok = dict(native.profiles("grok", "grok"))["write-shell"]
+        self.assertEqual(grok[grok.index("--permission-mode") + 1], "bypassPermissions")
+        self.assertEqual(grok[grok.index("--sandbox") + 1], "disabled")
+
+    def test_claude_file_profiles_load_no_inherited_settings_or_mcp(self):
         profiles = dict(native.profiles("claude", "claude"))
         self.assertIn("Read,Glob,Grep", profiles["read"])
-        for command in profiles.values():
+        self.assertIn("Read,Glob,Grep,Edit,Write", profiles["write"])
+        for access in ("read", "write"):
+            command = profiles[access]
             self.assertIn("--strict-mcp-config", command)
             self.assertNotIn("--mcp-config", command)
             self.assertEqual(command[command.index("--setting-sources") + 1], "")
-        self.assertIn("Read,Glob,Grep,Edit,Write", profiles["write"])
-        self.assertNotIn("--settings", profiles["write"])
-        shell = profiles["write-shell"]
-        self.assertIn("Read,Glob,Grep,Edit,Write,Bash", shell)
-        self.assertEqual(json.loads(shell[shell.index("--settings") + 1]),
-                         {"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
-                                      "allowUnsandboxedCommands": False}})
 
     def test_grok_reader_denies_mcp_tools(self):
         read = dict(native.profiles("grok", "grok"))["read"]
         self.assertEqual(read[read.index("--deny") + 1], "mcp__*")
 
     def test_providers_without_names_only_those_missing_the_access(self):
-        self.assertEqual(native.providers_without("write-shell"), ["grok", "agy"])
+        self.assertEqual(native.providers_without("write-shell"), ["agy"])
         self.assertEqual(native.providers_without("write"), ["codex", "grok"])
 
     def test_codex_offers_its_actual_shell_based_profiles(self):
         profiles = dict(native.profiles("codex", "codex"))
         self.assertEqual(set(profiles), {"read-shell", "write-shell"})
         self.assertIn("read-only", profiles["read-shell"])
-        self.assertIn("workspace-write", profiles["write-shell"])
         self.assertTrue(all("--ephemeral" in command for command in profiles.values()))
 
     @patch.object(native, "output")
