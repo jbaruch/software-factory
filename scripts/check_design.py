@@ -15,7 +15,7 @@ def check(root: Path = ROOT) -> None:
     skill = root / "skills/factory"
     files = {path.relative_to(skill).as_posix() for path in skill.rglob("*") if path.is_file()}
     if files != {
-        "SKILL.md", "references/model-selection.md", "references/specialists.md",
+        "SKILL.md", "references/model-selection.md", "references/model-ledger.md", "references/specialists.md",
         "references/pr-planning.md", "dispatch.py", "native_routes.py", "pr_planning.py",
         "quota_samples.py", "specialists.py",
     }:

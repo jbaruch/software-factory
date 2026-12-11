@@ -128,6 +128,7 @@ class NativeRouteTest(unittest.TestCase):
             return {"codex": {"snapshot": "Codex", "windows": []}}, [
                 ("gpt-6.3-astra", "high", "codex", "Our most capable model."),
                 ("gpt-6.2-astra", "high", "codex", "Our most capable model."),
+                ("gpt-7-unlisted", "high", "codex", "Native label kept."),
             ]
         def absent(*_):
             raise native.Unavailable("not in this test")
@@ -137,6 +138,12 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(routes["codex/gpt-6.3-astra/high/write-shell"]["fit"], native.FITS["gpt-6.3-astra"])
         self.assertTrue(routes["codex/gpt-6.3-astra/high/write-shell"]["fit"].startswith("Strongest overall"))
         self.assertIn("superseded by gpt-6.3-astra", routes["codex/gpt-6.2-astra/high/write-shell"]["fit"])
+        self.assertEqual(routes["codex/gpt-7-unlisted/high/write-shell"]["fit"], "Native label kept.")
+
+    def test_ledger_fit_covers_every_effort_of_an_antigravity_model(self):
+        self.assertTrue(native.model_fit("fable", "For your toughest challenges").startswith("Close second"))
+        for effort in ("low", "xhigh"):
+            self.assertEqual(native.model_fit(f"gemini-4-hydrogen-{effort}", "native"), native.FITS["gemini-4-hydrogen"])
 
     def test_codex_offers_its_actual_shell_based_profiles(self):
         profiles = dict(native.profiles("codex", "codex"))

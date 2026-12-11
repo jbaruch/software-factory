@@ -248,14 +248,41 @@ def codex(binary, cwd, env, _session):
 
 
 PROVIDERS = ("codex", "claude", "grok", "agy")
-# Operator-supplied fit for models whose native catalog description does not rank them.
+# Jev's description for each native catalog model, ranked from the ledger in references/model-ledger.md.
+# Models not listed keep their native catalog description.
 FITS = {
     "gpt-6.3-astra": "Strongest overall model available, ahead of Claude Opus 5.5, Claude Fable 5.2 and Gemini 4 Neon "
-                     "on professional work, agentic coding, code migration and research benchmarks.",
-    "gpt-6.2-astra": "Previous-generation complex coding model, superseded by gpt-6.3-astra.",
+                     "on professional work, agentic coding, code migration and research benchmarks. Lowest cost per "
+                     "task at medium effort.",
     "fable": "Close second to gpt-6.3-astra overall, and slightly ahead of it on general intelligence and frontier "
-             "agentic coding benchmarks.",
+             "agentic coding benchmarks. Best computer use. Highest cost per task.",
+    "gpt-6.2-astra": "Previous-generation complex coding model, superseded by gpt-6.3-astra. Third tier overall, "
+                     "below Claude Fable.",
+    "opus": "Strong complex coding and knowledge work, below gpt-6.3-astra and Claude Fable on every shared benchmark, "
+            "near gpt-6.2-astra. Ties Claude Fable on terminal coding.",
+    "gpt-6.2-sol": "Fast, efficient coding model for everyday work, near Claude Opus and Sonnet on general intelligence.",
+    "gpt-6-astra": "Older complex coding model, near gpt-6.2-sol. Prefer gpt-6.3-astra.",
+    "sonnet": "Efficient model close to Claude Opus on knowledge work and science reasoning, at lower cost.",
+    "gemini-4-hydrogen": "Google's fast everyday model, mid-tier on intelligence and quick per task. Gemini 4 Neon is "
+                         "not offered here.",
+    "gpt-6.1-terra": "Efficient model for visual understanding and computer use, below the Sol and Astra models on "
+                     "general intelligence.",
+    "grok-4.7": "xAI's current model with a 500K-token context, strong on legal and electronics tasks, behind the "
+                "OpenAI and Claude flagships on coding.",
+    "grok-4.7-build-fast": "Same model as grok-4.7 at about twice the output speed, for latency-sensitive coding.",
+    "haiku": "Fastest Claude model for short, simple tasks, well below Sonnet on hard reasoning.",
+    "gpt-6-luna": "Fast, affordable model for easy tasks.",
+    "gpt-6.1-sol": "Previous-generation everyday coding model, superseded by gpt-6.2-sol.",
+    "gpt-6-sol": "Legacy everyday coding model, superseded by gpt-6.2-sol.",
+    "grok-4.6": "Previous xAI model, superseded by grok-4.7.",
+    "grok-4.5": "Legacy xAI model, superseded by grok-4.7.",
+    "gpt-5.6-luna": "Legacy fast model, far below current models. Prefer gpt-6-luna.",
 }
+
+
+def model_fit(name: str, label: str) -> str:
+    """Return the ledger fit for a catalog model, ignoring an Antigravity effort suffix."""
+    return FITS.get(name) or FITS.get(re.sub(r"-(?:low|medium|high|xhigh)$", "", name), label)
 
 
 def providers_without(access):
@@ -314,7 +341,7 @@ def discover(session, accesses, env):
             options = {
                 f"{provider}/{name}/{effort}/{access}": {
                     "provider": provider, "model": name, "thinking": effort, "pool": f"{provider}/{group}",
-                    "fit": FITS.get(name, label), "access": access, "argv": argv,
+                    "fit": model_fit(name, label), "access": access, "argv": argv,
                 }
                 for name, effort, group, label in models for access, argv in commands.items()
             }
