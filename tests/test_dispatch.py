@@ -14,7 +14,12 @@ with patch.object(sys, "dont_write_bytecode", True):
     from skills.factory import dispatch
 
 
-ROOT = str(Path(__file__).resolve().parents[1])
+WORKDIR = TemporaryDirectory()
+ROOT = WORKDIR.name
+
+
+def tearDownModule():
+    WORKDIR.cleanup()
 
 
 def batch(count=1):
@@ -158,10 +163,12 @@ class DispatchTest(unittest.TestCase):
             self.assertNotIn("fixture-only", serialized)
         first = rex.call_args_list[0]
         self.assertEqual(first.args[0][:8], ["rex", "window", "new", "-s", "test-session", "-c", ROOT, "--shell=none"])
-        self.assertEqual(first.args[0][8:13], [
-            "--focus=false", "--keep-open", "--json",
-            "codex/sample-small low · QA reader · worker-0", "--",
+        self.assertEqual(first.args[0][8:16], [
+            "--focus=false", "--json", "codex/sample-small low · QA reader · worker-0", "--",
+            "/bin/sh", "-c", dispatch.RECORD, "factory-worker",
         ])
+        self.assertEqual(first.args[0][16:18], [results[0]["log"], results[0]["exit_file"]])
+        self.assertEqual(Path(results[0]["log"]).parent, Path(ROOT, ".factory-input"))
         self.assertEqual(first.args[0][-6:], [
             "--ephemeral", "--model", "sample-small", "-c", "model_reasoning_effort=low",
             "Role: QA reader\n\nRead /local/evidence and preserve $() literally.\n\n"
@@ -270,6 +277,33 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("code-review", options)
         self.assertNotIn("qa", options)
         self.assertNotIn("judge", options)
+
+    def test_each_attempt_gets_its_own_log_in_a_folder_git_ignores(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        log, exit_file = dispatch.worker_record(root, "fix-1")
+        self.assertEqual((log.name, exit_file.name), ("fix-1-1.log", "fix-1-1.exit"))
+        self.assertEqual((root / ".factory-input" / ".gitignore").read_text(), "*\n")
+        log.write_text("first attempt")
+        self.assertEqual(dispatch.worker_record(root, "fix-1")[0].name, "fix-1-2.log")
+
+    def test_saved_exit_status_answers_without_asking_rex(self):
+        exit_file = Path(self.enterContext(TemporaryDirectory())) / "worker.exit"
+        exit_file.write_text("3\n")
+        with patch.object(dispatch.subprocess, "run") as rex:
+            self.assertEqual(dispatch.observe_worker("session", "block", exit_file),
+                             {"state": "terminal", "exit_code": 3})
+        rex.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "darwin", "the recorder uses macOS script(1)")
+    def test_recorder_keeps_output_and_exit_status_after_the_command_ends(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        log, exit_file = root / "w.log", root / "w.exit"
+        done = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file),
+                               "/bin/sh", "-c", "echo worker-result; exit 3"], stdin=subprocess.DEVNULL,
+                              capture_output=True, check=False)
+        self.assertEqual(done.returncode, 3)
+        self.assertEqual(exit_file.read_text(), "3\n")
+        self.assertIn("worker-result", log.read_text())
 
     def test_each_role_receives_its_own_instructions_without_other_roles(self):
         self.assertEqual(len(dispatch.ROLE_BRIEFS), 24)
@@ -562,6 +596,7 @@ class DispatchTest(unittest.TestCase):
         worker = {key: val for key, val in batch()["workers"][0].items() if key != "routes"}
         for bad_worker, reason in (
             (worker, "Use a unique ID"),
+            ({**worker, "id": "../escape"}, "Use only letters, digits"),
             ({**worker, "id": "copy", "description": "COPY"}, "not the assignment ID"),
             ({**worker, "id": "bad-brief", "brief": []}, "Supply a readable worker brief"),
             ({**worker, "id": "bad-role", "role": None}, "Supply a readable role"),
