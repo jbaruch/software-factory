@@ -90,6 +90,8 @@ class NativeRouteTest(unittest.TestCase):
     def test_claude_shell_writer_runs_in_the_closed_sandbox(self):
         profiles = dict(native.profiles("claude", "claude"))
         self.assertIn("Read,Glob,Grep", profiles["read"])
+        self.assertTrue(all("--strict-mcp-config" in command and "--mcp-config" not in command
+                            for command in profiles.values()))
         self.assertIn("Read,Glob,Grep,Edit,Write", profiles["write"])
         self.assertNotIn("--settings", profiles["write"])
         shell = profiles["write-shell"]

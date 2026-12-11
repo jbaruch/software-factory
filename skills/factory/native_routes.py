@@ -265,7 +265,8 @@ def profiles(provider, binary):
             yield access, [binary, "exec", "--ephemeral", "--sandbox", mode, "--model", "{model}",
                            "-c", "model_reasoning_effort={thinking}", "{brief}"]
     elif provider == "claude":
-        base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}"]
+        # No MCP servers: inherited connectors would add tools outside these profiles and the sandbox.
+        base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}", "--strict-mcp-config"]
         yield "read", [*base, "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
         yield "write", [*base, "--permission-mode", "acceptEdits", "--tools", "Read,Glob,Grep,Edit,Write"]
         # Only this sandbox applies: no inherited allowances, Bash writes stay in the checkout and temporary
