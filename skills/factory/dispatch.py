@@ -361,9 +361,17 @@ def worker_record(cwd, name):
     folder.mkdir(exist_ok=True)
     (folder / ".gitignore").write_text("*\n")
     attempt = 1
-    while (folder / f"{name}-{attempt}.log").exists():
+    while True:
+        log, exit_file = folder / f"{name}-{attempt}.log", folder / f"{name}-{attempt}.exit"
+        try:
+            # Creating the log reserves the attempt against an overlapping dispatch.
+            log.touch(exist_ok=False)
+        except FileExistsError:
+            attempt += 1
+            continue
+        if not exit_file.exists():
+            return log, exit_file
         attempt += 1
-    return folder / f"{name}-{attempt}.log", folder / f"{name}-{attempt}.exit"
 
 
 def dispatch(batch, session, quota_path=None):

@@ -53,13 +53,13 @@ On Mini, run disposable builds and checks through `/usr/local/libexec/mini-job r
 
 For work that needs a warm cache, use a repo-owned cache and record its owner and cleanup method in the task. Do not leave unowned cache directories in `/private/tmp`.
 
-Use native runs that exit after reporting. The selector saves each worker's output to its `log` and its exit status to its `exit_file`, and the worker's window closes when it exits. Record both paths in the existing assignment. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
+Use native runs that exit after reporting. The selector saves each worker's output to its `log` and its exit status to its `exit_file`, and the worker's window closes when it exits. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
 - Find owned worker panes from their saved Rex references, not their labels.
 - Read the exit status from the worker's `exit_file` when its window is gone or the wait is unclear.
 - Collect immediate exits.
 - Read the worker's result once from its `log`.
-- Treat a writer that exits without a new commit as a failed launch. Record its `log` path and the failure in the assignment, then dispatch it again.
+- Treat a `write-shell` writer that exits without a new commit or a reported blocker in its `log` as a failed launch. Dispatch it again.
 - Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
 - Stop any process still running from the worker's checkout or temporary directory.
 - Remove a reader's worktree with `git worktree remove` once its result is saved.
@@ -68,7 +68,6 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - Verify the expected result with repository checks.
 - Count a writer result done only after an independent reviewer launched through the selector reports on its exact commit.
 - A diff-only PR bot is not independent review.
-- Record the reviewer's assignment ID next to the writer's.
 
 - A `write-shell` writer runs without a sandbox or approval prompts, like the foreman. Have it run the required checks, host-capacity command, `gh` and Git steps itself.
 - On the first denial of a required check or Git step, have the writer hand off its patch, denied command, and unfinished steps.
@@ -80,4 +79,4 @@ When ready work can fill an open seat, return immediately to Step 1. When the ta
 
 ## Step 3 — Close out
 
-Before any merge, name the independent review result on the exact commit being merged. The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, retire the task's own worktree and then its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.
+The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, retire the task's own worktree and then its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.

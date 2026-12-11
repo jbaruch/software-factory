@@ -283,8 +283,10 @@ class DispatchTest(unittest.TestCase):
         log, exit_file = dispatch.worker_record(root, "fix-1")
         self.assertEqual((log.name, exit_file.name), ("fix-1-1.log", "fix-1-1.exit"))
         self.assertEqual((root / ".factory-input" / ".gitignore").read_text(), "*\n")
-        log.write_text("first attempt")
+        self.assertTrue(log.exists())
         self.assertEqual(dispatch.worker_record(root, "fix-1")[0].name, "fix-1-2.log")
+        (root / ".factory-input" / "fix-1-3.exit").write_text("0\n")
+        self.assertEqual(dispatch.worker_record(root, "fix-1")[0].name, "fix-1-4.log")
 
     def test_saved_exit_status_answers_without_asking_rex(self):
         exit_file = Path(self.enterContext(TemporaryDirectory())) / "worker.exit"
