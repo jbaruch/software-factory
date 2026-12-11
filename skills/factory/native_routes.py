@@ -258,8 +258,8 @@ FITS = {
              "agentic coding benchmarks. Best computer use. Highest cost per task.",
     "gpt-6.2-astra": "Previous-generation complex coding model, superseded by gpt-6.3-astra. Third tier overall, "
                      "below Claude Fable.",
-    "opus": "Strong complex coding and knowledge work, below gpt-6.3-astra and Claude Fable on every shared benchmark, "
-            "near gpt-6.2-astra. Ties Claude Fable on terminal coding.",
+    "opus": "Strong complex coding and knowledge work, ranked below gpt-6.3-astra and Claude Fable overall and near "
+            "gpt-6.2-astra. Ties Claude Fable on terminal coding.",
     "gpt-6.2-sol": "Fast, efficient coding model for everyday work, near Claude Opus and Sonnet on general intelligence.",
     "gpt-6-astra": "Older complex coding model, near gpt-6.2-sol. Prefer gpt-6.3-astra.",
     "sonnet": "Efficient model close to Claude Opus on knowledge work and science reasoning, at lower cost.",
