@@ -247,6 +247,16 @@ def codex(binary, cwd, env, _session):
     return {"codex": quota}, models
 
 
+PROVIDERS = ("codex", "claude", "grok", "agy")
+CLAUDE_SANDBOX = json.dumps({"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+                                         "allowUnsandboxedCommands": False}})
+
+
+def providers_without(access):
+    """Return the providers that have no verified launch profile for the access."""
+    return [provider for provider in PROVIDERS if access not in dict(profiles(provider, provider))]
+
+
 def profiles(provider, binary):
     if provider == "codex":
         # Codex reads and edits through its shell tool as well as native tools.
@@ -255,11 +265,22 @@ def profiles(provider, binary):
             yield access, [binary, "exec", "--ephemeral", "--sandbox", mode, "--model", "{model}",
                            "-c", "model_reasoning_effort={thinking}", "{brief}"]
     elif provider == "claude":
-        yield "read", [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}",
-                       "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
+        # No inherited settings or MCP servers: their hooks, allowances and connectors would act outside these
+        # profiles and the sandbox.
+        base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}", "--strict-mcp-config",
+                "--setting-sources", ""]
+        yield "read", [*base, "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
+        yield "write", [*base, "--permission-mode", "acceptEdits", "--tools", "Read,Glob,Grep,Edit,Write"]
+        # Bash writes stay in the checkout and temporary directories, the network is blocked, and startup fails
+        # without sandbox support.
+        yield "write-shell", [*base, "--permission-mode", "acceptEdits",
+                              "--tools", "Read,Glob,Grep,Edit,Write,Bash", "--settings", CLAUDE_SANDBOX]
     elif provider == "grok":
+        # Grok reaches MCP servers through its use_tool meta-tool unless they are denied. It gets no writer: its
+        # inherited hooks cannot be turned off and its macOS sandbox cannot block child network.
         yield "read", [binary, "--model", "{model}", "--reasoning-effort", "{thinking}",
-                       "--permission-mode", "dontAsk", "--disable-web-search", "--no-subagents", "-p", "{brief}"]
+                       "--permission-mode", "dontAsk", "--deny", "mcp__*", "--disable-web-search", "--no-subagents",
+                       "-p", "{brief}"]
     elif provider == "agy":
         base = [binary, "--model", "{model}", "--effort", "{thinking}", "--sandbox",
                 "--settings", '{"useG1Credits":false}',
