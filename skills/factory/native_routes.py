@@ -248,7 +248,7 @@ def codex(binary, cwd, env, _session):
 
 
 PROVIDERS = ("codex", "claude", "grok", "agy")
-CLAUDE_SANDBOX = json.dumps({"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True,
+CLAUDE_SANDBOX = json.dumps({"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                                          "allowUnsandboxedCommands": False}})
 
 
@@ -268,9 +268,10 @@ def profiles(provider, binary):
         base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}"]
         yield "read", [*base, "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
         yield "write", [*base, "--permission-mode", "acceptEdits", "--tools", "Read,Glob,Grep,Edit,Write"]
-        # The sandbox limits Bash writes to the checkout and temporary directories and blocks the network.
-        yield "write-shell", [*base, "--permission-mode", "acceptEdits", "--tools", "Read,Glob,Grep,Edit,Write,Bash",
-                              "--settings", CLAUDE_SANDBOX]
+        # Only this sandbox applies: no inherited allowances, Bash writes stay in the checkout and temporary
+        # directories, the network is blocked, and startup fails without sandbox support.
+        yield "write-shell", [*base, "--setting-sources", "", "--permission-mode", "acceptEdits",
+                              "--tools", "Read,Glob,Grep,Edit,Write,Bash", "--settings", CLAUDE_SANDBOX]
     elif provider == "grok":
         yield "read", [binary, "--model", "{model}", "--reasoning-effort", "{thinking}",
                        "--permission-mode", "dontAsk", "--disable-web-search", "--no-subagents", "-p", "{brief}"]

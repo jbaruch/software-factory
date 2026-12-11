@@ -95,8 +95,9 @@ class NativeRouteTest(unittest.TestCase):
         shell = profiles["write-shell"]
         self.assertIn("Read,Glob,Grep,Edit,Write,Bash", shell)
         self.assertEqual(json.loads(shell[shell.index("--settings") + 1]),
-                         {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True,
+                         {"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                                       "allowUnsandboxedCommands": False}})
+        self.assertEqual(shell[shell.index("--setting-sources") + 1], "")
 
     def test_grok_file_writer_denies_the_shell(self):
         write = dict(native.profiles("grok", "grok"))["write"]

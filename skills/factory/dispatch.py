@@ -364,7 +364,7 @@ def dispatch(batch, session, quota_path=None):
         eligible = current_routes(matching, routes, pools, resets)
         if not eligible:
             reason = ("Native quota is exhausted or the reading passed its reset. Refresh before using those subscriptions."
-                      if matching else f"No verified {worker['access']} launch profile for this assignment")
+                      if matching else f"No verified {worker['access']} launch profile for this assignment.")
             if missing := providers_without(worker["access"]):
                 reason += f" No {worker['access']} profile exists for {', '.join(missing)}."
             yield {"id": name, "status": "not_sure", "reason": reason, "eligible_routes": eligible}
