@@ -248,6 +248,12 @@ def codex(binary, cwd, env, _session):
 
 
 PROVIDERS = ("codex", "claude", "grok", "agy")
+# Operator-supplied fit for models whose native catalog description does not rank them.
+FITS = {
+    "gpt-6.3-astra": "Strongest overall model available, ahead of Claude Opus 5.5, Claude Fable 5.2 and Gemini 4 Neon "
+                     "on professional work, agentic coding, code migration and research benchmarks.",
+    "gpt-6.2-astra": "Previous-generation complex coding model, superseded by gpt-6.3-astra.",
+}
 
 
 def providers_without(access):
@@ -306,7 +312,7 @@ def discover(session, accesses, env):
             options = {
                 f"{provider}/{name}/{effort}/{access}": {
                     "provider": provider, "model": name, "thinking": effort, "pool": f"{provider}/{group}",
-                    "fit": label, "access": access, "argv": argv,
+                    "fit": FITS.get(name, label), "access": access, "argv": argv,
                 }
                 for name, effort, group, label in models for access, argv in commands.items()
             }

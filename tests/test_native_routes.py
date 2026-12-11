@@ -122,6 +122,22 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(native.providers_without("write-shell"), ["agy"])
         self.assertEqual(native.providers_without("write"), ["codex", "grok"])
 
+    @patch.object(native.shutil, "which", return_value="/bin/codex")
+    def test_operator_fit_replaces_the_native_description(self, _which):
+        def collect(*_):
+            return {"codex": {"snapshot": "Codex", "windows": []}}, [
+                ("gpt-6.3-astra", "high", "codex", "Our most capable model."),
+                ("gpt-6.2-astra", "high", "codex", "Our most capable model."),
+            ]
+        def absent(*_):
+            raise native.Unavailable("not in this test")
+        with patch.object(native, "codex", collect), patch.object(native, "claude", absent), \
+                patch.object(native, "grok", absent), patch.object(native, "agy", absent):
+            _, routes, _ = native.discover("test", {"write-shell"}, {"PATH": "/bin"})
+        self.assertEqual(routes["codex/gpt-6.3-astra/high/write-shell"]["fit"], native.FITS["gpt-6.3-astra"])
+        self.assertTrue(routes["codex/gpt-6.3-astra/high/write-shell"]["fit"].startswith("Strongest overall"))
+        self.assertIn("superseded by gpt-6.3-astra", routes["codex/gpt-6.2-astra/high/write-shell"]["fit"])
+
     def test_codex_offers_its_actual_shell_based_profiles(self):
         profiles = dict(native.profiles("codex", "codex"))
         self.assertEqual(set(profiles), {"read-shell", "write-shell"})
