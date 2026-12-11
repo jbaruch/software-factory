@@ -61,7 +61,7 @@ def usage_panel(binary, provider, cwd, env, session, read):
         while time.monotonic() < deadline:
             screen = output(["rex", "capture", *target, "--trim", "--unwrap"], cwd, env)
             if "Do you trust the contents" in screen or "Yes, I trust this folder" in screen:
-                raise Unavailable("use an existing trusted checkout for native quota")
+                raise Unavailable(f"{cwd} is not trusted; set FACTORY_PROBE_CWD to a trusted checkout for native quota")
             if entered:
                 reading = read(screen)
                 if reading:
