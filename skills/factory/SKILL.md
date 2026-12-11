@@ -36,6 +36,7 @@ Process steps in order. Do not skip ahead.
 - Give each worker the exact brief, readable inputs, and tools the assignment needs.
 - Ask for a short result with the artifact, checks, and blockers.
 - Give the next specialist the exact finding or candidate revision when their work is ready.
+- Assign an independent reviewer for each writer candidate as soon as its commit exists.
 
 Proceed immediately to Step 2.
 
@@ -66,7 +67,10 @@ Use native runs that exit after reporting. If the pane holds the only copy of th
 - Close each settled worker window once its result is saved.
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.
-- Verify the expected result with repository checks and independent review.
+- Verify the expected result with repository checks.
+- Count a writer result done only after an independent reviewer launched through the selector reports on its exact commit.
+- A diff-only PR bot is not independent review.
+- Record the reviewer's assignment ID next to the writer's.
 
 - A `write-shell` writer runs without a sandbox or approval prompts, like the foreman. Have it run the required checks, host-capacity command, `gh` and Git steps itself.
 - On the first denial of a required check or Git step, have the writer hand off its patch, denied command, and unfinished steps.
@@ -78,4 +82,4 @@ When ready work can fill an open seat, return immediately to Step 1. When the ta
 
 ## Step 3 — Close out
 
-The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, retire the task's own worktree and then its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.
+Before any merge, name the independent review result on the exact commit being merged. The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, retire the task's own worktree and then its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.

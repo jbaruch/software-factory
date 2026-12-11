@@ -87,6 +87,12 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(writers, {"codex": {"write-shell"}, "claude": {"write", "write-shell"},
                                    "grok": {"write-shell"}, "agy": {"write"}})
 
+    def test_every_provider_but_agy_offers_a_shell_reviewer(self):
+        self.assertEqual(native.providers_without("read-shell"), ["agy"])
+        for provider in ("claude", "grok"):
+            profiles = dict(native.profiles(provider, provider))
+            self.assertEqual(profiles["read-shell"], profiles["write-shell"])
+
     def test_shell_writers_run_without_sandbox_or_prompts(self):
         unconfined = {"codex": "--dangerously-bypass-approvals-and-sandbox", "claude": "--dangerously-skip-permissions"}
         for provider, flag in unconfined.items():

@@ -269,13 +269,17 @@ def profiles(provider, binary):
         isolated = [*base, "--strict-mcp-config", "--setting-sources", ""]
         yield "read", [*isolated, "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
         yield "write", [*isolated, "--permission-mode", "acceptEdits", "--tools", "Read,Glob,Grep,Edit,Write"]
+        # Shell reviewers and writers run like the foreman: no sandbox or approval prompts.
+        yield "read-shell", [*base, "--dangerously-skip-permissions"]
         yield "write-shell", [*base, "--dangerously-skip-permissions"]
     elif provider == "grok":
         base = [binary, "--model", "{model}", "--reasoning-effort", "{thinking}"]
         # Grok reaches MCP servers through its use_tool meta-tool unless they are denied.
         yield "read", [*base, "--permission-mode", "dontAsk", "--deny", "mcp__*", "--disable-web-search",
                        "--no-subagents", "-p", "{brief}"]
-        yield "write-shell", [*base, "--permission-mode", "bypassPermissions", "--sandbox", "disabled", "-p", "{brief}"]
+        unconfined = [*base, "--permission-mode", "bypassPermissions", "--sandbox", "disabled", "-p", "{brief}"]
+        yield "read-shell", unconfined
+        yield "write-shell", unconfined
     elif provider == "agy":
         base = [binary, "--model", "{model}", "--effort", "{thinking}", "--sandbox",
                 "--settings", '{"useG1Credits":false}',
