@@ -368,7 +368,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(results[0]["eligible_routes"], [])
         self.assertIn("No verified write launch profile", results[0]["reason"])
         self.assertEqual(results[0]["reason"], "No verified write launch profile for this assignment. "
-                                               "No write profile exists for codex.")
+                                               "No write profile exists for codex, grok.")
         self.assertEqual(rex.call_count, 2)
         self.assertEqual(opener.return_value.open.call_count, 2)
         request = json.loads(opener.return_value.open.call_args.args[0].data)

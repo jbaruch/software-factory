@@ -276,12 +276,11 @@ def profiles(provider, binary):
         yield "write-shell", [*base, "--permission-mode", "acceptEdits",
                               "--tools", "Read,Glob,Grep,Edit,Write,Bash", "--settings", CLAUDE_SANDBOX]
     elif provider == "grok":
+        # Grok reaches MCP servers through its use_tool meta-tool unless they are denied. It gets no writer: its
+        # inherited hooks cannot be turned off and its macOS sandbox cannot block child network.
         yield "read", [binary, "--model", "{model}", "--reasoning-effort", "{thinking}",
-                       "--permission-mode", "dontAsk", "--disable-web-search", "--no-subagents", "-p", "{brief}"]
-        # Grok's macOS sandbox cannot block child network, so it gets no shell writer.
-        yield "write", [binary, "--model", "{model}", "--reasoning-effort", "{thinking}", "--sandbox", "workspace",
-                        "--permission-mode", "dontAsk", "--allow", "Edit", "--allow", "Write", "--deny", "Bash",
-                        "--disable-web-search", "--no-subagents", "-p", "{brief}"]
+                       "--permission-mode", "dontAsk", "--deny", "mcp__*", "--disable-web-search", "--no-subagents",
+                       "-p", "{brief}"]
     elif provider == "agy":
         base = [binary, "--model", "{model}", "--effort", "{thinking}", "--sandbox",
                 "--settings", '{"useG1Credits":false}',

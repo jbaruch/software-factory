@@ -85,7 +85,7 @@ class NativeRouteTest(unittest.TestCase):
         writers = {provider: {access for access, _ in native.profiles(provider, provider)} & {"write", "write-shell"}
                    for provider in native.PROVIDERS}
         self.assertEqual(writers, {"codex": {"write-shell"}, "claude": {"write", "write-shell"},
-                                   "grok": {"write"}, "agy": {"write"}})
+                                   "grok": set(), "agy": {"write"}})
 
     def test_claude_shell_writer_runs_in_the_closed_sandbox(self):
         profiles = dict(native.profiles("claude", "claude"))
@@ -102,14 +102,13 @@ class NativeRouteTest(unittest.TestCase):
                          {"sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                                       "allowUnsandboxedCommands": False}})
 
-    def test_grok_file_writer_denies_the_shell(self):
-        write = dict(native.profiles("grok", "grok"))["write"]
-        self.assertEqual(write[write.index("--sandbox") + 1], "workspace")
-        self.assertEqual(write[write.index("--deny") + 1], "Bash")
+    def test_grok_reader_denies_mcp_tools(self):
+        read = dict(native.profiles("grok", "grok"))["read"]
+        self.assertEqual(read[read.index("--deny") + 1], "mcp__*")
 
     def test_providers_without_names_only_those_missing_the_access(self):
         self.assertEqual(native.providers_without("write-shell"), ["grok", "agy"])
-        self.assertEqual(native.providers_without("write"), ["codex"])
+        self.assertEqual(native.providers_without("write"), ["codex", "grok"])
 
     def test_codex_offers_its_actual_shell_based_profiles(self):
         profiles = dict(native.profiles("codex", "codex"))
