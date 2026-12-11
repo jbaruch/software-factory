@@ -342,6 +342,9 @@ def worker_brief(worker):
             f"Use only the native {tools} tools. Do not use Bash, shell, or Git. "
             "If a required tool is denied, report the blocker and any changes already made."
         )
+    elif worker["access"] == "read-shell":
+        sections.append("You may run shell commands and checks. Do not edit tracked files, commit, push, or change "
+                        "GitHub state. Report findings only.")
     return "\n\n".join(sections)
 
 

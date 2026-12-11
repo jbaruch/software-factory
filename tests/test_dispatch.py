@@ -277,9 +277,15 @@ class DispatchTest(unittest.TestCase):
         for role, instructions in dispatch.ROLE_BRIEFS.items():
             with self.subTest(role=role):
                 prompt = dispatch.worker_brief({
-                    "role": role, "description": "One specific result.", "access": "read-shell",
+                    "role": role, "description": "One specific result.", "access": "write-shell",
                 })
                 self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\nOne specific result.")
+
+    def test_shell_reviewer_may_run_checks_but_not_change_state(self):
+        prompt = dispatch.worker_brief({"role": "code-review", "description": "Review the diff.", "access": "read-shell"})
+        self.assertTrue(prompt.endswith(
+            "Review the diff.\n\nYou may run shell commands and checks. Do not edit tracked files, commit, push, "
+            "or change GitHub state. Report findings only."))
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")
