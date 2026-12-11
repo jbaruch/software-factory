@@ -20,12 +20,12 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 if __package__:
     from . import pr_planning
-    from .native_routes import discover
+    from .native_routes import discover, providers_without
     from .quota_samples import add_measured_burn
     from .specialists import ROLE_BRIEFS, role_choices
 else:
     import pr_planning
-    from native_routes import discover
+    from native_routes import discover, providers_without
     from quota_samples import add_measured_burn
     from specialists import ROLE_BRIEFS, role_choices
 
@@ -365,6 +365,8 @@ def dispatch(batch, session, quota_path=None):
         if not eligible:
             reason = ("Native quota is exhausted or the reading passed its reset. Refresh before using those subscriptions."
                       if matching else f"No verified {worker['access']} launch profile for this assignment")
+            if missing := providers_without(worker["access"]):
+                reason += f" No {worker['access']} profile exists for {', '.join(missing)}."
             yield {"id": name, "status": "not_sure", "reason": reason, "eligible_routes": eligible}
             continue
         role, choice, preference, reason = worker.get("role"), None, None, problem

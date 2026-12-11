@@ -81,6 +81,32 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(pools["gemini"]["windows"][0]["remaining_pct"], 97.28)
         self.assertEqual(set(dict(native.profiles("agy", "agy"))), {"read", "write"})
 
+    def test_every_editing_provider_offers_a_writer(self):
+        writers = {provider: {access for access, _ in native.profiles(provider, provider)} & {"write", "write-shell"}
+                   for provider in native.PROVIDERS}
+        self.assertEqual(writers, {"codex": {"write-shell"}, "claude": {"write", "write-shell"},
+                                   "grok": {"write"}, "agy": {"write"}})
+
+    def test_claude_shell_writer_runs_in_the_closed_sandbox(self):
+        profiles = dict(native.profiles("claude", "claude"))
+        self.assertIn("Read,Glob,Grep", profiles["read"])
+        self.assertIn("Read,Glob,Grep,Edit,Write", profiles["write"])
+        self.assertNotIn("--settings", profiles["write"])
+        shell = profiles["write-shell"]
+        self.assertIn("Read,Glob,Grep,Edit,Write,Bash", shell)
+        self.assertEqual(json.loads(shell[shell.index("--settings") + 1]),
+                         {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True,
+                                      "allowUnsandboxedCommands": False}})
+
+    def test_grok_file_writer_denies_the_shell(self):
+        write = dict(native.profiles("grok", "grok"))["write"]
+        self.assertEqual(write[write.index("--sandbox") + 1], "workspace")
+        self.assertEqual(write[write.index("--deny") + 1], "Bash")
+
+    def test_providers_without_names_only_those_missing_the_access(self):
+        self.assertEqual(native.providers_without("write-shell"), ["grok", "agy"])
+        self.assertEqual(native.providers_without("write"), ["codex"])
+
     def test_codex_offers_its_actual_shell_based_profiles(self):
         profiles = dict(native.profiles("codex", "codex"))
         self.assertEqual(set(profiles), {"read-shell", "write-shell"})
