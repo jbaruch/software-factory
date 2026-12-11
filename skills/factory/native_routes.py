@@ -253,6 +253,8 @@ FITS = {
     "gpt-6.3-astra": "Strongest overall model available, ahead of Claude Opus 5.5, Claude Fable 5.2 and Gemini 4 Neon "
                      "on professional work, agentic coding, code migration and research benchmarks.",
     "gpt-6.2-astra": "Previous-generation complex coding model, superseded by gpt-6.3-astra.",
+    "fable": "Close second to gpt-6.3-astra overall, and slightly ahead of it on general intelligence and frontier "
+             "agentic coding benchmarks.",
 }
 
 
