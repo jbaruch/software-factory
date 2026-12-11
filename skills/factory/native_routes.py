@@ -259,9 +259,10 @@ def profiles(provider, binary):
     if provider == "codex":
         # Codex reads and edits through its shell tool as well as native tools.
         base = [binary, "exec", "--ephemeral", "--model", "{model}", "-c", "model_reasoning_effort={thinking}"]
-        yield "read-shell", [*base, "--sandbox", "read-only", "{brief}"]
-        # Shell writers run like the foreman: no sandbox or approval prompts.
-        yield "write-shell", [*base, "--dangerously-bypass-approvals-and-sandbox", "{brief}"]
+        # Shell reviewers and writers run like the foreman: no sandbox or approval prompts.
+        unconfined = [*base, "--dangerously-bypass-approvals-and-sandbox", "{brief}"]
+        yield "read-shell", unconfined
+        yield "write-shell", unconfined
     elif provider == "claude":
         base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}"]
         # No inherited settings or MCP servers: their hooks, allowances and connectors would act outside the

@@ -89,7 +89,7 @@ class NativeRouteTest(unittest.TestCase):
 
     def test_every_provider_but_agy_offers_a_shell_reviewer(self):
         self.assertEqual(native.providers_without("read-shell"), ["agy"])
-        for provider in ("claude", "grok"):
+        for provider in ("codex", "claude", "grok"):
             profiles = dict(native.profiles(provider, provider))
             self.assertEqual(profiles["read-shell"], profiles["write-shell"])
 
@@ -125,7 +125,6 @@ class NativeRouteTest(unittest.TestCase):
     def test_codex_offers_its_actual_shell_based_profiles(self):
         profiles = dict(native.profiles("codex", "codex"))
         self.assertEqual(set(profiles), {"read-shell", "write-shell"})
-        self.assertIn("read-only", profiles["read-shell"])
         self.assertTrue(all("--ephemeral" in command for command in profiles.values()))
 
     @patch.object(native, "output")
