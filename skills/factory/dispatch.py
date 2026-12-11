@@ -12,6 +12,7 @@ from http.client import HTTPException
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -164,6 +165,8 @@ def validate_workers(workers):
         ):
             raise ValueError("Supply the worker ID, description, and checkout")
         name = worker["id"]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+            raise ValueError("Use only letters, digits, dots, hyphens and underscores in the worker ID")
         if name in known:
             raise ValueError("Use a unique ID for each worker")
         known.add(name)
@@ -348,6 +351,29 @@ def worker_brief(worker):
     return "\n\n".join(sections)
 
 
+# The pane closes when the worker exits, so its output and exit status must outlive it.
+RECORD = 'log=$1; exit_file=$2; shift 2; /usr/bin/script -q -F "$log" "$@"; rc=$?; echo "$rc" > "$exit_file"; exit "$rc"'
+
+
+def worker_record(cwd, name):
+    """Return unused log and exit-status paths for a worker attempt in its checkout's ignored input folder."""
+    folder = Path(cwd) / ".factory-input"
+    folder.mkdir(exist_ok=True)
+    (folder / ".gitignore").write_text("*\n")
+    attempt = 1
+    while True:
+        log, exit_file = folder / f"{name}-{attempt}.log", folder / f"{name}-{attempt}.exit"
+        try:
+            # Creating the log reserves the attempt against an overlapping dispatch.
+            log.touch(exist_ok=False)
+        except FileExistsError:
+            attempt += 1
+            continue
+        if not exit_file.exists():
+            return log, exit_file
+        attempt += 1
+
+
 def dispatch(batch, session, quota_path=None):
     pools, resets, routes, workers = prepare(batch)
     if quota_path is not None:
@@ -397,11 +423,18 @@ def dispatch(batch, session, quota_path=None):
             for part in route["argv"]
         ]
         title = f"{route['provider']}/{route['model']} {route['thinking']} · {role} · {name}"
+        try:
+            log, exit_file = worker_record(worker["cwd"], name)
+        except OSError as exc:
+            yield {"id": name, "status": "invalid_input",
+                   "reason": f"Cannot write the worker log in {worker['cwd']}: {exc.strerror}"}
+            continue
         launch = ["rex", "window", "new", "-s", session, "-c", worker["cwd"], "--shell=none",
-                  "--focus=false", "--keep-open", "--json", title, "--", *command]
+                  "--focus=false", "--json", title, "--",
+                  "/bin/sh", "-c", RECORD, "factory-worker", str(log), str(exit_file), *command]
         result = {"id": name, "role": role, "route": choice,
                   "selector": JEV_MODEL, "probability": preference,
-                  "eligible_routes": eligible,
+                  "eligible_routes": eligible, "log": str(log), "exit_file": str(exit_file),
                   **{field: route[field] for field in ROUTE_FIELDS}}
         # A failed creation response may still have opened a pane.
         assigned[pools[route["pool"]].get("shared_pool", route["pool"])] += 1
@@ -443,7 +476,12 @@ def host_batch(request, session):
     }
 
 
-def observe_worker(session, block):
+def observe_worker(session, block, exit_file=None):
+    if exit_file is not None:
+        try:
+            return {"state": "terminal", "exit_code": int(Path(exit_file).read_text())}
+        except (OSError, ValueError):
+            pass
     env = {name: value for name, value in os.environ.items() if name != "TYPESAFE_API_KEY"}
     try:
         response = subprocess.run(
@@ -507,7 +545,7 @@ def main(jev_unavailable: str | None = None) -> int:
         quota_path = Path.home() / ".local/state/software-factory/quota-samples-v1.sqlite3"
         for item in dispatch(host_batch(request, session), session, quota_path):
             if item["status"] == "pane_opened":
-                item["process"] = observe_worker(session, item["rex"]["block_ids"][0])
+                item["process"] = observe_worker(session, item["rex"]["block_ids"][0], item["exit_file"])
             print(json.dumps(item), flush=True)
             if item["status"] == "invalid_input":
                 result_code = 2

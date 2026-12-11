@@ -30,7 +30,6 @@ Process steps in order. Do not skip ahead.
 - Create every worker worktree under `~/.worktrees`, never in a plan, scratch, or temporary directory.
 - Never lock a task worktree.
 - Write worker input files under `.factory-input/` in the worker's checkout.
-- Add `/.factory-input/` once to `info/exclude` under `git rev-parse --git-common-dir`.
 - Tell each worker to stop every process it starts before reporting.
 - Assign required checks and Git steps the writer cannot run to the foreman before launch.
 - Give each worker the exact brief, readable inputs, and tools the assignment needs.
@@ -54,23 +53,21 @@ On Mini, run disposable builds and checks through `/usr/local/libexec/mini-job r
 
 For work that needs a warm cache, use a repo-owned cache and record its owner and cleanup method in the task. Do not leave unowned cache directories in `/private/tmp`.
 
-Use native runs that exit after reporting. If the pane holds the only copy of the result, launch with Rex `--keep-open` and keep its pane or unique session reference in the existing task. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
+Use native runs that exit after reporting. The selector saves each worker's output to its `log` and its exit status to its `exit_file`, and the worker's window closes when it exits. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
 - Find owned worker panes from their saved Rex references, not their labels.
-- If the exit is unclear, use `rex block call process -s "$session" -b "$block"` to confirm a recorded exit with no live child or foreground process.
+- Read the exit status from the worker's `exit_file` when its window is gone or the wait is unclear.
 - Collect immediate exits.
-- Read the terminal result once.
+- Read the worker's result once from its `log`.
+- Treat a `write-shell` writer that exits without a new commit or a reported blocker in its `log` as a failed launch. Dispatch it again.
 - Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
 - Stop any process still running from the worker's checkout or temporary directory.
 - Remove a reader's worktree with `git worktree remove` once its result is saved.
-- Capture only for missing evidence or failure.
-- Close each settled worker window once its result is saved.
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.
 - Verify the expected result with repository checks.
 - Count a writer result done only after an independent reviewer launched through the selector reports on its exact commit.
 - A diff-only PR bot is not independent review.
-- Record the reviewer's assignment ID next to the writer's.
 
 - A `write-shell` writer runs without a sandbox or approval prompts, like the foreman. Have it run the required checks, host-capacity command, `gh` and Git steps itself.
 - On the first denial of a required check or Git step, have the writer hand off its patch, denied command, and unfinished steps.
@@ -82,4 +79,4 @@ When ready work can fill an open seat, return immediately to Step 1. When the ta
 
 ## Step 3 — Close out
 
-Before any merge, name the independent review result on the exact commit being merged. The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, retire the task's own worktree and then its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.
+The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, retire the task's own worktree and then its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.
