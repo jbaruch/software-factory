@@ -21,8 +21,10 @@ class PackageTest(unittest.TestCase):
             for path in (skill / "SKILL.md", reference, skill / "dispatch.py",
                          skill / "native_routes.py", skill / "quota_samples.py",
                          skill / "specialists.py", skill / "references/specialists.md",
-                         skill / "pr_planning.py", skill / "references/pr-planning.md"):
+                         skill / "pr_planning.py", skill / "references/pr-planning.md",
+                         skill / "references/model-ledger.md"):
                 path.write_bytes((ROOT / path.relative_to(root)).read_bytes())
+            check(root)
             (skill / "launcher.py").touch()
             with self.assertRaisesRegex(ValueError, "only its instructions"):
                 check(root)
