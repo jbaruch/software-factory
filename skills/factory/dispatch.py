@@ -367,6 +367,8 @@ def dispatch(batch, session, quota_path=None):
                       if matching else f"No verified {worker['access']} launch profile for this assignment.")
             if missing := providers_without(worker["access"]):
                 reason += f" No {worker['access']} profile exists for {', '.join(missing)}."
+            if unavailable := batch.get("unavailable"):
+                reason += " Unavailable now: " + "; ".join(f"{p}: {why}" for p, why in unavailable.items()) + "."
             yield {"id": name, "status": "not_sure", "reason": reason, "eligible_routes": eligible}
             continue
         role, choice, preference, reason = worker.get("role"), None, None, problem
@@ -434,6 +436,7 @@ def host_batch(request, session):
         "subscriptions": subscriptions,
         "routes": routes,
         "workers": [{**worker, "routes": list(routes)} for worker in workers],
+        "unavailable": unavailable,
     }
 
 

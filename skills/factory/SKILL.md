@@ -68,8 +68,8 @@ Use native runs that exit after reporting. If the pane holds the only copy of th
 - Treat an exit, including `0`, as a result to collect, not acceptance.
 - Verify the expected result with repository checks and independent review.
 
-- On the first sandbox denial of a required check or Git step, have the writer hand off its patch, denied command, and unfinished steps.
-- Keep the writer sandbox unchanged.
+- A `write-shell` writer runs without a sandbox or approval prompts, like the foreman. Have it run the required checks, host-capacity command, `gh` and Git steps itself.
+- On the first denial of a required check or Git step, have the writer hand off its patch, denied command, and unfinished steps.
 - Have the foreman complete only the unfinished steps on the same candidate with the repository’s required checks and Git hooks.
 
 If hook setup blocks a finished writer's commit, preserve the diff, fix the setup, and retry only `git commit` with hooks enabled.
