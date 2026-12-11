@@ -53,8 +53,8 @@ class NativeRouteTest(unittest.TestCase):
             json.dumps({"window_id": "owned", "block_ids": ["block"]}),
             "Do you trust the contents of this directory?", "",
         ]
-        with self.assertRaisesRegex(native.Unavailable, "existing trusted"):
-            native.usage_panel("grok", "grok", "/", {}, "test", native.grok_reading)
+        with self.assertRaisesRegex(native.Unavailable, "^/wt is not trusted; set FACTORY_PROBE_CWD to a trusted"):
+            native.usage_panel("grok", "grok", "/wt", {}, "test", native.grok_reading)
         self.assertEqual(
             [call.args[0][:3] for call in output.call_args_list],
             [["rex", "window", "new"], ["rex", "capture", "-s"], ["rex", "window", "close"]],
