@@ -17,3 +17,11 @@ Enable `sharedSkills: true` for Antigravity foremen. Grok reads the shared tree 
 Use the current skill for all new assignments. Remove legacy skill entries from new-session discovery after the current skill is available.
 
 This package ships no runtime or hooks. Keep the original runtime and state for existing legacy assignments and owner-bound cleanup. Use the installed owner entrypoint to collect old work or release an owned checkout. Preserve unique edits and original receipts. Confirm removal before cleaning its branch. Leave pinned maintenance jobs on their existing runtime until their owner verifies a replacement. Do not install or activate legacy Factory for new work.
+
+## Working on Software Factory
+
+Read `docs/design.md` before changing the Factory skill. Keep model selection and subscription balancing in the skill and agent operations in Rex.
+
+Run `python3 -m unittest discover -s tests -v`, `python3 scripts/check_design.py` and `acr validate . --json` for relevant changes. Tests must not contact providers or manipulate live Rex sessions. Package validation does not establish live quota or judgment quality.
+
+Agents working here follow `jbaruch/coding-policy`, declared in `agents.yaml` for Claude Code, Codex and Cursor. `AGENTS.md`, `CLAUDE.md` and the agents' skill and hook directories are generated and gitignored. In a fresh checkout or worktree, run `acr install`, then `acr realize`.
