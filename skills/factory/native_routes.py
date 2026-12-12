@@ -295,11 +295,13 @@ def profiles(provider, binary):
         # Codex reads and edits through its shell tool as well as native tools.
         base = [binary, "exec", "--ephemeral", "--model", "{model}", "-c", "model_reasoning_effort={thinking}"]
         # Shell reviewers and writers run like the foreman: no sandbox or approval prompts.
-        unconfined = [*base, "--dangerously-bypass-approvals-and-sandbox", "{brief}"]
+        # "-" reads the brief from stdin, keeping it out of the process command line.
+        unconfined = [*base, "--dangerously-bypass-approvals-and-sandbox", "-"]
         yield "read-shell", unconfined
         yield "write-shell", unconfined
     elif provider == "claude":
-        base = [binary, "-p", "{brief}", "--model", "{model}", "--effort", "{thinking}"]
+        # Print mode reads the brief from stdin when no prompt argument is given.
+        base = [binary, "-p", "--model", "{model}", "--effort", "{thinking}"]
         # No inherited settings or MCP servers: their hooks, allowances and connectors would act outside the
         # file-only tool lists.
         isolated = [*base, "--strict-mcp-config", "--setting-sources", ""]
@@ -312,14 +314,15 @@ def profiles(provider, binary):
         base = [binary, "--model", "{model}", "--reasoning-effort", "{thinking}"]
         # Grok reaches MCP servers through its use_tool meta-tool unless they are denied.
         yield "read", [*base, "--permission-mode", "dontAsk", "--deny", "mcp__*", "--disable-web-search",
-                       "--no-subagents", "-p", "{brief}"]
-        unconfined = [*base, "--permission-mode", "bypassPermissions", "--sandbox", "disabled", "-p", "{brief}"]
+                       "--no-subagents", "-p"]
+        unconfined = [*base, "--permission-mode", "bypassPermissions", "--sandbox", "disabled", "-p"]
         yield "read-shell", unconfined
         yield "write-shell", unconfined
     elif provider == "agy":
         base = [binary, "--model", "{model}", "--effort", "{thinking}", "--sandbox",
                 "--settings", '{"useG1Credits":false}',
                 "--print-timeout", "180s", "--output-format", "json"]
+        # Antigravity has no verified stdin prompt, so its brief stays an argument.
         yield "read", [*base, "-p", "{brief}"]
         yield "write", [*base, "--mode", "accept-edits", "-p", "{brief}"]
 

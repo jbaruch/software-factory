@@ -168,6 +168,10 @@ class DispatchTest(unittest.TestCase):
             "/bin/sh", "-c", dispatch.RECORD, "factory-worker",
         ])
         self.assertEqual(first.args[0][16:18], [results[0]["log"], results[0]["exit_file"]])
+        # These fixture routes pass {brief} as an argument, so stdin is left alone.
+        self.assertEqual(first.args[0][18], "")
+        brief_file = Path(results[0]["log"]).with_suffix(".brief")
+        self.assertTrue(brief_file.read_text().startswith("Role: QA reader"))
         self.assertEqual(Path(results[0]["log"]).parent, Path(ROOT, ".factory-input"))
         self.assertEqual(first.args[0][-6:], [
             "--ephemeral", "--model", "sample-small", "-c", "model_reasoning_effort=low",
@@ -280,8 +284,8 @@ class DispatchTest(unittest.TestCase):
 
     def test_each_attempt_gets_its_own_log_in_a_folder_git_ignores(self):
         root = Path(self.enterContext(TemporaryDirectory()))
-        log, exit_file = dispatch.worker_record(root, "fix-1")
-        self.assertEqual((log.name, exit_file.name), ("fix-1-1.log", "fix-1-1.exit"))
+        log, exit_file, brief = dispatch.worker_record(root, "fix-1")
+        self.assertEqual((log.name, exit_file.name, brief.name), ("fix-1-1.log", "fix-1-1.exit", "fix-1-1.brief"))
         self.assertEqual((root / ".factory-input" / ".gitignore").read_text(), "*\n")
         self.assertTrue(log.exists())
         self.assertEqual(dispatch.worker_record(root, "fix-1")[0].name, "fix-1-2.log")
@@ -299,13 +303,19 @@ class DispatchTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "the recorder uses macOS script(1)")
     def test_recorder_keeps_output_and_exit_status_after_the_command_ends(self):
         root = Path(self.enterContext(TemporaryDirectory()))
-        log, exit_file = root / "w.log", root / "w.exit"
+        log, exit_file, brief = root / "w.log", root / "w.exit", root / "w.brief"
+        brief.write_text("worker-result\n")
         done = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file),
-                               "/bin/sh", "-c", "echo worker-result; exit 3"], stdin=subprocess.DEVNULL,
+                               str(brief), "/bin/sh", "-c", "cat; exit 3"], stdin=subprocess.DEVNULL,
                               capture_output=True, check=False)
         self.assertEqual(done.returncode, 3)
         self.assertEqual(exit_file.read_text(), "3\n")
         self.assertIn("worker-result", log.read_text())
+        argv_route = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file), "",
+                                     "/bin/sh", "-c", "echo from-argv; exit 4"], stdin=subprocess.DEVNULL,
+                                    capture_output=True, check=False)
+        self.assertEqual(argv_route.returncode, 4)
+        self.assertIn("from-argv", log.read_text())
 
     def test_each_role_receives_its_own_instructions_without_other_roles(self):
         self.assertEqual(len(dispatch.ROLE_BRIEFS), 24)
@@ -315,13 +325,15 @@ class DispatchTest(unittest.TestCase):
                 prompt = dispatch.worker_brief({
                     "role": role, "description": "One specific result.", "access": "write-shell",
                 })
-                self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\nOne specific result.")
+                self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\nOne specific result.\n\n"
+                                         f"{dispatch.STOP_BY_PID}")
 
     def test_shell_reviewer_may_run_checks_but_not_change_state(self):
         prompt = dispatch.worker_brief({"role": "code-review", "description": "Review the diff.", "access": "read-shell"})
         self.assertTrue(prompt.endswith(
             "Review the diff.\n\nYou may run shell commands and checks. Do not edit tracked files, commit, push, "
-            "or change GitHub state. Report findings only."))
+            f"or change GitHub state. Report findings only.\n\n{dispatch.STOP_BY_PID}"))
+        self.assertIn("Never use pkill, killall", dispatch.STOP_BY_PID)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "build_opener")

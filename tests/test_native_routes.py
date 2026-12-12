@@ -87,6 +87,14 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(writers, {"codex": {"write-shell"}, "claude": {"write", "write-shell"},
                                    "grok": {"write-shell"}, "agy": {"write"}})
 
+    def test_only_antigravity_puts_the_brief_on_the_command_line(self):
+        for provider in native.PROVIDERS:
+            for access, command in native.profiles(provider, provider):
+                with self.subTest(provider=provider, access=access):
+                    self.assertEqual("{brief}" in command, provider == "agy")
+        codex = dict(native.profiles("codex", "codex"))["write-shell"]
+        self.assertEqual(codex[-1], "-")
+
     def test_every_provider_but_agy_offers_a_shell_reviewer(self):
         self.assertEqual(native.providers_without("read-shell"), ["agy"])
         for provider in ("codex", "claude", "grok"):
