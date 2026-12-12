@@ -77,8 +77,10 @@ def setUpModule():
 # Wait until the backgrounded nohup has become sleep: until then a closing terminal's SIGHUP can still end it, which
 # would leave nothing behind for the watcher to find.
 LEAVE_SLEEP = ("nohup sleep 120 >/dev/null 2>&1 & leftover=$!; tries=0; "
-               "until [ \"$(ps -o comm= -p \"$leftover\")\" = sleep ]; do "
-               "kill -0 \"$leftover\" || { echo 'the leftover exited before it became sleep' >&2; exit 97; }; "
+               "while :; do "
+               "if name=$(ps -o comm= -p \"$leftover\"); then [ \"$name\" = sleep ] && break; "
+               "elif kill -0 \"$leftover\"; then echo \"ps could not read the leftover $leftover\" >&2; exit 96; "
+               "else echo 'the leftover exited before it became sleep' >&2; exit 97; fi; "
                "tries=$((tries + 1)); "
                "[ \"$tries\" -lt 100 ] || { echo 'the leftover did not become sleep within 5 s' >&2; exit 98; }; "
                "sleep 0.05; done; ")
