@@ -85,6 +85,38 @@ class ReapTest(unittest.TestCase):
         self.assertFalse(alive(stubborn))
         self.assertEqual(len((folder / "survivors").read_text().splitlines()), 2)
 
+    def test_status_is_published_even_when_reaping_fails(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        exit_file = folder / "w.exit"
+        Path(f"{exit_file}.staged").write_text("0\n")
+        with patch.object(reap, "tagged", side_effect=subprocess.CalledProcessError(1, "ps")):
+            self.assertEqual(reap.settle("x-1-1-dddd", folder / "survivors", None, exit_file), 1)
+        self.assertEqual(exit_file.read_text(), "0\n")
+        self.assertIn("reaping failed: CalledProcessError", (folder / "survivors").read_text())
+
+    def test_a_child_started_during_teardown_is_stopped_too(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        spawner = ("import pathlib, signal, subprocess, sys, time\n"
+                   "def respawn(*_):\n"
+                   "    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],"
+                   " start_new_session=True)\n"
+                   "    pathlib.Path(sys.argv[1], 'late').write_text(str(child.pid))\n"
+                   "    sys.exit(0)\n"
+                   "signal.signal(signal.SIGTERM, respawn)\n"
+                   "pathlib.Path(sys.argv[1], 'ready').write_text('ready')\n"
+                   "time.sleep(120)\n")
+        parent = subprocess.Popen([sys.executable, "-c", spawner, str(folder)],
+                                  env={**os.environ, "FACTORY_WORKER": "late-1-1-eeee"}, start_new_session=True)
+        self.addCleanup(parent.kill)
+        deadline = time.monotonic() + 10
+        while not (folder / "ready").exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.assertEqual(reap.reap("late-1-1-eeee", folder / "survivors", grace=2), 0)
+        late = int((folder / "late").read_text())
+        self.assertFalse(alive(late))
+        self.assertIn(str(late), (folder / "survivors").read_text())
+
     def test_watcher_publishes_the_staged_status_after_reaping(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])

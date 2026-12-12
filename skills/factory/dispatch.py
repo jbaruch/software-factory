@@ -365,7 +365,11 @@ def worker_brief(worker):
 # outlives a closed window, then stops whatever the worker left and publishes the exit status last.
 RECORD = ('log=$1; exit_file=$2; brief=$3; marker=$4; survivors=$5; python=$6; reaper=$7; shift 7; '
           'group="${exit_file%.exit}.pgid"; '
-          '"$python" -I "$reaper" $$ "$marker" "$survivors" "$group" "$exit_file" </dev/null >/dev/null 2>&1 & '
+          # The watcher starts with SIGHUP ignored and reports ready after leaving the window's session, so
+          # even an instant worker exit or window close cannot stop it.
+          '(trap "" HUP; exec "$python" -I "$reaper" $$ "$marker" "$survivors" "$group" "$exit_file") '
+          '</dev/null >/dev/null 2>&1 & '
+          'i=0; while [ ! -e "$exit_file.watching" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done; '
           # script(1) makes the worker a session and group leader, so its PID is the group every
           # descendant keeps unless it detaches.
           'FACTORY_WORKER=$marker /usr/bin/script -q -F "$log" /bin/sh -c '
@@ -520,7 +524,8 @@ def observe_worker(session, block, exit_file=None):
             if isinstance(process, dict) and type(process.get("pid")) is int and process["pid"] > 0:
                 return {"state": "running", "pid": process["pid"]}
         exit_info = view.get("last_exit")
-        if isinstance(exit_info, dict) and type(exit_info.get("exit_code")) is int:
+        # With an exit file pending, the launcher has exited but its watcher is still stopping leftovers.
+        if exit_file is None and isinstance(exit_info, dict) and type(exit_info.get("exit_code")) is int:
             return {"state": "terminal", "exit_code": exit_info["exit_code"]}
     except (OSError, subprocess.SubprocessError, ValueError):
         return {"state": "unverified"}

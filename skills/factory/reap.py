@@ -14,6 +14,7 @@ survivor is gone, 1 if one outlived SIGKILL, 2 on a usage error. Matches only th
 never a name or pattern.
 """
 
+from contextlib import suppress
 import os
 from pathlib import Path
 import signal
@@ -101,42 +102,68 @@ def worker_group(pgid_file):
 
 
 def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
-    pids = tagged(marker, worker_group(pgid_file) if pgid_file else None)
-    rows = describe(pids)
-    stopped_by = {}
-    stop(pids, signal.SIGTERM)
+    group = worker_group(pgid_file) if pgid_file else None
+    seen = {}
     deadline = time.monotonic() + grace
-    remaining = pids
-    while remaining and time.monotonic() < deadline:
+    # Rescan through the grace period: a survivor may start another marked process while it stops.
+    while True:
+        current = {pid for pid in tagged(marker, group) if alive(pid)}
+        new = current - set(seen)
+        if new:
+            seen.update({pid: ("?", "?") for pid in new})
+            seen.update(describe(new))
+            stop(new, signal.SIGTERM)
+        if not current or time.monotonic() >= deadline:
+            break
         time.sleep(0.1)
-        remaining = {pid for pid in remaining if alive(pid)}
-    for pid in pids - remaining:
-        stopped_by[pid] = "TERM"
+    remaining = {pid for pid in tagged(marker, group) if alive(pid)}
+    late = remaining - set(seen)
+    seen.update({pid: ("?", "?") for pid in late})
+    seen.update(describe(late))
     stop(remaining, signal.SIGKILL)
     time.sleep(0.2)
-    for pid in remaining:
-        stopped_by[pid] = "KILL"
-    lines = [f"{pid}\t{rows.get(pid, ('?', '?'))[0]}\t{stopped_by[pid]}\t{rows.get(pid, ('?', '?'))[1]}\n"
-             for pid in sorted(pids)]
+    lines = [f"{pid}\t{seen[pid][0]}\t{'KILL' if pid in remaining else 'TERM'}\t{seen[pid][1]}\n"
+             for pid in sorted(seen)]
     Path(survivors_file).write_text("".join(lines))
     return int(any(alive(pid) for pid in remaining))
 
 
+def publish(path, text):
+    """Write a file so that a reader never sees it half written."""
+    staging = Path(f"{path}.tmp")
+    staging.write_text(text)
+    os.replace(staging, path)
+
+
+def settle(marker, survivors_file, pgid_file, exit_file):
+    """Stop what the worker left, then publish its exit status even if stopping failed."""
+    code = 1
+    try:
+        code = reap(marker, survivors_file, pgid_file)
+    except Exception as failure:  # Outer boundary: the exit status must be published whatever happens here.
+        with suppress(OSError):
+            Path(survivors_file).write_text(f"reaping failed: {type(failure).__name__}: {failure}\n")
+    finally:
+        staged = Path(f"{exit_file}.staged")
+        try:
+            status = staged.read_text()
+            staged.unlink()
+        except OSError:
+            status = "129\n"
+        publish(exit_file, status)
+        with suppress(OSError):
+            Path(f"{exit_file}.watching").unlink()
+    return code
+
+
 def watch(wrapper, marker, survivors_file, pgid_file, exit_file):
-    """Wait for the launcher to exit, stop what the worker left, then publish its exit status."""
+    """Detach from the window, tell the launcher it is safe to start, then settle once the launcher exits."""
     os.setsid()
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    Path(f"{exit_file}.watching").touch()
     while alive(wrapper):
         time.sleep(0.2)
-    code = reap(marker, survivors_file, pgid_file)
-    staged = Path(f"{exit_file}.staged")
-    try:
-        status = staged.read_text()
-        staged.unlink()
-    except OSError:
-        status = "129\n"
-    Path(exit_file).write_text(status)
-    return code
+    return settle(marker, survivors_file, pgid_file, exit_file)
 
 
 def main(argv):
