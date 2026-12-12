@@ -56,12 +56,13 @@ For work that needs a warm cache, use a repo-owned cache and record its owner an
 Use native runs that exit after reporting. The selector saves each worker's output to its `log` and its exit status to its `exit_file`, and the worker's window closes when it exits. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
 - Find owned worker panes from their saved Rex references, not their labels.
-- Read the exit status from the worker's `exit_file` when its window is gone or the wait is unclear.
+- Treat a worker as settled only once its `exit_file` exists, even after `rex wait` returns. Read its exit status there.
 - Collect immediate exits.
 - Read the worker's result once from its `log`.
 - Treat a `write-shell` writer that exits without a new commit or a reported blocker in its `log` as a failed launch. Dispatch it again.
 - Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
-- Stop any process still running from the worker's checkout or temporary directory, by PID. Never use `pkill`, `killall`, or a kill by name or pattern.
+- Read the worker's `survivors` JSON. Report any `processes`, with their commands, to the repository whose tests or tools left them. When `cleanup` is not `ran`, stop that worker's leftovers by PID yourself.
+- Stop any other process still running from the worker's checkout or temporary directory, by PID. Never use `pkill`, `killall`, or a kill by name or pattern.
 - Remove a reader's worktree with `git worktree remove` once its result is saved.
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.

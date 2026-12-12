@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -284,8 +285,9 @@ class DispatchTest(unittest.TestCase):
 
     def test_each_attempt_gets_its_own_log_in_a_folder_git_ignores(self):
         root = Path(self.enterContext(TemporaryDirectory()))
-        log, exit_file, brief = dispatch.worker_record(root, "fix-1")
-        self.assertEqual((log.name, exit_file.name, brief.name), ("fix-1-1.log", "fix-1-1.exit", "fix-1-1.brief"))
+        log, exit_file, brief, survivors = dispatch.worker_record(root, "fix-1")
+        self.assertEqual((log.name, exit_file.name, brief.name, survivors.name),
+                         ("fix-1-1.log", "fix-1-1.exit", "fix-1-1.brief", "fix-1-1.survivors"))
         self.assertEqual((root / ".factory-input" / ".gitignore").read_text(), "*\n")
         self.assertTrue(log.exists())
         self.assertEqual(dispatch.worker_record(root, "fix-1")[0].name, "fix-1-2.log")
@@ -301,20 +303,55 @@ class DispatchTest(unittest.TestCase):
         rex.assert_not_called()
 
     @unittest.skipUnless(sys.platform == "darwin", "the recorder uses macOS script(1)")
+    def test_launcher_publishes_its_own_status_when_no_watcher_starts(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        exit_file = root / "w.exit"
+        done = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(root / "w.log"), str(exit_file),
+                               "", "w-3-abcd", str(root / "w.survivors"), sys.executable, str(root / "missing.py"),
+                               "/bin/sh", "-c", "exit 5"], stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        self.assertEqual(done.returncode, 5)
+        self.assertEqual(exit_file.read_text(), "5\n")
+        self.assertEqual(json.loads((root / "w.survivors").read_text()), {"cleanup": "unavailable", "processes": []})
+
+    @patch.object(dispatch.subprocess, "run")
+    def test_pending_exit_file_outranks_the_rex_exit_status(self, rex):
+        rex.return_value = subprocess.CompletedProcess(["rex"], 0, json.dumps({"last_exit": {"exit_code": 0}}))
+        pending = Path(self.enterContext(TemporaryDirectory())) / "w.exit"
+        self.assertEqual(dispatch.observe_worker("session", "block", pending), {"state": "unverified"})
+        self.assertEqual(dispatch.observe_worker("session", "block"), {"state": "terminal", "exit_code": 0})
+
+    def published(self, exit_file, after=None):
+        """Wait for the detached watcher to reap and publish the exit status."""
+        deadline = time.monotonic() + 30
+        while not exit_file.exists() or (after is not None and exit_file.read_text() == after):
+            self.assertLess(time.monotonic(), deadline, "the watcher never published the exit status")
+            time.sleep(0.1)
+        status = exit_file.read_text()
+        exit_file.unlink()
+        return status
+
+    @unittest.skipUnless(sys.platform == "darwin", "the recorder uses macOS script(1)")
     def test_recorder_keeps_output_and_exit_status_after_the_command_ends(self):
         root = Path(self.enterContext(TemporaryDirectory()))
-        log, exit_file, brief = root / "w.log", root / "w.exit", root / "w.brief"
+        log, exit_file, brief, survivors = root / "w.log", root / "w.exit", root / "w.brief", root / "w.survivors"
         brief.write_text("worker-result\n")
+        tail = [str(survivors), sys.executable, str(dispatch.REAPER)]
         done = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file),
-                               str(brief), "/bin/sh", "-c", "cat; exit 3"], stdin=subprocess.DEVNULL,
+                               str(brief), "w-1-abcd", *tail,
+                               "/bin/sh", "-c", "nohup sleep 120 >/dev/null 2>&1 & cat; exit 3"], stdin=subprocess.DEVNULL,
                               capture_output=True, check=False)
         self.assertEqual(done.returncode, 3)
-        self.assertEqual(exit_file.read_text(), "3\n")
+        self.assertEqual(self.published(exit_file), "3\n")
         self.assertIn("worker-result", log.read_text())
+        # The backgrounded sleep outlived its worker, so the wrapper stopped it and named it.
+        leftover = json.loads(survivors.read_text())["processes"]
+        self.assertEqual(len(leftover), 1)
+        self.assertEqual((leftover[0]["stopped_by"], leftover[0]["command"]), ("TERM", "sleep 120"))
         argv_route = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file), "",
-                                     "/bin/sh", "-c", "echo from-argv; exit 4"], stdin=subprocess.DEVNULL,
-                                    capture_output=True, check=False)
+                                     "w-2-abcd", *tail, "/bin/sh", "-c", "echo from-argv; exit 4"],
+                                    stdin=subprocess.DEVNULL, capture_output=True, check=False)
         self.assertEqual(argv_route.returncode, 4)
+        self.assertEqual(self.published(exit_file), "4\n")
         self.assertIn("from-argv", log.read_text())
 
     def test_each_role_receives_its_own_instructions_without_other_roles(self):
