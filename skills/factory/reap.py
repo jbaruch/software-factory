@@ -7,7 +7,8 @@ worker:
 those whose environment holds FACTORY_WORKER=<marker>, those still in the worker's process group
 (read from the pgid file), and every descendant of either. macOS hides the environment of its own
 /bin binaries, so the group catches those. Sends SIGTERM, waits, then SIGKILLs any still running. Writes one
-tab-separated line per survivor (pid, age, signal that stopped it, command) to the survivors
+tab-separated line per survivor (pid, age, TERM or KILL for the signal that stopped it or ALIVE if it
+survived SIGKILL, command) to the survivors
 file, which stays empty when nothing was left. Last, it writes the exit file: the status the launcher staged
 in <exit-file>.staged, or 129 when the launcher died first, as when the window was closed. Exits 0 once every
 survivor is gone, 1 if one outlived SIGKILL, 2 on a usage error. Matches only the exact marker and group,
@@ -25,10 +26,11 @@ import time
 GRACE_SECONDS = 5
 
 
-def tagged(marker, group=None):
-    """Return the PIDs, other than this one, that carry the worker's marker or group, with their descendants."""
+def tagged(marker, group=None, known=()):
+    """Return the PIDs, other than this one, that carry the worker's marker or group or are already known, with all
+    their descendants."""
     entry = f"FACTORY_WORKER={marker}"
-    found = set()
+    found = set(known)
     proc = Path("/proc")
     if (proc / "self/environ").exists():
         for path in proc.glob("[0-9]*/environ"):
@@ -113,7 +115,7 @@ def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
     # Rescan through the grace period: a survivor may start another marked process while it stops.
     while True:
         # Keep counting processes already found: one found through a parent drops out of the scan once it exits.
-        current = {pid for pid in tagged(marker, group) | set(seen) if alive(pid)}
+        current = {pid for pid in tagged(marker, group, {pid for pid in seen if alive(pid)}) if alive(pid)}
         new = current - set(seen)
         if new:
             seen.update({pid: ("?", "?") for pid in new})
@@ -122,16 +124,18 @@ def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
         if not current or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
-    remaining = {pid for pid in tagged(marker, group) | set(seen) if alive(pid)}
+    remaining = {pid for pid in tagged(marker, group, {pid for pid in seen if alive(pid)}) if alive(pid)}
     late = remaining - set(seen)
     seen.update({pid: ("?", "?") for pid in late})
     seen.update(describe(late))
     stop(remaining, signal.SIGKILL)
     time.sleep(0.2)
-    lines = [f"{pid}\t{seen[pid][0]}\t{'KILL' if pid in remaining else 'TERM'}\t{seen[pid][1]}\n"
-             for pid in sorted(seen)]
+    # ALIVE marks a process that outlived SIGKILL, so the foreman sees that cleanup failed.
+    unstoppable = {pid for pid in remaining if alive(pid)}
+    outcome = {pid: "ALIVE" if pid in unstoppable else "KILL" if pid in remaining else "TERM" for pid in seen}
+    lines = [f"{pid}\t{seen[pid][0]}\t{outcome[pid]}\t{seen[pid][1]}\n" for pid in sorted(seen)]
     Path(survivors_file).write_text("".join(lines))
-    return int(any(alive(pid) for pid in remaining))
+    return int(bool(unstoppable))
 
 
 def publish(path, text):

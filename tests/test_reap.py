@@ -147,6 +147,21 @@ class ReapTest(unittest.TestCase):
         reap.settle("late-2-1-baba", folder / "survivors", None, exit_file)
         self.assertEqual(exit_file.read_text(), "0\n")
 
+    def test_a_process_that_outlives_sigkill_is_reported_alive(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        with patch.object(reap, "tagged", return_value={4242}), \
+                patch.object(reap, "describe", return_value={4242: ("00:01", "stuck")}), \
+                patch.object(reap, "alive", return_value=True), patch.object(reap, "stop"):
+            self.assertEqual(reap.reap("stuck-1-1-cdcd", folder / "survivors", grace=0), 1)
+        self.assertEqual((folder / "survivors").read_text(), "4242\t00:01\tALIVE\tstuck\n")
+
+    def test_children_of_a_found_process_are_found_after_its_parent_exits(self):
+        listing = "10 1 10\n11 10 11\n"
+        with patch.object(reap.subprocess, "run") as run, patch.object(reap, "Path") as path:
+            path.return_value.__truediv__.return_value.exists.return_value = False
+            run.return_value = subprocess.CompletedProcess([], 0, listing)
+            self.assertEqual(reap.tagged("none-1-1-0000", known={10}), {10, 11})
+
     def test_an_empty_staged_status_publishes_129(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         exit_file = folder / "w.exit"
