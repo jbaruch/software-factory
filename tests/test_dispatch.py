@@ -311,6 +311,7 @@ class DispatchTest(unittest.TestCase):
                                "/bin/sh", "-c", "exit 5"], stdin=subprocess.DEVNULL, capture_output=True, check=False)
         self.assertEqual(done.returncode, 5)
         self.assertEqual(exit_file.read_text(), "5\n")
+        self.assertEqual((root / "w.survivors").read_text(), "reaper unavailable: no cleanup ran\n")
 
     @patch.object(dispatch.subprocess, "run")
     def test_pending_exit_file_outranks_the_rex_exit_status(self, rex):
