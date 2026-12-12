@@ -87,6 +87,19 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(writers, {"codex": {"write-shell"}, "claude": {"write", "write-shell"},
                                    "grok": {"write-shell"}, "agy": {"write"}})
 
+    def test_every_claude_launch_turns_off_claude_in_chrome(self):
+        for access, command in native.profiles("claude", "claude"):
+            with self.subTest(access=access):
+                self.assertIn("--no-chrome", command)
+
+    @patch.object(native, "output")
+    def test_quota_pane_passes_provider_flags_to_the_native_cli(self, output):
+        output.side_effect = [json.dumps({"window_id": "owned", "block_ids": ["block"]}),
+                              "Do you trust the contents of this directory?", ""]
+        with self.assertRaises(native.Unavailable):
+            native.usage_panel("claude", "claude", "/", {}, "test", native.claude_reading, native.NO_CHROME)
+        self.assertEqual(output.call_args_list[0].args[0][-2:], ["claude", "--no-chrome"])
+
     def test_only_antigravity_puts_the_brief_on_the_command_line(self):
         for provider in native.PROVIDERS:
             for access, command in native.profiles(provider, provider):

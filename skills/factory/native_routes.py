@@ -47,10 +47,10 @@ def pool(label, windows):
     return {"snapshot": label, "windows": windows}
 
 
-def usage_panel(binary, provider, cwd, env, session, read):
+def usage_panel(binary, provider, cwd, env, session, read, flags=()):
     new = json.loads(output(
         ["rex", "window", "new", "-s", session, "-c", cwd, "--shell=none", "--focus=false",
-         "--keep-open", "--json", f"{provider} native quota", "--", binary], cwd, env,
+         "--keep-open", "--json", f"{provider} native quota", "--", binary, *flags], cwd, env,
     ))
     window_id = new["window_id"]
     try:
@@ -146,12 +146,12 @@ def claude(binary, cwd, env, session):
     if auth.get("authMethod") != "claude.ai" or auth.get("apiProvider") != "firstParty":
         raise Unavailable("not a Claude subscription login")
     with TemporaryDirectory(prefix="factory-claude-catalog-", dir=env.get("MINI_SCRATCH")) as scratch:
-        result = output([binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+        result = output([binary, "-p", *NO_CHROME, "--input-format", "stream-json", "--output-format", "stream-json",
                          "--verbose", "--no-session-persistence"], scratch, env, json.dumps(request) + "\n")
     models = next((row["response"]["response"]["models"] for row in map(json.loads, result.splitlines())
                    if row.get("type") == "control_response"
                    and row["response"].get("request_id") == "catalog"), [])
-    windows = usage_panel(binary, "claude", cwd, env, session, claude_reading)
+    windows = usage_panel(binary, "claude", cwd, env, session, claude_reading, NO_CHROME)
     common = [windows[key] for key in ("Current session", "Current week (all models)") if key in windows]
     pools = {"claude": pool("Native Claude subscription quota", common)}
     found = []
@@ -248,6 +248,8 @@ def codex(binary, cwd, env, _session):
 
 
 PROVIDERS = ("codex", "claude", "grok", "agy")
+# Claude in Chrome, when enabled in the user's settings, opens pages in the shared default browser.
+NO_CHROME = ("--no-chrome",)
 # Jev's description for each native catalog model, ranked from the ledger in references/model-ledger.md.
 # Models not listed keep their native catalog description.
 FITS = {
@@ -301,7 +303,7 @@ def profiles(provider, binary):
         yield "write-shell", unconfined
     elif provider == "claude":
         # Print mode reads the brief from stdin when no prompt argument is given.
-        base = [binary, "-p", "--model", "{model}", "--effort", "{thinking}"]
+        base = [binary, "-p", *NO_CHROME, "--model", "{model}", "--effort", "{thinking}"]
         # No inherited settings or MCP servers: their hooks, allowances and connectors would act outside the
         # file-only tool lists.
         isolated = [*base, "--strict-mcp-config", "--setting-sources", ""]
