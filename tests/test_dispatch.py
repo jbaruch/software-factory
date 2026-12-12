@@ -168,8 +168,9 @@ class DispatchTest(unittest.TestCase):
             "/bin/sh", "-c", dispatch.RECORD, "factory-worker",
         ])
         self.assertEqual(first.args[0][16:18], [results[0]["log"], results[0]["exit_file"]])
-        brief_file = Path(first.args[0][18])
-        self.assertEqual(brief_file, Path(results[0]["log"]).with_suffix(".brief"))
+        # These fixture routes pass {brief} as an argument, so stdin is left alone.
+        self.assertEqual(first.args[0][18], "")
+        brief_file = Path(results[0]["log"]).with_suffix(".brief")
         self.assertTrue(brief_file.read_text().startswith("Role: QA reader"))
         self.assertEqual(Path(results[0]["log"]).parent, Path(ROOT, ".factory-input"))
         self.assertEqual(first.args[0][-6:], [
@@ -310,6 +311,11 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(done.returncode, 3)
         self.assertEqual(exit_file.read_text(), "3\n")
         self.assertIn("worker-result", log.read_text())
+        argv_route = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file), "",
+                                     "/bin/sh", "-c", "echo from-argv; exit 4"], stdin=subprocess.DEVNULL,
+                                    capture_output=True, check=False)
+        self.assertEqual(argv_route.returncode, 4)
+        self.assertIn("from-argv", log.read_text())
 
     def test_each_role_receives_its_own_instructions_without_other_roles(self):
         self.assertEqual(len(dispatch.ROLE_BRIEFS), 24)

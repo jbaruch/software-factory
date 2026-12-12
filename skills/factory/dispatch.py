@@ -357,10 +357,12 @@ def worker_brief(worker):
     return "\n\n".join(sections)
 
 
-# The pane closes when the worker exits, so its output and exit status must outlive it. The brief reaches the
-# worker on stdin, never in a command line that another process's pkill pattern could match.
+# The pane closes when the worker exits, so its output and exit status must outlive it. A brief file reaches the
+# worker on stdin, never in a command line that another process's pkill pattern could match. An empty brief path
+# leaves stdin alone for a route that takes its brief as an argument.
 RECORD = ('log=$1; exit_file=$2; brief=$3; shift 3; '
-          '/usr/bin/script -q -F "$log" /bin/sh -c \'exec "$@" < "$0"\' "$brief" "$@"; '
+          'if [ -n "$brief" ]; then /usr/bin/script -q -F "$log" /bin/sh -c \'exec "$@" < "$0"\' "$brief" "$@"; '
+          'else /usr/bin/script -q -F "$log" "$@"; fi; '
           'rc=$?; echo "$rc" > "$exit_file"; exit "$rc"')
 
 
@@ -441,7 +443,8 @@ def dispatch(batch, session, quota_path=None):
             continue
         launch = ["rex", "window", "new", "-s", session, "-c", worker["cwd"], "--shell=none",
                   "--focus=false", "--json", title, "--",
-                  "/bin/sh", "-c", RECORD, "factory-worker", str(log), str(exit_file), str(brief_file), *command]
+                  "/bin/sh", "-c", RECORD, "factory-worker", str(log), str(exit_file),
+                  "" if "{brief}" in route["argv"] else str(brief_file), *command]
         result = {"id": name, "role": role, "route": choice,
                   "selector": JEV_MODEL, "probability": preference,
                   "eligible_routes": eligible, "log": str(log), "exit_file": str(exit_file),
