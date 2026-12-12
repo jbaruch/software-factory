@@ -26,9 +26,22 @@ import time
 GRACE_SECONDS = 5
 
 
+def processes():
+    """Return this user's processes as (pid, ppid, pgid, running) rows from one listing; zombies are not running."""
+    table = subprocess.run(["ps", "-U", str(os.getuid()), "-o", "pid=,ppid=,pgid=,stat="],
+                           capture_output=True, text=True, check=True).stdout
+    rows = (line.split() for line in table.splitlines())
+    return [(int(pid), int(ppid), int(pgid), not stat.startswith("Z")) for pid, ppid, pgid, stat in
+            (row for row in rows if len(row) == 4)]
+
+
+def living():
+    return {pid for pid, _, _, running in processes() if running}
+
+
 def tagged(marker, group=None, known=()):
-    """Return the PIDs, other than this one, that carry the worker's marker or group or are already known, with all
-    their descendants."""
+    """Return the running PIDs, other than this one, that carry the worker's marker or group or are already known,
+    with all their descendants. One process listing serves every check, however many processes there are."""
     entry = f"FACTORY_WORKER={marker}"
     found = set(known)
     proc = Path("/proc")
@@ -52,18 +65,16 @@ def tagged(marker, group=None, known=()):
             command = commands.get(pid)
             if command is not None and rest.startswith(command) and f" {entry} " in f" {rest[len(command):]} ":
                 found.add(pid)
-    table = subprocess.run(["ps", "-U", str(os.getuid()), "-o", "pid=,ppid=,pgid="],
-                           capture_output=True, text=True, check=True).stdout
-    rows = [tuple(map(int, line.split())) for line in table.splitlines() if len(line.split()) == 3]
+    rows = processes()
     if group and group > 1:
-        found |= {pid for pid, _, pgid in rows if pgid == group}
+        found |= {pid for pid, _, pgid, _ in rows if pgid == group}
     while True:
-        more = {pid for pid, ppid, _ in rows if ppid in found and pid not in found}
+        more = {pid for pid, ppid, _, _ in rows if ppid in found and pid not in found}
         if not more:
             break
         found |= more
-    found -= {os.getpid(), 1}
-    return found
+    running = {pid for pid, _, _, live in rows if live}
+    return (found & running) - {os.getpid(), 1}
 
 
 def describe(pids):
@@ -115,7 +126,7 @@ def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
     # Rescan through the grace period: a survivor may start another marked process while it stops.
     while True:
         # Keep counting processes already found: one found through a parent drops out of the scan once it exits.
-        current = {pid for pid in tagged(marker, group, {pid for pid in seen if alive(pid)}) if alive(pid)}
+        current = tagged(marker, group, seen)
         new = current - set(seen)
         if new:
             seen.update({pid: ("?", "?") for pid in new})
@@ -124,14 +135,14 @@ def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
         if not current or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
-    remaining = {pid for pid in tagged(marker, group, {pid for pid in seen if alive(pid)}) if alive(pid)}
+    remaining = tagged(marker, group, seen)
     late = remaining - set(seen)
     seen.update({pid: ("?", "?") for pid in late})
     seen.update(describe(late))
     stop(remaining, signal.SIGKILL)
     time.sleep(0.2)
     # ALIVE marks a process that outlived SIGKILL, so the foreman sees that cleanup failed.
-    unstoppable = {pid for pid in remaining if alive(pid)}
+    unstoppable = remaining & living()
     outcome = {pid: "ALIVE" if pid in unstoppable else "KILL" if pid in remaining else "TERM" for pid in seen}
     lines = [f"{pid}\t{seen[pid][0]}\t{outcome[pid]}\t{seen[pid][1]}\n" for pid in sorted(seen)]
     Path(survivors_file).write_text("".join(lines))

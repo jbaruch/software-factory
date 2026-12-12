@@ -151,12 +151,12 @@ class ReapTest(unittest.TestCase):
         folder = Path(self.enterContext(TemporaryDirectory()))
         with patch.object(reap, "tagged", return_value={4242}), \
                 patch.object(reap, "describe", return_value={4242: ("00:01", "stuck")}), \
-                patch.object(reap, "alive", return_value=True), patch.object(reap, "stop"):
+                patch.object(reap, "living", return_value={4242}), patch.object(reap, "stop"):
             self.assertEqual(reap.reap("stuck-1-1-cdcd", folder / "survivors", grace=0), 1)
         self.assertEqual((folder / "survivors").read_text(), "4242\t00:01\tALIVE\tstuck\n")
 
     def test_children_of_a_found_process_are_found_after_its_parent_exits(self):
-        listing = "10 1 10\n11 10 11\n"
+        listing = "10 1 10 S\n11 10 11 S\n12 11 11 Z\n"
         with patch.object(reap.subprocess, "run") as run, patch.object(reap, "Path") as path:
             path.return_value.__truediv__.return_value.exists.return_value = False
             run.return_value = subprocess.CompletedProcess([], 0, listing)
