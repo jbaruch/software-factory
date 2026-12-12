@@ -22,7 +22,7 @@ class PackageTest(unittest.TestCase):
                          skill / "native_routes.py", skill / "quota_samples.py",
                          skill / "specialists.py", skill / "references/specialists.md",
                          skill / "pr_planning.py", skill / "references/pr-planning.md",
-                         skill / "references/model-ledger.md"):
+                         skill / "references/model-ledger.md", skill / "reap.py"):
                 path.write_bytes((ROOT / path.relative_to(root)).read_bytes())
             check(root)
             (skill / "launcher.py").touch()

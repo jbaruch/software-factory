@@ -14,6 +14,7 @@ import math
 import os
 import re
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 from urllib.error import HTTPError
@@ -359,15 +360,24 @@ def worker_brief(worker):
 
 # The pane closes when the worker exits, so its output and exit status must outlive it. A brief file reaches the
 # worker on stdin, never in a command line that another process's pkill pattern could match. An empty brief path
-# leaves stdin alone for a route that takes its brief as an argument.
-RECORD = ('log=$1; exit_file=$2; brief=$3; shift 3; '
-          'if [ -n "$brief" ]; then /usr/bin/script -q -F "$log" /bin/sh -c \'exec "$@" < "$0"\' "$brief" "$@"; '
-          'else /usr/bin/script -q -F "$log" "$@"; fi; '
-          'rc=$?; echo "$rc" > "$exit_file"; exit "$rc"')
+# leaves stdin alone for a route that takes its brief as an argument. Only the worker's own processes carry its
+# FACTORY_WORKER marker, which every descendant inherits. reap.py starts first and detaches from the window, so it
+# outlives a closed window, then stops whatever the worker left and publishes the exit status last.
+RECORD = ('log=$1; exit_file=$2; brief=$3; marker=$4; survivors=$5; python=$6; reaper=$7; shift 7; '
+          'group="${exit_file%.exit}.pgid"; '
+          '"$python" -I "$reaper" $$ "$marker" "$survivors" "$group" "$exit_file" </dev/null >/dev/null 2>&1 & '
+          # script(1) makes the worker a session and group leader, so its PID is the group every
+          # descendant keeps unless it detaches.
+          'FACTORY_WORKER=$marker /usr/bin/script -q -F "$log" /bin/sh -c '
+          '\'echo $$ > "$1"; shift; if [ -n "$0" ]; then exec "$@" < "$0"; else exec "$@"; fi\' '
+          '"$brief" "$group" "$@"; '
+          'rc=$?; echo "$rc" > "$exit_file.staged"; exit "$rc"')
+REAPER = Path(__file__).resolve().with_name("reap.py")
 
 
 def worker_record(cwd, name):
-    """Return unused log, exit-status and brief paths for a worker attempt in its checkout's ignored input folder."""
+    """Return unused log, exit-status, brief and survivors paths for a worker attempt in its checkout's ignored
+    input folder."""
     folder = Path(cwd) / ".factory-input"
     folder.mkdir(exist_ok=True)
     (folder / ".gitignore").write_text("*\n")
@@ -381,7 +391,7 @@ def worker_record(cwd, name):
             attempt += 1
             continue
         if not exit_file.exists():
-            return log, exit_file, folder / f"{name}-{attempt}.brief"
+            return log, exit_file, folder / f"{name}-{attempt}.brief", folder / f"{name}-{attempt}.survivors"
         attempt += 1
 
 
@@ -435,7 +445,7 @@ def dispatch(batch, session, quota_path=None):
         ]
         title = f"{route['provider']}/{route['model']} {route['thinking']} · {role} · {name}"
         try:
-            log, exit_file, brief_file = worker_record(worker["cwd"], name)
+            log, exit_file, brief_file, survivors = worker_record(worker["cwd"], name)
             brief_file.write_text(brief)
         except OSError as exc:
             yield {"id": name, "status": "invalid_input",
@@ -444,10 +454,12 @@ def dispatch(batch, session, quota_path=None):
         launch = ["rex", "window", "new", "-s", session, "-c", worker["cwd"], "--shell=none",
                   "--focus=false", "--json", title, "--",
                   "/bin/sh", "-c", RECORD, "factory-worker", str(log), str(exit_file),
-                  "" if "{brief}" in route["argv"] else str(brief_file), *command]
+                  "" if "{brief}" in route["argv"] else str(brief_file),
+                  f"{log.stem}-{secrets.token_hex(4)}", str(survivors), sys.executable, str(REAPER), *command]
         result = {"id": name, "role": role, "route": choice,
                   "selector": JEV_MODEL, "probability": preference,
                   "eligible_routes": eligible, "log": str(log), "exit_file": str(exit_file),
+                  "survivors": str(survivors),
                   **{field: route[field] for field in ROUTE_FIELDS}}
         # A failed creation response may still have opened a pane.
         assigned[pools[route["pool"]].get("shared_pool", route["pool"])] += 1

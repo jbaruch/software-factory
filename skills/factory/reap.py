@@ -1,0 +1,150 @@
+"""Stop every process a finished Factory worker left behind, and record what was stopped.
+
+argv: <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file>. The worker's launcher starts this
+watcher first. It leaves the launcher's terminal session at once, so closing the worker's window cannot stop
+it, then waits for the launcher to exit for any reason. It then finds this user's processes that belong to the
+worker:
+those whose environment holds FACTORY_WORKER=<marker>, those still in the worker's process group
+(read from the pgid file), and every descendant of either. macOS hides the environment of its own
+/bin binaries, so the group catches those. Sends SIGTERM, waits, then SIGKILLs any still running. Writes one
+tab-separated line per survivor (pid, age, signal that stopped it, command) to the survivors
+file, which stays empty when nothing was left. Last, it writes the exit file: the status the launcher staged
+in <exit-file>.staged, or 129 when the launcher died first, as when the window was closed. Exits 0 once every
+survivor is gone, 1 if one outlived SIGKILL, 2 on a usage error. Matches only the exact marker and group,
+never a name or pattern.
+"""
+
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+GRACE_SECONDS = 5
+
+
+def tagged(marker, group=None):
+    """Return the PIDs, other than this one, that carry the worker's marker or group, with their descendants."""
+    entry = f"FACTORY_WORKER={marker}"
+    found = set()
+    proc = Path("/proc")
+    if (proc / "self/environ").exists():
+        for path in proc.glob("[0-9]*/environ"):
+            try:
+                if entry.encode() in path.read_bytes().split(b"\0"):
+                    found.add(int(path.parent.name))
+            except OSError:
+                continue
+    else:
+        # macOS ps -E appends each process's environment to its command column.
+        listing = subprocess.run(["/bin/ps", "-E", "-ww", "-U", str(os.getuid()), "-o", "pid=,command="],
+                                 capture_output=True, text=True, check=True).stdout
+        for line in listing.splitlines():
+            pid, _, rest = line.strip().partition(" ")
+            if f" {entry} " in f" {rest} ":
+                found.add(int(pid))
+    table = subprocess.run(["ps", "-U", str(os.getuid()), "-o", "pid=,ppid=,pgid="],
+                           capture_output=True, text=True, check=True).stdout
+    rows = [tuple(map(int, line.split())) for line in table.splitlines() if len(line.split()) == 3]
+    if group and group > 1:
+        found |= {pid for pid, _, pgid in rows if pgid == group}
+    while True:
+        more = {pid for pid, ppid, _ in rows if ppid in found and pid not in found}
+        if not more:
+            break
+        found |= more
+    found -= {os.getpid(), 1}
+    return found
+
+
+def describe(pids):
+    """Return each PID's age and command before it is stopped."""
+    if not pids:
+        return {}
+    listing = subprocess.run(["ps", "-o", "pid=,etime=,command=", "-p", ",".join(map(str, sorted(pids)))],
+                             capture_output=True, text=True, check=False).stdout
+    rows = {}
+    for line in listing.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3:
+            rows[int(parts[0])] = (parts[1], parts[2])
+    return rows
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # A zombie still answers signal 0 until its parent reaps it, but it no longer runs.
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False)
+    return not state.stdout.strip().startswith("Z")
+
+
+def stop(pids, sig):
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            pass
+
+
+def worker_group(pgid_file):
+    """Return the worker's process group from the file its launcher wrote, if one exists."""
+    try:
+        return int(Path(pgid_file).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
+    pids = tagged(marker, worker_group(pgid_file) if pgid_file else None)
+    rows = describe(pids)
+    stopped_by = {}
+    stop(pids, signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    remaining = pids
+    while remaining and time.monotonic() < deadline:
+        time.sleep(0.1)
+        remaining = {pid for pid in remaining if alive(pid)}
+    for pid in pids - remaining:
+        stopped_by[pid] = "TERM"
+    stop(remaining, signal.SIGKILL)
+    time.sleep(0.2)
+    for pid in remaining:
+        stopped_by[pid] = "KILL"
+    lines = [f"{pid}\t{rows.get(pid, ('?', '?'))[0]}\t{stopped_by[pid]}\t{rows.get(pid, ('?', '?'))[1]}\n"
+             for pid in sorted(pids)]
+    Path(survivors_file).write_text("".join(lines))
+    return int(any(alive(pid) for pid in remaining))
+
+
+def watch(wrapper, marker, survivors_file, pgid_file, exit_file):
+    """Wait for the launcher to exit, stop what the worker left, then publish its exit status."""
+    os.setsid()
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    while alive(wrapper):
+        time.sleep(0.2)
+    code = reap(marker, survivors_file, pgid_file)
+    staged = Path(f"{exit_file}.staged")
+    try:
+        status = staged.read_text()
+        staged.unlink()
+    except OSError:
+        status = "129\n"
+    Path(exit_file).write_text(status)
+    return code
+
+
+def main(argv):
+    if len(argv) != 6 or not argv[1].isdigit() or not argv[2]:
+        print("usage: reap.py <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file>", file=sys.stderr)
+        return 2
+    return watch(int(argv[1]), *argv[2:])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

@@ -1,0 +1,97 @@
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+with patch.object(sys, "dont_write_bytecode", True):
+    from skills.factory import reap
+
+LEAVER = """
+import subprocess, sys
+folder = sys.argv[1]
+detached = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+stubborn = subprocess.Popen([sys.executable, "-c",
+    "import pathlib, signal, sys, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "pathlib.Path(sys.argv[1]).write_text('ready'); time.sleep(120)", folder + "/ready"])
+pathlib = __import__("pathlib")
+pathlib.Path(folder, "pids").write_text(f"{detached.pid} {stubborn.pid}")
+"""
+
+
+def alive(pid):
+    return reap.alive(pid)
+
+
+class ReapTest(unittest.TestCase):
+    def leave(self, folder, marker):
+        """Run a worker command that exits and leaves a setsid child and a SIGTERM-ignoring child behind."""
+        env = {**os.environ, "FACTORY_WORKER": marker}
+        subprocess.run([sys.executable, "-c", LEAVER, str(folder)], env=env, check=True)
+        deadline = time.monotonic() + 10
+        while not (folder / "ready").exists():
+            self.assertLess(time.monotonic(), deadline, "stubborn child never installed SIG_IGN")
+            time.sleep(0.05)
+        return [int(pid) for pid in (folder / "pids").read_text().split()]
+
+    def test_stops_detached_and_stubborn_descendants_and_names_them(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        detached, stubborn = self.leave(folder, "fix-1-1-aaaa")
+        bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                                     env={**os.environ, "FACTORY_WORKER": "fix-1-1-aaaab"})
+        self.addCleanup(bystander.kill)
+
+        code = reap.reap("fix-1-1-aaaa", folder / "survivors", grace=1)
+
+        self.assertEqual(code, 0)
+        self.assertFalse(alive(detached))
+        self.assertFalse(alive(stubborn))
+        self.assertIsNone(bystander.poll())
+        rows = {int(line.split("\t")[0]): line.split("\t") for line in (folder / "survivors").read_text().splitlines()}
+        self.assertEqual(set(rows), {detached, stubborn})
+        self.assertEqual(rows[detached][2], "TERM")
+        self.assertEqual(rows[stubborn][2], "KILL")
+        self.assertIn("time.sleep(120)", rows[stubborn][3])
+
+    def test_clean_exit_leaves_an_empty_survivors_file(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.assertEqual(reap.reap("nothing-1-1-ffff", folder / "survivors", grace=1), 0)
+        self.assertEqual((folder / "survivors").read_text(), "")
+
+    def test_usage_error_needs_every_argument(self):
+        self.assertEqual(reap.main(["reap.py", "1", "marker"]), 2)
+
+    def watch(self, folder, marker, wrapper, staged=None):
+        """Run the watcher as the launcher does and wait for it to publish the exit file."""
+        exit_file = folder / "w.exit"
+        if staged is not None:
+            Path(f"{exit_file}.staged").write_text(staged)
+        watcher = subprocess.Popen([sys.executable, "-I", str(Path(reap.__file__)), str(wrapper.pid), marker,
+                                    str(folder / "survivors"), str(folder / "w.pgid"), str(exit_file)])
+        self.addCleanup(watcher.kill)
+        wrapper.wait()
+        self.assertEqual(watcher.wait(timeout=30), 0)
+        return exit_file.read_text()
+
+    def test_launcher_killed_before_staging_status_records_129_and_still_reaps(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        detached, stubborn = self.leave(folder, "gone-1-1-bbbb")
+        wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
+        self.assertEqual(self.watch(folder, "gone-1-1-bbbb", wrapper), "129\n")
+        self.assertFalse(alive(detached))
+        self.assertFalse(alive(stubborn))
+        self.assertEqual(len((folder / "survivors").read_text().splitlines()), 2)
+
+    def test_watcher_publishes_the_staged_status_after_reaping(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
+        self.assertEqual(self.watch(folder, "clean-1-1-cccc", wrapper, staged="3\n"), "3\n")
+        self.assertFalse(Path(f"{folder / 'w.exit'}.staged").exists())
+        self.assertEqual((folder / "survivors").read_text(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

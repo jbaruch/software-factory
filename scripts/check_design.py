@@ -17,7 +17,7 @@ def check(root: Path = ROOT) -> None:
     if files != {
         "SKILL.md", "references/model-selection.md", "references/model-ledger.md", "references/specialists.md",
         "references/pr-planning.md", "dispatch.py", "native_routes.py", "pr_planning.py",
-        "quota_samples.py", "specialists.py",
+        "quota_samples.py", "reap.py", "specialists.py",
     }:
         raise ValueError("The Factory skill must contain only its instructions and selector")
 
