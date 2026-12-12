@@ -6,7 +6,9 @@ Set `FACTORY_SKILL` to the loaded Factory skill directory. Use the same installe
 python3 -B "$FACTORY_SKILL/dispatch.py" < "$ready_json"
 ```
 
-On Mini, the existing `~/.local/bin/factory-jev-dispatch` takes the same `dispatch.py` path and stdin. It supplies the host's TypeSafe credential. Do not source its private settings or put the credential in an assignment.
+On Mini, the existing `~/.local/bin/factory-jev-dispatch` takes the same `dispatch.py` path and stdin. It supplies the host's TypeSafe credential and pins the Jev client. Do not source its private settings or put the credential in an assignment.
+
+`dispatch.py` calls TypeSafe only through coding-policy's standard Jev client (`jev-client.py` in its `jev` skill). A trusted launcher pins its absolute path with `--jev-client PATH`. Without a pin, the script looks only under `$HOME` for an installed `acr__jbaruch__coding-policy__jev` skill, never in its working directory, which can be a worker checkout. A missing, linked or irregular client file returns `not_sure` for every assignment, with that reason and no request.
 
 ```json
 {

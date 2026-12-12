@@ -9,7 +9,8 @@ import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+
+from jev_fixture import JEV, PATH as CLIENT_PATH, ok  # noqa: E402
 
 with patch.object(sys, "dont_write_bytecode", True):
     from skills.factory import dispatch
@@ -19,8 +20,6 @@ WORKDIR = TemporaryDirectory()
 ROOT = WORKDIR.name
 
 
-def tearDownModule():
-    WORKDIR.cleanup()
 
 
 def batch(count=1):
@@ -56,25 +55,38 @@ def answer(choice, probability=0.8, model=dispatch.JEV_MODEL,
         scores = {route: probability if route == choice else (1 - probability) / (len(keys) - 1)
                   for route in keys}
     answers = {dispatch.QUESTION: {
-        "type": "choice", "choice": choice, "probabilities": {"not_sure": 0, **scores},
+        "type": "choice", "choice": choice, "probabilities": {"not_sure": 0, **scores}, "confidence": 0.9,
     }}
-    return BytesIO(json.dumps({"model": model, "answers": answers}).encode())
+    return ok(json.dumps({"model": model, "answers": answers}).encode())
 
 
 def opened(command, **kwargs):
     return subprocess.CompletedProcess(command, 0, '{"block_ids":["worker"],"window_id":"window"}')
 
 
+REAL_LOAD_JEV_CLIENT = dispatch.load_jev_client
+_JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=JEV)
+
+
+def setUpModule():
+    _JEV_LOADER.start()
+
+
+def tearDownModule():
+    _JEV_LOADER.stop()
+    WORKDIR.cleanup()
+
+
 class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "datetime", wraps=datetime)
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_measured_burn_reaches_jev_without_turning_a_forecast_into_a_quota_limit(self, rex, opener, clock):
         first = datetime(2024, 12, 5, 12, tzinfo=timezone.utc)
         reset = (first + timedelta(hours=10)).isoformat()
         workers = batch()
-        opener.return_value.open.side_effect = [answer("review"), answer("review")]
+        opener.side_effect = [answer("review"), answer("review")]
         path = Path(self.enterContext(TemporaryDirectory())) / "quota.sqlite3"
 
         inputs = []
@@ -86,7 +98,7 @@ class DispatchTest(unittest.TestCase):
             }
             result, = dispatch.dispatch(workers, "test-session", path)
             self.assertEqual(result["status"], "pane_opened")
-            state = json.loads(opener.return_value.open.call_args.args[0].data)["state"]
+            state = json.loads(opener.call_args.args[1])["state"]
             inputs.append(state["subscriptions"]["included-b"]["windows"][0])
 
         self.assertNotIn("burn_pph", inputs[0])
@@ -132,18 +144,18 @@ class DispatchTest(unittest.TestCase):
         discover.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_repeated_dispatch_applies_each_choice_and_supplies_projected_pool_use(self, rex, opener):
         requests = []
 
-        def respond(request, **kwargs):
-            request_data = json.loads(request.data)
+        def respond(url, body, headers, timeout):
+            request_data = json.loads(body)
             requests.append(request_data)
             launch_count = request_data["state"]["subscriptions"]["included-a"]["new_launches"]
             return answer("small" if launch_count == 0 else "review")
 
-        opener.return_value.open.side_effect = respond
+        opener.side_effect = respond
         results = list(dispatch.dispatch(batch(10), "test-session"))
 
         self.assertEqual([item["route"] for item in results], ["small", *(["review"] * 9)])
@@ -185,7 +197,7 @@ class DispatchTest(unittest.TestCase):
                          ["grok", "--model", "sample-review", "--effort", "high", "-p"])
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_role_loads_its_own_instructions_into_the_exact_native_prompt(self, rex, opener):
         data = batch()
@@ -194,7 +206,7 @@ class DispatchTest(unittest.TestCase):
             description="Review the pinned patch for a one-line input-contract regression.",
             brief="Candidate abc123, read /local/exact.patch. Keep $(literal) as data.",
         )
-        opener.return_value.open.return_value = answer("small")
+        opener.return_value = answer("small")
 
         result, = dispatch.dispatch(data, "test-session")
 
@@ -208,21 +220,21 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("Candidate abc123, read /local/exact.patch. Keep $(literal) as data.", prompt)
         self.assertIn("Do not use Bash, shell, or Git.", prompt)
         self.assertNotIn(dispatch.ROLE_BRIEFS["judge"], prompt)
-        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        request = json.loads(opener.call_args.args[1])
         self.assertEqual(request["state"]["role"], "code-review")
         self.assertEqual(request["state"]["task"], data["workers"][0]["description"])
         self.assertNotIn("/local/exact.patch", json.dumps(request))
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_missing_role_uses_the_same_request_to_select_and_preload(self, rex, opener):
         fixture = batch()
         del fixture["workers"][0]["role"]
         fixture["workers"][0]["description"] = "Independently check the exact diff for a regression."
 
-        def respond(request, **_):
-            document = json.loads(request.data)
+        def respond(url, body, headers, timeout):
+            document = json.loads(body)
             questions = document["questions"]
             self.assertEqual(set(questions), {dispatch.QUESTION, dispatch.ROLE_QUESTION})
             choices = questions[dispatch.ROLE_QUESTION]["criteria"]
@@ -230,17 +242,17 @@ class DispatchTest(unittest.TestCase):
             self.assertIn("not_sure", choices)
             self.assertFalse({"judge", "release", "foreman", "standby-reasoner", "backend"} & choices.keys())
             self.assertNotIn("/local/evidence", json.dumps(document))
-            response = json.load(answer("review"))
+            response = json.loads(answer("review")[1])
             response["answers"][dispatch.ROLE_QUESTION] = {
-                "type": "choice", "choice": "code-review",
+                "type": "choice", "choice": "code-review", "confidence": 0.9,
                 "probabilities": {role: 0.4 if role == "code-review" else 0 for role in choices},
             }
-            return BytesIO(json.dumps(response).encode())
+            return ok(json.dumps(response).encode())
 
-        opener.return_value.open.side_effect = respond
+        opener.side_effect = respond
         result, = dispatch.dispatch(fixture, "test-session")
 
-        opener.return_value.open.assert_called_once()
+        opener.assert_called_once()
         self.assertEqual((result["role"], result["route"]), ("code-review", "review"))
         command = rex.call_args.args[0]
         self.assertIn("grok/sample-review high · code-review · worker-0", command)
@@ -248,7 +260,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("Read /local/evidence", command[-1])
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_uncertain_invalid_or_disallowed_role_cannot_launch(self, rex, opener):
         cases = (
@@ -261,13 +273,13 @@ class DispatchTest(unittest.TestCase):
             with self.subTest(selected=selected, scores=scores):
                 fixture = batch()
                 del fixture["workers"][0]["role"]
-                response = json.load(answer("review"))
+                response = json.loads(answer("review")[1])
                 candidates = dispatch.role_choices("read")
                 response["answers"][dispatch.ROLE_QUESTION] = {
-                    "type": "choice", "choice": selected,
+                    "type": "choice", "choice": selected, "confidence": 0.9,
                     "probabilities": {**dict.fromkeys(candidates, 0), **scores},
                 }
-                opener.return_value.open.return_value = BytesIO(json.dumps(response).encode())
+                opener.return_value = ok(json.dumps(response).encode())
 
                 result, = dispatch.dispatch(fixture, "test-session")
                 self.assertEqual(result["status"], "not_sure")
@@ -319,6 +331,59 @@ class DispatchTest(unittest.TestCase):
         pending = Path(self.enterContext(TemporaryDirectory())) / "w.exit"
         self.assertEqual(dispatch.observe_worker("session", "block", pending), {"state": "unverified"})
         self.assertEqual(dispatch.observe_worker("session", "block"), {"state": "terminal", "exit_code": 0})
+
+    def install_client(self, root):
+        """Place a copy of the real client where an ACR jev skill would render it under root."""
+        target = root / ".claude/skills" / dispatch.JEV_SKILL / "jev-client.py"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(CLIENT_PATH.read_bytes())
+        return target
+
+    def test_launcher_pinned_client_is_the_only_one_loaded(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        pinned = self.install_client(root)
+        client = REAL_LOAD_JEV_CLIENT(str(pinned))
+        self.assertTrue(callable(client.ask))
+        link = root / "linked-client.py"
+        link.symlink_to(pinned)
+        for bad, reason in ((str(link), "not installed"), (str(root / "missing.py"), "not installed"),
+                            ("relative/jev-client.py", "absolute path")):
+            with self.subTest(path=bad), self.assertRaisesRegex(dispatch.SelectorUnavailable, reason):
+                REAL_LOAD_JEV_CLIENT(bad)
+
+    def test_unpinned_lookup_searches_home_and_never_the_working_directory(self):
+        home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        checkout = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.install_client(checkout)
+        with patch.object(dispatch.Path, "home", return_value=home), patch.object(dispatch.os, "getcwd",
+                                                                                return_value=str(checkout)):
+            with self.assertRaisesRegex(dispatch.SelectorUnavailable, "not installed"):
+                REAL_LOAD_JEV_CLIENT()
+            self.install_client(home)
+            self.assertTrue(callable(REAL_LOAD_JEV_CLIENT().ask))
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(JEV, "urllib_transport")
+    @patch.object(dispatch.subprocess, "run")
+    def test_missing_client_takes_the_unavailable_route_without_a_request(self, rex, network):
+        with patch.object(dispatch, "load_jev_client",
+                          side_effect=dispatch.SelectorUnavailable("The standard Jev client is not installed")):
+            results = list(dispatch.dispatch(batch(2), "test-session"))
+        self.assertEqual([item["status"] for item in results], ["not_sure", "not_sure"])
+        self.assertIn("not installed", results[0]["reason"])
+        network.assert_not_called()
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(JEV, "urllib_transport")
+    def test_request_carries_the_key_and_approved_model_through_the_standard_client(self, network):
+        network.return_value = answer("small")
+        pools, _, routes, workers = dispatch.prepare(batch())
+        dispatch.select(JEV, workers[0], pools, routes, dispatch.Counter())
+        url, body, headers, timeout = network.call_args.args
+        self.assertEqual(json.loads(body)["model"], dispatch.JEV_MODEL)
+        self.assertEqual(headers["Authorization"], "Bearer fixture-only")
+        self.assertEqual(timeout, dispatch.JEV_TIMEOUT_SECONDS)
 
     def published(self, exit_file, after=None):
         """Wait for the detached watcher to reap and publish the exit status."""
@@ -373,23 +438,23 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("Never use pkill, killall", dispatch.STOP_BY_PID)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_copied_id_does_not_reach_jev_or_block_the_other_worker(self, rex, opener):
         input_batch = batch(2)
         input_batch["workers"][0]["description"] = " WORKER-0 "
-        opener.return_value.open.return_value = answer("review")
+        opener.return_value = answer("review")
 
         rejected, launched = dispatch.dispatch(input_batch, "test-session")
 
         self.assertEqual((rejected["id"], rejected["status"]), ("worker-0", "invalid_input"))
         self.assertEqual((launched["id"], launched["status"]), ("worker-1", "pane_opened"))
-        opener.return_value.open.assert_called_once()
+        opener.assert_called_once()
         rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "datetime", wraps=datetime)
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_elapsed_reset_removes_only_the_affected_route(self, rex, opener, clock):
         clock.now.return_value = datetime(2026, 12, 5, 22, tzinfo=timezone.utc)
@@ -399,15 +464,15 @@ class DispatchTest(unittest.TestCase):
             "included-a": {"snapshot": "Previously had room", "reset_at": "2026-12-05T16:00:00-06:00"},
             "included-b": {"snapshot": "Verified current headroom", "reset_at": "2026-12-06T16:00:00-06:00"},
         }
-        opener.return_value.open.return_value = answer("not_sure", candidates=("review",))
+        opener.return_value = answer("not_sure", candidates=("review",))
 
         expired, undecided = dispatch.dispatch(input_batch, "test-session")
 
         self.assertEqual(expired["eligible_routes"], [])
         self.assertIn("Refresh", expired["reason"])
         self.assertEqual(undecided["eligible_routes"], ["review"])
-        opener.return_value.open.assert_called_once()
-        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        opener.assert_called_once()
+        request = json.loads(opener.call_args.args[1])
         self.assertEqual(set(request["state"]["subscriptions"]), {"included-b"})
         self.assertIn("2026-12-06T16:00:00-06:00", request["state"]["subscriptions"]["included-b"]["snapshot"])
         self.assertEqual(set(request["questions"]), {dispatch.QUESTION})
@@ -424,7 +489,7 @@ class DispatchTest(unittest.TestCase):
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "datetime", wraps=datetime)
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_reset_crossed_during_jev_call_prevents_launch(self, rex, opener, clock):
         clock.now.side_effect = [
@@ -436,24 +501,24 @@ class DispatchTest(unittest.TestCase):
         input_batch["subscriptions"]["included-a"] = {
             "snapshot": "Verified before the reset", "reset_at": "2026-12-05T16:00:00-06:00",
         }
-        opener.return_value.open.return_value = answer("small")
+        opener.return_value = answer("small")
 
         result, = dispatch.dispatch(input_batch, "test-session")
 
         self.assertEqual(result["status"], "not_sure")
         self.assertEqual(result["eligible_routes"], ["review"])
         self.assertIn("reset before launch", result["reason"])
-        opener.return_value.open.assert_called_once()
+        opener.assert_called_once()
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_incompatible_profiles_never_reach_jev_and_other_workers_still_launch(self, rex, opener):
         workers = batch(3)
         workers["workers"][0]["access"] = "write"
         workers["routes"]["review"]["access"] = "write-shell"
-        opener.return_value.open.side_effect = [answer("small", candidates=("small",)) for _ in range(2)]
+        opener.side_effect = [answer("small", candidates=("small",)) for _ in range(2)]
         results = list(dispatch.dispatch(workers, "test-session"))
 
         self.assertEqual([item["status"] for item in results], ["not_sure", "pane_opened", "pane_opened"])
@@ -462,19 +527,19 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(results[0]["reason"], "No verified write launch profile for this assignment. "
                                                "No write profile exists for codex, grok.")
         self.assertEqual(rex.call_count, 2)
-        self.assertEqual(opener.return_value.open.call_count, 2)
-        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        self.assertEqual(opener.call_count, 2)
+        request = json.loads(opener.call_args.args[1])
         self.assertEqual(set(request["state"]["routes"]), {"small"})
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_plurality_can_launch_among_three_compatible_routes(self, rex, opener):
         workers = batch()
         alternate = {**workers["routes"]["review"], "model": "sample-alternate"}
         workers["routes"]["alternate"] = alternate
         workers["workers"][0]["routes"].append("alternate")
-        opener.return_value.open.return_value = answer(
+        opener.return_value = answer(
             "review", candidates=("small", "review", "alternate"),
             scores={"small": 0.35, "review": 0.4, "alternate": 0.25},
         )
@@ -487,28 +552,28 @@ class DispatchTest(unittest.TestCase):
         rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_one_route_still_has_explicit_uncertainty(self, rex, opener):
         workers = batch()
         workers["workers"][0]["routes"] = ["review"]
-        opener.return_value.open.return_value = answer("review", candidates=("review",))
+        opener.return_value = answer("review", candidates=("review",))
 
         result, = dispatch.dispatch(workers, "test-session")
 
         self.assertEqual(result["route"], "review")
         self.assertEqual(result["status"], "pane_opened")
         self.assertEqual(result["probability"], 0.8)
-        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        request = json.loads(opener.call_args.args[1])
         self.assertEqual(set(request["questions"]), {dispatch.QUESTION})
-        opener.return_value.open.assert_called_once()
+        opener.assert_called_once()
         rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_explicit_uncertainty_hands_back_without_trying_other_routes(self, rex, opener):
-        opener.return_value.open.return_value = answer(
+        opener.return_value = answer(
             "not_sure", scores={"small": 0.25, "review": 0.2, "not_sure": 0.55},
         )
 
@@ -517,39 +582,39 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["status"], "not_sure")
         self.assertEqual(result["reason"], "Jev answered not_sure")
         self.assertEqual(result["eligible_routes"], ["small", "review"])
-        opener.return_value.open.assert_called_once()
+        opener.assert_called_once()
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_unlisted_choice_or_wrong_model_never_launches(self, rex, opener):
-        opener.return_value.open.side_effect = [answer("unlisted"), answer("small", model="unapproved-model")]
+        opener.side_effect = [answer("unlisted"), answer("small", model="unapproved-model")]
         self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
         self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_nonfinite_preference_never_launches(self, rex, opener):
-        opener.return_value.open.return_value = answer("small", probability=float("nan"))
+        opener.return_value = answer("small", probability=float("nan"))
         result, = dispatch.dispatch(batch(), "test-session")
         self.assertEqual(result["status"], "not_sure")
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_inconsistent_preference_answer_never_launches(self, rex, opener):
-        opener.return_value.open.return_value = answer("small", scores={"small": 0.4, "review": 0.6})
+        opener.return_value = answer("small", scores={"small": 0.4, "review": 0.6})
         result, = dispatch.dispatch(batch(), "test-session")
         self.assertEqual(result["status"], "not_sure")
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "datetime", wraps=datetime)
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_structured_quota_blocks_exhausted_window_and_supplies_runway(self, rex, opener, clock):
         clock.now.return_value = datetime(2026, 12, 5, 22, tzinfo=timezone.utc)
@@ -565,7 +630,7 @@ class DispatchTest(unittest.TestCase):
             ]},
         }
         workers["unavailable"] = {"claude": "native /usage did not return a recognized reading"}
-        opener.return_value.open.return_value = answer("review", candidates=("review",))
+        opener.return_value = answer("review", candidates=("review",))
 
         blocked, launched = dispatch.dispatch(workers, "test-session")
 
@@ -576,8 +641,8 @@ class DispatchTest(unittest.TestCase):
             " Unavailable now: claude: native /usage did not return a recognized reading."))
         self.assertEqual(launched["route"], "review")
         self.assertEqual(launched["eligible_routes"], ["review"])
-        opener.return_value.open.assert_called_once()
-        request = json.loads(opener.return_value.open.call_args.args[0].data)
+        opener.assert_called_once()
+        request = json.loads(opener.call_args.args[1])
         subscriptions = request["state"]["subscriptions"]
         self.assertEqual(set(subscriptions), {"included-b"})
         usage = subscriptions["included-b"]
@@ -590,21 +655,19 @@ class DispatchTest(unittest.TestCase):
         rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_unavailable_jev_hands_back_batch_without_retry_or_leaking_error(self, rex, opener):
-        opener.return_value.open.side_effect = HTTPError(
-            dispatch.JEV_ENDPOINT, 429, "private provider response", Message(), BytesIO()
-        )
+        opener.return_value = (429, b"private provider response")
         results = list(dispatch.dispatch(batch(2), "test-session"))
-        self.assertEqual(opener.return_value.open.call_count, 1)
+        self.assertEqual(opener.call_count, 1)
         self.assertEqual([item["status"] for item in results], ["not_sure", "not_sure"])
         self.assertIn("429", results[0]["reason"])
         self.assertNotIn("private provider", json.dumps(results))
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": ""})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_missing_credential_hands_back_without_contacting_any_service(self, rex, opener):
         self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
@@ -613,7 +676,7 @@ class DispatchTest(unittest.TestCase):
 
     @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": ""})
     @patch.object(dispatch, "discover")
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_host_outage_reports_each_assignment_once_without_a_key_or_probes(self, rex, opener, discover):
         workers = batch(3)["workers"]
@@ -662,10 +725,10 @@ class DispatchTest(unittest.TestCase):
         discover.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(JEV, "urllib_transport")
     @patch.object(dispatch.subprocess, "run")
     def test_ambiguous_rex_response_is_not_retried(self, rex, opener):
-        opener.return_value.open.return_value = answer("small")
+        opener.return_value = answer("small")
         rex.return_value = subprocess.CompletedProcess(["rex"], 0, "{}")
         self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "launch_unverified")
         self.assertEqual(rex.call_count, 1)
