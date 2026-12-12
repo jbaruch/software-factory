@@ -6,16 +6,17 @@ it, then waits for the launcher to exit for any reason. It then finds this user'
 worker:
 those whose environment holds FACTORY_WORKER=<marker>, those still in the worker's process group
 (read from the pgid file), and every descendant of either. macOS hides the environment of its own
-/bin binaries, so the group catches those. Sends SIGTERM, waits, then SIGKILLs any still running. Writes one
-tab-separated line per survivor (pid, age, TERM or KILL for the signal that stopped it or ALIVE if it
-survived SIGKILL, command) to the survivors
-file, which stays empty when nothing was left. Last, it writes the exit file: the status the launcher staged
+/bin binaries, so the group catches those. Sends SIGTERM, waits, then SIGKILLs any still running. Writes the survivors file as
+one JSON object: {"cleanup": "ran" | "failed", "processes": [{"pid", "age", "stopped_by", "command"}],
+"error"?}, where stopped_by is TERM, KILL, or ALIVE for a process that outlived SIGKILL, and an empty
+processes list means nothing was left. Last, it writes the exit file: the status the launcher staged
 in <exit-file>.staged, or 129 when the launcher died first, as when the window was closed. Exits 0 once every
 survivor is gone, 1 if one outlived SIGKILL, 2 on a usage error. Matches only the exact marker and group,
 never a name or pattern.
 """
 
 from contextlib import suppress
+import json
 import os
 from pathlib import Path
 import signal
@@ -144,8 +145,9 @@ def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
     # ALIVE marks a process that outlived SIGKILL, so the foreman sees that cleanup failed.
     unstoppable = remaining & living()
     outcome = {pid: "ALIVE" if pid in unstoppable else "KILL" if pid in remaining else "TERM" for pid in seen}
-    lines = [f"{pid}\t{seen[pid][0]}\t{outcome[pid]}\t{seen[pid][1]}\n" for pid in sorted(seen)]
-    Path(survivors_file).write_text("".join(lines))
+    publish(survivors_file, json.dumps({"cleanup": "ran", "processes": [
+        {"pid": pid, "age": seen[pid][0], "stopped_by": outcome[pid], "command": seen[pid][1]} for pid in sorted(seen)
+    ]}) + "\n")
     return int(bool(unstoppable))
 
 
@@ -161,9 +163,10 @@ def settle(marker, survivors_file, pgid_file, exit_file):
     code = 1
     try:
         code = reap(marker, survivors_file, pgid_file)
-    except Exception as failure:  # Outer boundary: the exit status must be published whatever happens here.
+    except (OSError, subprocess.SubprocessError, ValueError) as failure:
         with suppress(OSError):
-            Path(survivors_file).write_text(f"reaping failed: {type(failure).__name__}: {failure}\n")
+            publish(survivors_file, json.dumps({"cleanup": "failed", "processes": [],
+                                                "error": f"{type(failure).__name__}: {failure}"}) + "\n")
     finally:
         staged = Path(f"{exit_file}.staged")
         try:

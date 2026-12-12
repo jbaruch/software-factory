@@ -311,7 +311,7 @@ class DispatchTest(unittest.TestCase):
                                "/bin/sh", "-c", "exit 5"], stdin=subprocess.DEVNULL, capture_output=True, check=False)
         self.assertEqual(done.returncode, 5)
         self.assertEqual(exit_file.read_text(), "5\n")
-        self.assertEqual((root / "w.survivors").read_text(), "reaper unavailable: no cleanup ran\n")
+        self.assertEqual(json.loads((root / "w.survivors").read_text()), {"cleanup": "unavailable", "processes": []})
 
     @patch.object(dispatch.subprocess, "run")
     def test_pending_exit_file_outranks_the_rex_exit_status(self, rex):
@@ -344,9 +344,9 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(self.published(exit_file), "3\n")
         self.assertIn("worker-result", log.read_text())
         # The backgrounded sleep outlived its worker, so the wrapper stopped it and named it.
-        leftover = survivors.read_text().splitlines()
+        leftover = json.loads(survivors.read_text())["processes"]
         self.assertEqual(len(leftover), 1)
-        self.assertEqual(leftover[0].split("\t")[2:], ["TERM", "sleep 120"])
+        self.assertEqual((leftover[0]["stopped_by"], leftover[0]["command"]), ("TERM", "sleep 120"))
         argv_route = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file), "",
                                      "w-2-abcd", *tail, "/bin/sh", "-c", "echo from-argv; exit 4"],
                                     stdin=subprocess.DEVNULL, capture_output=True, check=False)

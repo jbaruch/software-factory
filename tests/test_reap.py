@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -50,16 +51,18 @@ class ReapTest(unittest.TestCase):
         self.assertFalse(alive(detached))
         self.assertFalse(alive(stubborn))
         self.assertIsNone(bystander.poll())
-        rows = {int(line.split("\t")[0]): line.split("\t") for line in (folder / "survivors").read_text().splitlines()}
+        report = json.loads((folder / "survivors").read_text())
+        self.assertEqual(report["cleanup"], "ran")
+        rows = {row["pid"]: row for row in report["processes"]}
         self.assertEqual(set(rows), {detached, stubborn})
-        self.assertEqual(rows[detached][2], "TERM")
-        self.assertEqual(rows[stubborn][2], "KILL")
-        self.assertIn("time.sleep(120)", rows[stubborn][3])
+        self.assertEqual(rows[detached]["stopped_by"], "TERM")
+        self.assertEqual(rows[stubborn]["stopped_by"], "KILL")
+        self.assertIn("time.sleep(120)", rows[stubborn]["command"])
 
     def test_clean_exit_leaves_an_empty_survivors_file(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         self.assertEqual(reap.reap("nothing-1-1-ffff", folder / "survivors", grace=1), 0)
-        self.assertEqual((folder / "survivors").read_text(), "")
+        self.assertEqual(json.loads((folder / "survivors").read_text()), {"cleanup": "ran", "processes": []})
 
     def test_usage_error_needs_every_argument(self):
         self.assertEqual(reap.main(["reap.py", "1", "marker"]), 2)
@@ -83,7 +86,7 @@ class ReapTest(unittest.TestCase):
         self.assertEqual(self.watch(folder, "gone-1-1-bbbb", wrapper), "129\n")
         self.assertFalse(alive(detached))
         self.assertFalse(alive(stubborn))
-        self.assertEqual(len((folder / "survivors").read_text().splitlines()), 2)
+        self.assertEqual(len(json.loads((folder / "survivors").read_text())["processes"]), 2)
 
     def test_status_is_published_even_when_reaping_fails(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -92,7 +95,9 @@ class ReapTest(unittest.TestCase):
         with patch.object(reap, "tagged", side_effect=subprocess.CalledProcessError(1, "ps")):
             self.assertEqual(reap.settle("x-1-1-dddd", folder / "survivors", None, exit_file), 1)
         self.assertEqual(exit_file.read_text(), "0\n")
-        self.assertIn("reaping failed: CalledProcessError", (folder / "survivors").read_text())
+        report = json.loads((folder / "survivors").read_text())
+        self.assertEqual(report["cleanup"], "failed")
+        self.assertIn("CalledProcessError", report["error"])
 
     def test_a_child_started_during_teardown_is_stopped_too(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -115,7 +120,7 @@ class ReapTest(unittest.TestCase):
         self.assertEqual(reap.reap("late-1-1-eeee", folder / "survivors", grace=2), 0)
         late = int((folder / "late").read_text())
         self.assertFalse(alive(late))
-        self.assertIn(str(late), (folder / "survivors").read_text())
+        self.assertIn(late, [row["pid"] for row in json.loads((folder / "survivors").read_text())["processes"]])
 
     def test_a_child_found_through_its_parent_keeps_the_full_grace_period(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -138,7 +143,7 @@ class ReapTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(reap.reap("grace-1-1-acac", folder / "survivors", grace=4), 0)
         self.assertTrue((folder / "clean").exists(), "the child was killed before it finished stopping")
-        self.assertEqual(len((folder / "survivors").read_text().splitlines()), 2)
+        self.assertEqual(len(json.loads((folder / "survivors").read_text())["processes"]), 2)
 
     def test_a_late_watcher_keeps_the_status_its_launcher_published(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -153,7 +158,9 @@ class ReapTest(unittest.TestCase):
                 patch.object(reap, "describe", return_value={4242: ("00:01", "stuck")}), \
                 patch.object(reap, "living", return_value={4242}), patch.object(reap, "stop"):
             self.assertEqual(reap.reap("stuck-1-1-cdcd", folder / "survivors", grace=0), 1)
-        self.assertEqual((folder / "survivors").read_text(), "4242\t00:01\tALIVE\tstuck\n")
+        self.assertEqual(json.loads((folder / "survivors").read_text()),
+                         {"cleanup": "ran", "processes": [
+                             {"pid": 4242, "age": "00:01", "stopped_by": "ALIVE", "command": "stuck"}]})
 
     def test_children_of_a_found_process_are_found_after_its_parent_exits(self):
         listing = "10 1 10 S\n11 10 11 S\n12 11 11 Z\n"
@@ -181,7 +188,7 @@ class ReapTest(unittest.TestCase):
         wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
         self.assertEqual(self.watch(folder, "clean-1-1-cccc", wrapper, staged="3\n"), "3\n")
         self.assertFalse(Path(f"{folder / 'w.exit'}.staged").exists())
-        self.assertEqual((folder / "survivors").read_text(), "")
+        self.assertEqual(json.loads((folder / "survivors").read_text()), {"cleanup": "ran", "processes": []})
 
 
 if __name__ == "__main__":
