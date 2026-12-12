@@ -92,7 +92,7 @@ def native_argv(value):
     ) or not value[0]:
         raise ValueError("Supply each native command as a nonempty argv array")
     if Path(value[0]).name == "codex":
-        boundary = min((value.index(token) for token in ("{brief}", "--") if token in value),
+        boundary = min((value.index(token) for token in ("{brief}", "-", "--") if token in value),
                        default=len(value))
         if value[1:2] != ["exec"] or "--ephemeral" not in value[2:boundary]:
             raise ValueError("Use codex exec with --ephemeral before the one-shot prompt")
@@ -200,8 +200,8 @@ def prepare(batch):
     workers = batch["workers"]
     for key, route in routes.items():
         command = native_argv(route["argv"])
-        if key == "not_sure" or command.count("{brief}") != 1:
-            raise ValueError("Name each route and put one {brief} argument in its native command")
+        if key == "not_sure" or command.count("{brief}") > 1:
+            raise ValueError("Name each route and put at most one {brief} argument in its native command")
         if not all(isinstance(route[field], str) and route[field].strip()
                    for field in (*ROUTE_FIELDS, "fit")):
             raise ValueError("Include provider, model, thinking level, subscription, and fit for each route")
@@ -333,6 +333,10 @@ def current_routes(choices, routes, pools, resets):
     return [route for route in choices if routes[route]["pool"] not in expired | exhausted]
 
 
+STOP_BY_PID = ("Stop only processes you started, by the PID you recorded. Never use pkill, killall, or any kill by "
+               "name or pattern: other workers' processes on this host match too.")
+
+
 def worker_brief(worker):
     role = worker["role"]
     sections = [f"Role: {role}"]
@@ -345,18 +349,23 @@ def worker_brief(worker):
             f"Use only the native {tools} tools. Do not use Bash, shell, or Git. "
             "If a required tool is denied, report the blocker and any changes already made."
         )
-    elif worker["access"] == "read-shell":
-        sections.append("You may run shell commands and checks. Do not edit tracked files, commit, push, or change "
-                        "GitHub state. Report findings only.")
+    else:
+        if worker["access"] == "read-shell":
+            sections.append("You may run shell commands and checks. Do not edit tracked files, commit, push, or "
+                            "change GitHub state. Report findings only.")
+        sections.append(STOP_BY_PID)
     return "\n\n".join(sections)
 
 
-# The pane closes when the worker exits, so its output and exit status must outlive it.
-RECORD = 'log=$1; exit_file=$2; shift 2; /usr/bin/script -q -F "$log" "$@"; rc=$?; echo "$rc" > "$exit_file"; exit "$rc"'
+# The pane closes when the worker exits, so its output and exit status must outlive it. The brief reaches the
+# worker on stdin, never in a command line that another process's pkill pattern could match.
+RECORD = ('log=$1; exit_file=$2; brief=$3; shift 3; '
+          '/usr/bin/script -q -F "$log" /bin/sh -c \'exec "$@" < "$0"\' "$brief" "$@"; '
+          'rc=$?; echo "$rc" > "$exit_file"; exit "$rc"')
 
 
 def worker_record(cwd, name):
-    """Return unused log and exit-status paths for a worker attempt in its checkout's ignored input folder."""
+    """Return unused log, exit-status and brief paths for a worker attempt in its checkout's ignored input folder."""
     folder = Path(cwd) / ".factory-input"
     folder.mkdir(exist_ok=True)
     (folder / ".gitignore").write_text("*\n")
@@ -370,7 +379,7 @@ def worker_record(cwd, name):
             attempt += 1
             continue
         if not exit_file.exists():
-            return log, exit_file
+            return log, exit_file, folder / f"{name}-{attempt}.brief"
         attempt += 1
 
 
@@ -424,14 +433,15 @@ def dispatch(batch, session, quota_path=None):
         ]
         title = f"{route['provider']}/{route['model']} {route['thinking']} · {role} · {name}"
         try:
-            log, exit_file = worker_record(worker["cwd"], name)
+            log, exit_file, brief_file = worker_record(worker["cwd"], name)
+            brief_file.write_text(brief)
         except OSError as exc:
             yield {"id": name, "status": "invalid_input",
                    "reason": f"Cannot write the worker log in {worker['cwd']}: {exc.strerror}"}
             continue
         launch = ["rex", "window", "new", "-s", session, "-c", worker["cwd"], "--shell=none",
                   "--focus=false", "--json", title, "--",
-                  "/bin/sh", "-c", RECORD, "factory-worker", str(log), str(exit_file), *command]
+                  "/bin/sh", "-c", RECORD, "factory-worker", str(log), str(exit_file), str(brief_file), *command]
         result = {"id": name, "role": role, "route": choice,
                   "selector": JEV_MODEL, "probability": preference,
                   "eligible_routes": eligible, "log": str(log), "exit_file": str(exit_file),

@@ -1,6 +1,6 @@
 schemaVersion: 1
 name: jbaruch/software-factory
-version: 1.10.0
+version: 1.11.0
 description: Specialist and model selection with native subscription balancing for Rex agents.
 source:
   repository: https://github.com/jbaruch/software-factory
