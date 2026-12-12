@@ -117,6 +117,20 @@ class ReapTest(unittest.TestCase):
         self.assertFalse(alive(late))
         self.assertIn(str(late), (folder / "survivors").read_text())
 
+    def test_an_empty_staged_status_publishes_129(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        exit_file = folder / "w.exit"
+        Path(f"{exit_file}.staged").write_text("")
+        reap.settle("empty-1-1-ffff", folder / "survivors", None, exit_file)
+        self.assertEqual(exit_file.read_text(), "129\n")
+
+    def test_an_argument_that_reads_like_the_marker_is_not_a_marker(self):
+        bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)",
+                                      "FACTORY_WORKER=argv-1-1-abab"])
+        self.addCleanup(bystander.kill)
+        time.sleep(0.3)
+        self.assertNotIn(bystander.pid, reap.tagged("argv-1-1-abab"))
+
     def test_watcher_publishes_the_staged_status_after_reaping(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])

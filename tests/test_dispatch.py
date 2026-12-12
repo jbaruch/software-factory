@@ -302,6 +302,23 @@ class DispatchTest(unittest.TestCase):
                              {"state": "terminal", "exit_code": 3})
         rex.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == "darwin", "the recorder uses macOS script(1)")
+    def test_launcher_publishes_its_own_status_when_no_watcher_starts(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        exit_file = root / "w.exit"
+        done = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(root / "w.log"), str(exit_file),
+                               "", "w-3-abcd", str(root / "w.survivors"), sys.executable, str(root / "missing.py"),
+                               "/bin/sh", "-c", "exit 5"], stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        self.assertEqual(done.returncode, 5)
+        self.assertEqual(exit_file.read_text(), "5\n")
+
+    @patch.object(dispatch.subprocess, "run")
+    def test_pending_exit_file_outranks_the_rex_exit_status(self, rex):
+        rex.return_value = subprocess.CompletedProcess(["rex"], 0, json.dumps({"last_exit": {"exit_code": 0}}))
+        pending = Path(self.enterContext(TemporaryDirectory())) / "w.exit"
+        self.assertEqual(dispatch.observe_worker("session", "block", pending), {"state": "unverified"})
+        self.assertEqual(dispatch.observe_worker("session", "block"), {"state": "terminal", "exit_code": 0})
+
     def published(self, exit_file, after=None):
         """Wait for the detached watcher to reap and publish the exit status."""
         deadline = time.monotonic() + 30

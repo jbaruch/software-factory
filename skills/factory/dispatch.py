@@ -375,7 +375,9 @@ RECORD = ('log=$1; exit_file=$2; brief=$3; marker=$4; survivors=$5; python=$6; r
           'FACTORY_WORKER=$marker /usr/bin/script -q -F "$log" /bin/sh -c '
           '\'echo $$ > "$1"; shift; if [ -n "$0" ]; then exec "$@" < "$0"; else exec "$@"; fi\' '
           '"$brief" "$group" "$@"; '
-          'rc=$?; echo "$rc" > "$exit_file.staged"; exit "$rc"')
+          # Without a ready watcher, the launcher publishes the status itself so the worker can still settle.
+          'rc=$?; if [ -e "$exit_file.watching" ]; then target="$exit_file.staged"; else target="$exit_file"; fi; '
+          'echo "$rc" > "$target.tmp" && mv "$target.tmp" "$target"; exit "$rc"')
 REAPER = Path(__file__).resolve().with_name("reap.py")
 
 

@@ -38,13 +38,18 @@ def tagged(marker, group=None):
             except OSError:
                 continue
     else:
-        # macOS ps -E appends each process's environment to its command column.
-        listing = subprocess.run(["/bin/ps", "-E", "-ww", "-U", str(os.getuid()), "-o", "pid=,command="],
-                                 capture_output=True, text=True, check=True).stdout
-        for line in listing.splitlines():
-            pid, _, rest = line.strip().partition(" ")
-            if f" {entry} " in f" {rest} ":
-                found.add(int(pid))
+        # macOS ps -E appends each process's environment to its command column. Strip the plain command first, so
+        # an argument that happens to read like the marker is never taken for it.
+        def column(*flags):
+            listing = subprocess.run(["/bin/ps", *flags, "-ww", "-U", str(os.getuid()), "-o", "pid=,command="],
+                                     capture_output=True, text=True, check=True).stdout
+            rows = (line.strip().partition(" ") for line in listing.splitlines())
+            return {int(pid): rest for pid, _, rest in rows if pid.isdigit()}
+        commands = column()
+        for pid, rest in column("-E").items():
+            command = commands.get(pid)
+            if command is not None and rest.startswith(command) and f" {entry} " in f" {rest[len(command):]} ":
+                found.add(pid)
     table = subprocess.run(["ps", "-U", str(os.getuid()), "-o", "pid=,ppid=,pgid="],
                            capture_output=True, text=True, check=True).stdout
     rows = [tuple(map(int, line.split())) for line in table.splitlines() if len(line.split()) == 3]
@@ -116,7 +121,8 @@ def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
         if not current or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
-    remaining = {pid for pid in tagged(marker, group) if alive(pid)}
+    # Keep every process already found: one found through a parent drops out of the scan once that parent exits.
+    remaining = {pid for pid in tagged(marker, group) | set(seen) if alive(pid)}
     late = remaining - set(seen)
     seen.update({pid: ("?", "?") for pid in late})
     seen.update(describe(late))
@@ -149,6 +155,8 @@ def settle(marker, survivors_file, pgid_file, exit_file):
             status = staged.read_text()
             staged.unlink()
         except OSError:
+            status = ""
+        if not status.strip().isdigit():
             status = "129\n"
         publish(exit_file, status)
         with suppress(OSError):
