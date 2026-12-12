@@ -74,6 +74,18 @@ def setUpModule():
     _JEV_LOADER.start()
 
 
+# Wait until the backgrounded nohup has become sleep: until then a closing terminal's SIGHUP can still end it, which
+# would leave nothing behind for the watcher to find.
+LEAVE_SLEEP = ("nohup sleep 120 >/dev/null 2>&1 & leftover=$!; tries=0; "
+               "while :; do "
+               "if name=$(ps -o comm= -p \"$leftover\"); then [ \"$name\" = sleep ] && break; "
+               "elif kill -0 \"$leftover\"; then echo \"ps could not read the leftover $leftover\" >&2; exit 96; "
+               "else echo 'the leftover exited before it became sleep' >&2; exit 97; fi; "
+               "tries=$((tries + 1)); "
+               "[ \"$tries\" -lt 100 ] || { echo 'the leftover did not become sleep within 5 s' >&2; exit 98; }; "
+               "sleep 0.05; done; ")
+
+
 def tearDownModule():
     _JEV_LOADER.stop()
     WORKDIR.cleanup()
@@ -419,7 +431,7 @@ class DispatchTest(unittest.TestCase):
         tail = [str(survivors), sys.executable, str(dispatch.REAPER)]
         done = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file),
                                str(brief), "w-1-abcd", *tail,
-                               "/bin/sh", "-c", "nohup sleep 120 >/dev/null 2>&1 & cat; exit 3"], stdin=subprocess.DEVNULL,
+                               "/bin/sh", "-c", LEAVE_SLEEP + "cat; exit 3"], stdin=subprocess.DEVNULL,
                               capture_output=True, check=False)
         self.assertEqual(done.returncode, 3)
         self.assertEqual(self.published(exit_file), "3\n")
@@ -444,13 +456,14 @@ class DispatchTest(unittest.TestCase):
                     "role": role, "description": "One specific result.", "access": "write-shell",
                 })
                 self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\nOne specific result.\n\n"
-                                         f"{dispatch.STOP_BY_PID}")
+                                         f"{dispatch.ONE_SUITE}\n\n{dispatch.STOP_BY_PID}")
 
     def test_shell_reviewer_may_run_checks_but_not_change_state(self):
         prompt = dispatch.worker_brief({"role": "code-review", "description": "Review the diff.", "access": "read-shell"})
         self.assertTrue(prompt.endswith(
             "Review the diff.\n\nYou may run shell commands and checks. Do not edit tracked files, commit, push, "
-            f"or change GitHub state. Report findings only.\n\n{dispatch.STOP_BY_PID}"))
+            f"or change GitHub state. Report findings only.\n\n{dispatch.ONE_SUITE}\n\n{dispatch.STOP_BY_PID}"))
+        self.assertIn("Never start a second full suite", dispatch.ONE_SUITE)
         self.assertIn("Never use pkill, killall", dispatch.STOP_BY_PID)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})

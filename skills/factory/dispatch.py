@@ -345,6 +345,11 @@ STOP_BY_PID = ("Stop only processes you started, by the PID you recorded. Never 
                "name or pattern: other workers' processes on this host match too.")
 
 
+ONE_SUITE = ("Run full test suites and heavy builds only through the host's capacity command, such as "
+             "/usr/local/libexec/mini-job run -- <command> on Mini. Never start a second full suite or heavy build "
+             "while one of yours is still running.")
+
+
 def worker_brief(worker):
     role = worker["role"]
     sections = [f"Role: {role}"]
@@ -361,6 +366,7 @@ def worker_brief(worker):
         if worker["access"] == "read-shell":
             sections.append("You may run shell commands and checks. Do not edit tracked files, commit, push, or "
                             "change GitHub state. Report findings only.")
+        sections.append(ONE_SUITE)
         sections.append(STOP_BY_PID)
     return "\n\n".join(sections)
 
