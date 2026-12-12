@@ -76,8 +76,12 @@ def setUpModule():
 
 # Wait until the backgrounded nohup has become sleep: until then a closing terminal's SIGHUP can still end it, which
 # would leave nothing behind for the watcher to find.
-LEAVE_SLEEP = ("nohup sleep 120 >/dev/null 2>&1 & "
-               "while [ \"$(ps -o comm= -p $! 2>/dev/null)\" != sleep ]; do sleep 0.05; done; ")
+LEAVE_SLEEP = ("nohup sleep 120 >/dev/null 2>&1 & leftover=$!; tries=0; "
+               "until [ \"$(ps -o comm= -p \"$leftover\")\" = sleep ]; do "
+               "kill -0 \"$leftover\" || { echo 'the leftover exited before it became sleep' >&2; exit 97; }; "
+               "tries=$((tries + 1)); "
+               "[ \"$tries\" -lt 100 ] || { echo 'the leftover did not become sleep within 5 s' >&2; exit 98; }; "
+               "sleep 0.05; done; ")
 
 
 def tearDownModule():
