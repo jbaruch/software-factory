@@ -265,7 +265,11 @@ def load_jev_client(pinned=None):
             if spec is None or spec.loader is None:
                 break
             client = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(client)
+            try:
+                spec.loader.exec_module(client)
+            except (OSError, SyntaxError, ImportError) as exc:
+                raise SelectorUnavailable(f"The installed Jev client could not load ({type(exc).__name__}). "
+                                          "Reinstall coding-policy's jev skill") from None
             return client
     raise SelectorUnavailable("The standard Jev client is not installed. Pin coding-policy's jev-client.py in the "
                               "dispatch launcher, or install the jev skill under $HOME")
@@ -286,6 +290,10 @@ def choose(client, state, questions):
     except client.JevUnavailable as exc:
         # The client's message never carries the request, response or credential.
         raise SelectorUnavailable(f"Jev unavailable: {exc}") from None
+    except ValueError:
+        # A client older than coding-policy 0.10.87 refuses object criteria before sending anything.
+        raise SelectorUnavailable("The installed Jev client refused the request. Update coding-policy's jev skill "
+                                  "to 0.10.87 or later") from None
     return {name: chosen_answer(answers[name]) for name in questions}
 
 

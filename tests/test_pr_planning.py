@@ -8,7 +8,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from jev_fixture import JEV, ok  # noqa: E402
+import jev_fixture  # noqa: E402
+from jev_fixture import ok  # noqa: E402
 
 with patch.object(sys, "dont_write_bytecode", True):
     from skills.factory import dispatch, pr_planning
@@ -35,7 +36,7 @@ def response(payload, choice, reason):
 
 
 REAL_LOAD_JEV_CLIENT = dispatch.load_jev_client
-_JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=JEV)
+_JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=jev_fixture.CLIENT)
 
 
 def setUpModule():
@@ -58,7 +59,7 @@ class PlanningTest(unittest.TestCase):
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only", "HTTPS_PROXY": "fixture-proxy",
                              "SSL_CERT_FILE": "fixture-ca", "REX_SESSION": ""})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning.subprocess, "run")
     def test_reads_every_page_and_selects_the_shared_delivery_boundary(self, run, opener):
         issues = [
@@ -115,7 +116,7 @@ class PlanningTest(unittest.TestCase):
                 self.assertNotIn(name, call.kwargs["env"])
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_unfiled_work_can_stay_separate_or_hand_back_uncertainty(self, github, opener):
         github.return_value = [[item(202, "A separate release boundary", pull=True)]]
@@ -131,7 +132,7 @@ class PlanningTest(unittest.TestCase):
                 self.assertNotIn("candidate", result)
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_delivery_evidence_reaches_jev_for_ordered_changes(self, github, opener):
         github.side_effect = [
@@ -177,7 +178,7 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual((record["summary"], record["delivery"], record["links"]), ("", "", []))
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_rejects_an_unlisted_item_without_retry(self, github, opener):
         github.side_effect = [[[item(201, "Current task"), item(202, "Adjacent task")]], [[]]]
@@ -190,7 +191,7 @@ class PlanningTest(unittest.TestCase):
         self.assertIn("Continue PR planning", err)
         opener.assert_called_once()
 
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_host_outage_keeps_its_original_reason_without_reads(self, github, opener):
         status, result, err = self.invoke(outage="tunnel")
@@ -202,7 +203,7 @@ class PlanningTest(unittest.TestCase):
         opener.assert_not_called()
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_no_shortlist_when_the_full_open_backlog_exceeds_the_jev_limit(self, github, opener):
         github.side_effect = [[[item(number, f"Open work {number}")
@@ -221,7 +222,7 @@ class PlanningTest(unittest.TestCase):
         github.assert_not_called()
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_parent_links_add_exact_cross_repo_context_without_neighbor_scanning(self, github, opener):
         github.side_effect = [

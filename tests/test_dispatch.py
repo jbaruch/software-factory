@@ -6,11 +6,13 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import types
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from jev_fixture import JEV, PATH as CLIENT_PATH, ok  # noqa: E402
+import jev_fixture  # noqa: E402
+from jev_fixture import PATH as CLIENT_PATH, ok  # noqa: E402
 
 with patch.object(sys, "dont_write_bytecode", True):
     from skills.factory import dispatch
@@ -65,7 +67,7 @@ def opened(command, **kwargs):
 
 
 REAL_LOAD_JEV_CLIENT = dispatch.load_jev_client
-_JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=JEV)
+_JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=jev_fixture.CLIENT)
 
 
 def setUpModule():
@@ -80,7 +82,7 @@ def tearDownModule():
 class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "datetime", wraps=datetime)
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_measured_burn_reaches_jev_without_turning_a_forecast_into_a_quota_limit(self, rex, opener, clock):
         first = datetime(2024, 12, 5, 12, tzinfo=timezone.utc)
@@ -144,7 +146,7 @@ class DispatchTest(unittest.TestCase):
         discover.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_repeated_dispatch_applies_each_choice_and_supplies_projected_pool_use(self, rex, opener):
         requests = []
@@ -197,7 +199,7 @@ class DispatchTest(unittest.TestCase):
                          ["grok", "--model", "sample-review", "--effort", "high", "-p"])
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_role_loads_its_own_instructions_into_the_exact_native_prompt(self, rex, opener):
         data = batch()
@@ -226,7 +228,7 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("/local/exact.patch", json.dumps(request))
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_missing_role_uses_the_same_request_to_select_and_preload(self, rex, opener):
         fixture = batch()
@@ -260,7 +262,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("Read /local/evidence", command[-1])
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_uncertain_invalid_or_disallowed_role_cannot_launch(self, rex, opener):
         cases = (
@@ -351,6 +353,20 @@ class DispatchTest(unittest.TestCase):
             with self.subTest(path=bad), self.assertRaisesRegex(dispatch.SelectorUnavailable, reason):
                 REAL_LOAD_JEV_CLIENT(bad)
 
+    def test_unreadable_pinned_client_takes_the_unavailable_route(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        pinned = self.install_client(root)
+        pinned.chmod(0)
+        self.addCleanup(pinned.chmod, 0o600)
+        with self.assertRaisesRegex(dispatch.SelectorUnavailable, "could not load"):
+            REAL_LOAD_JEV_CLIENT(str(pinned))
+
+    def test_a_client_that_refuses_the_request_takes_the_unavailable_route(self):
+        older = types.SimpleNamespace(JevUnavailable=type("JevUnavailable", (Exception,), {}),
+                                      ask=lambda *_, **__: (_ for _ in ()).throw(ValueError("object criteria")))
+        with self.assertRaisesRegex(dispatch.SelectorUnavailable, "0.10.87 or later"):
+            dispatch.choose(older, {}, {"q": {"type": "choice", "instructions": "x", "criteria": {"a": {}}}})
+
     def test_unpinned_lookup_searches_home_and_never_the_working_directory(self):
         home = Path(self.enterContext(TemporaryDirectory())).resolve()
         checkout = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -363,7 +379,7 @@ class DispatchTest(unittest.TestCase):
             self.assertTrue(callable(REAL_LOAD_JEV_CLIENT().ask))
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_missing_client_takes_the_unavailable_route_without_a_request(self, rex, network):
         with patch.object(dispatch, "load_jev_client",
@@ -375,11 +391,11 @@ class DispatchTest(unittest.TestCase):
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     def test_request_carries_the_key_and_approved_model_through_the_standard_client(self, network):
         network.return_value = answer("small")
         pools, _, routes, workers = dispatch.prepare(batch())
-        dispatch.select(JEV, workers[0], pools, routes, dispatch.Counter())
+        dispatch.select(jev_fixture.CLIENT, workers[0], pools, routes, dispatch.Counter())
         url, body, headers, timeout = network.call_args.args
         self.assertEqual(json.loads(body)["model"], dispatch.JEV_MODEL)
         self.assertEqual(headers["Authorization"], "Bearer fixture-only")
@@ -438,7 +454,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("Never use pkill, killall", dispatch.STOP_BY_PID)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_copied_id_does_not_reach_jev_or_block_the_other_worker(self, rex, opener):
         input_batch = batch(2)
@@ -454,7 +470,7 @@ class DispatchTest(unittest.TestCase):
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "datetime", wraps=datetime)
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_elapsed_reset_removes_only_the_affected_route(self, rex, opener, clock):
         clock.now.return_value = datetime(2026, 12, 5, 22, tzinfo=timezone.utc)
@@ -489,7 +505,7 @@ class DispatchTest(unittest.TestCase):
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "datetime", wraps=datetime)
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_reset_crossed_during_jev_call_prevents_launch(self, rex, opener, clock):
         clock.now.side_effect = [
@@ -512,7 +528,7 @@ class DispatchTest(unittest.TestCase):
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_incompatible_profiles_never_reach_jev_and_other_workers_still_launch(self, rex, opener):
         workers = batch(3)
@@ -532,7 +548,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(set(request["state"]["routes"]), {"small"})
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_plurality_can_launch_among_three_compatible_routes(self, rex, opener):
         workers = batch()
@@ -552,7 +568,7 @@ class DispatchTest(unittest.TestCase):
         rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_one_route_still_has_explicit_uncertainty(self, rex, opener):
         workers = batch()
@@ -570,7 +586,7 @@ class DispatchTest(unittest.TestCase):
         rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_explicit_uncertainty_hands_back_without_trying_other_routes(self, rex, opener):
         opener.return_value = answer(
@@ -586,7 +602,7 @@ class DispatchTest(unittest.TestCase):
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_unlisted_choice_or_wrong_model_never_launches(self, rex, opener):
         opener.side_effect = [answer("unlisted"), answer("small", model="unapproved-model")]
@@ -595,7 +611,7 @@ class DispatchTest(unittest.TestCase):
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_nonfinite_preference_never_launches(self, rex, opener):
         opener.return_value = answer("small", probability=float("nan"))
@@ -604,7 +620,7 @@ class DispatchTest(unittest.TestCase):
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_inconsistent_preference_answer_never_launches(self, rex, opener):
         opener.return_value = answer("small", scores={"small": 0.4, "review": 0.6})
@@ -614,7 +630,7 @@ class DispatchTest(unittest.TestCase):
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "datetime", wraps=datetime)
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_structured_quota_blocks_exhausted_window_and_supplies_runway(self, rex, opener, clock):
         clock.now.return_value = datetime(2026, 12, 5, 22, tzinfo=timezone.utc)
@@ -655,7 +671,7 @@ class DispatchTest(unittest.TestCase):
         rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_unavailable_jev_hands_back_batch_without_retry_or_leaking_error(self, rex, opener):
         opener.return_value = (429, b"private provider response")
@@ -667,7 +683,7 @@ class DispatchTest(unittest.TestCase):
         rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": ""})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_missing_credential_hands_back_without_contacting_any_service(self, rex, opener):
         self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
@@ -676,7 +692,7 @@ class DispatchTest(unittest.TestCase):
 
     @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": ""})
     @patch.object(dispatch, "discover")
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_host_outage_reports_each_assignment_once_without_a_key_or_probes(self, rex, opener, discover):
         workers = batch(3)["workers"]
@@ -725,7 +741,7 @@ class DispatchTest(unittest.TestCase):
         discover.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(JEV, "urllib_transport")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_ambiguous_rex_response_is_not_retried(self, rex, opener):
         opener.return_value = answer("small")
