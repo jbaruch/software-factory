@@ -22,6 +22,21 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Check Python diagnostics
         run: pyright --warnings
+      - name: Install pinned Jev client
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The tests run Factory's selector through coding-policy's standard Jev client with a replaced transport.
+        # Refresh the coding-policy version and digest monthly against upstream releases.
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/jev"
+          gh release download v0.10.87 --repo jbaruch/coding-policy \
+            --pattern coding-policy-0.10.87.tar.gz --dir "$RUNNER_TEMP/jev"
+          cd "$RUNNER_TEMP/jev"
+          echo '350aa345155e83985224101a892af33b076626d9aadd3492a3aa1ca01d1f29f0  coding-policy-0.10.87.tar.gz' | sha256sum --check
+          tar -xzf coding-policy-0.10.87.tar.gz --strip-components 3 coding-policy-0.10.87/skills/jev/jev-client.py
+          echo '9ae9ab09390d0be283caad5e1684c3a3e9d99f79b8eb6caa0307fb31fa2ec724  jev-client.py' | sha256sum --check
+          echo "FACTORY_TEST_JEV_CLIENT=$RUNNER_TEMP/jev/jev-client.py" >> "$GITHUB_ENV"
       - name: Run offline tests
         run: python -m unittest discover -s tests -v
       - name: Check design catalogs

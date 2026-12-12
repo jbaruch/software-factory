@@ -8,7 +8,7 @@ balancing. The command configures no accounts or schedules.
 from argparse import ArgumentParser
 from collections import Counter
 from datetime import datetime, timezone
-from http.client import HTTPException
+import importlib.util
 import json
 import math
 import os
@@ -17,8 +17,6 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
-from urllib.error import HTTPError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 if __package__:
     from . import pr_planning
@@ -32,7 +30,10 @@ else:
     from specialists import ROLE_BRIEFS, role_choices
 
 
-JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
+# The standard client ships in jbaruch/coding-policy's jev skill; see its references/client-contract.md.
+JEV_SKILL = "acr__jbaruch__coding-policy__jev"
+AGENT_DIRS = (".claude", ".codex", ".cursor", ".agents")
+JEV_TIMEOUT_SECONDS = 10
 # Re-evaluate on demand when changing the version or the routing question.
 # Standing operator approval for jev-1.14.0 / worker-route-v4:
 # https://github.com/jbaruch/software-factory/pull/326#issuecomment-7449739425
@@ -80,11 +81,6 @@ PROMPT = (
 
 class SelectorUnavailable(Exception):
     pass
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def native_argv(value):
@@ -228,12 +224,6 @@ def prepare(batch):
     return pools, resets, routes, workers
 
 
-def probability(value):
-    if type(value) not in (int, float) or not 0 <= value <= 1:
-        raise ValueError("Invalid probability")
-    return value
-
-
 def usage_for_jev(evidence, assigned, now):
     usage = {k: v for k, v in evidence.items() if k != "observed_at"}
     usage["new_launches"] = assigned
@@ -258,40 +248,57 @@ def usage_for_jev(evidence, assigned, now):
     return usage
 
 
-def chosen_answer(result, question, criteria):
-    answer = result["answers"][question]
+def load_jev_client(pinned=None):
+    """Load the standard Jev client from the launcher-pinned path, or else from an installed jev skill under $HOME.
+
+    The working directory can be a worker checkout holding PR content, so it is never searched. A missing, linked
+    or irregular file raises SelectorUnavailable, the recorded unavailable route; nothing falls back to a
+    hand-rolled request.
+    """
+    # An empty pin is still a pin: it fails closed instead of searching $HOME.
+    candidates = ([Path(pinned)] if pinned is not None else
+                  [Path.home() / agent / "skills" / JEV_SKILL / "jev-client.py" for agent in AGENT_DIRS])
+    for path in candidates:
+        if not path.is_absolute():
+            raise SelectorUnavailable("Pin the Jev client with an absolute path")
+        if path.is_file() and os.path.realpath(path) == str(path):
+            spec = importlib.util.spec_from_file_location("jev_client", path)
+            if spec is None or spec.loader is None:
+                break
+            client = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(client)
+            except (OSError, SyntaxError, ImportError) as exc:
+                raise SelectorUnavailable(f"The installed Jev client could not load ({type(exc).__name__}). "
+                                          "Reinstall coding-policy's jev skill") from None
+            return client
+    raise SelectorUnavailable("The standard Jev client is not installed. Pin coding-policy's jev-client.py in the "
+                              "dispatch launcher, or install the jev skill under $HOME")
+
+
+def chosen_answer(answer):
+    """Accept a contract-checked choice only when it is also the most probable option."""
     choice, scores = answer["choice"], answer["probabilities"]
-    if (answer["type"] != "choice" or not isinstance(choice, str) or choice not in criteria
-            or not isinstance(scores, dict) or scores.keys() != criteria.keys()):
-        raise ValueError("Invalid selector choice")
-    preference = probability(scores[choice])
-    if not preference or max(map(probability, scores.values())) != preference:
-        raise ValueError("Selected answer is not a preference winner")
+    preference = scores[choice]
+    if not preference or max(scores.values()) != preference:
+        raise SelectorUnavailable("Jev's choice was not its most probable option")
     return choice, preference
 
 
-def choose(key, state, questions):
-    payload = {"model": JEV_MODEL, "state": state, "questions": questions}
-    request = Request(JEV_ENDPOINT, json.dumps(payload).encode(), {
-        "Authorization": "Bearer " + key,
-        "Content-Type": "application/json",
-    })
+def choose(client, state, questions):
     try:
-        with build_opener(NoRedirect()).open(request, timeout=10) as response:
-            result = json.load(response)
-        if result["model"] != JEV_MODEL:
-            raise ValueError("Unexpected selector model")
-        return {name: chosen_answer(result, name, question["criteria"]) for name, question in questions.items()}
-    except HTTPError as exc:
-        code = exc.code
-        exc.close()
-        raise SelectorUnavailable(f"Jev HTTP {code}. Check the host credential, access, or quota") from None
-    except (OSError, ValueError, TypeError, KeyError, HTTPException):
-        # Provider diagnostics may contain the request or credential.
-        raise SelectorUnavailable("Jev unavailable or returned an invalid answer. Check host access") from None
+        answers = client.ask(state, questions, model=JEV_MODEL, timeout=JEV_TIMEOUT_SECONDS)
+    except client.JevUnavailable as exc:
+        # The client's message never carries the request, response or credential.
+        raise SelectorUnavailable(f"Jev unavailable: {exc}") from None
+    except ValueError:
+        # A client older than coding-policy 0.10.87 refuses object criteria before sending anything.
+        raise SelectorUnavailable("The installed Jev client refused the request. Update coding-policy's jev skill "
+                                  "to 0.10.87 or later") from None
+    return {name: chosen_answer(answers[name]) for name in questions}
 
 
-def select(key, worker, subscriptions, routes, assigned):
+def select(client, worker, subscriptions, routes, assigned):
     options = {route: {field: routes[route][field] for field in (*ROUTE_FIELDS, "fit")}
                for route in worker["routes"]}
     pools = {option["pool"] for option in options.values()}
@@ -315,7 +322,7 @@ def select(key, worker, subscriptions, routes, assigned):
         },
         "routes": options,
     }
-    answers = choose(key, state, questions)
+    answers = choose(client, state, questions)
     choice, preference = answers[QUESTION]
     if roles is not None:
         role, _ = answers[ROLE_QUESTION]
@@ -402,7 +409,7 @@ def worker_record(cwd, name):
         attempt += 1
 
 
-def dispatch(batch, session, quota_path=None):
+def dispatch(batch, session, quota_path=None, jev_client=None):
     pools, resets, routes, workers = prepare(batch)
     if quota_path is not None:
         add_measured_burn(pools, quota_path)
@@ -410,6 +417,12 @@ def dispatch(batch, session, quota_path=None):
     problem = None if key.strip() and "\r" not in key and "\n" not in key else (
         "Supply TYPESAFE_API_KEY through the host secret store"
     )
+    client = None
+    if problem is None:
+        try:
+            client = load_jev_client(jev_client)
+        except SelectorUnavailable as exc:
+            problem = str(exc)
     assigned: Counter[str] = Counter()
     rex_env = {name: value for name, value in os.environ.items() if name != "TYPESAFE_API_KEY"}
     for worker in workers:
@@ -431,7 +444,8 @@ def dispatch(batch, session, quota_path=None):
         role, choice, preference, reason = worker.get("role"), None, None, problem
         if problem is None:
             try:
-                role, choice, preference, reason = select(key, {**worker, "routes": eligible}, pools, routes, assigned)
+                role, choice, preference, reason = select(client, {**worker, "routes": eligible}, pools, routes,
+                                                          assigned)
             except SelectorUnavailable as exc:
                 problem = reason = str(exc)
         # A reset can occur while the selector is answering.
@@ -535,7 +549,7 @@ def observe_worker(session, block, exit_file=None):
     return {"state": "unverified"}
 
 
-def plan_main(request, jev_unavailable):
+def plan_main(request, jev_unavailable, jev_client=None):
     repo, subject = pr_planning.read_subject(request)
     try:
         if jev_unavailable is not None:
@@ -543,7 +557,8 @@ def plan_main(request, jev_unavailable):
         key = os.environ.get("TYPESAFE_API_KEY", "")
         if not key.strip() or "\r" in key or "\n" in key:
             raise SelectorUnavailable("Supply TYPESAFE_API_KEY through the host secret store")
-        print(json.dumps(pr_planning.recommend(repo, subject, lambda state, questions: choose(key, state, questions))))
+        client = load_jev_client(jev_client)
+        print(json.dumps(pr_planning.recommend(repo, subject, lambda state, questions: choose(client, state, questions))))
         return 0
     except (SelectorUnavailable, pr_planning.PlanningUnavailable) as exc:
         print(json.dumps({"status": "unavailable", "reason": str(exc)}))
@@ -551,12 +566,12 @@ def plan_main(request, jev_unavailable):
         return 1
 
 
-def main(jev_unavailable: str | None = None) -> int:
+def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> int:
     result_code = 0
     try:
         request = json.load(sys.stdin)
         if isinstance(request, dict) and set(request) == {"plan_pr"}:
-            return plan_main(request["plan_pr"], jev_unavailable)
+            return plan_main(request["plan_pr"], jev_unavailable, jev_client)
         session = os.environ.get("REX_SESSION")
         if not session:
             print("Run from the foreman's Rex session on the worker host", file=sys.stderr)
@@ -576,7 +591,7 @@ def main(jev_unavailable: str | None = None) -> int:
         if not key.strip() or "\r" in key or "\n" in key:
             raise ValueError("Supply TYPESAFE_API_KEY through the host secret store")
         quota_path = Path.home() / ".local/state/software-factory/quota-samples-v1.sqlite3"
-        for item in dispatch(host_batch(request, session), session, quota_path):
+        for item in dispatch(host_batch(request, session), session, quota_path, jev_client):
             if item["status"] == "pane_opened":
                 item["process"] = observe_worker(session, item["rex"]["block_ids"][0], item["exit_file"])
             print(json.dumps(item), flush=True)
@@ -598,4 +613,7 @@ if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("--jev-unavailable", choices=JEV_UNAVAILABLE,
                         help="Report a host Jev outage without probing or launching workers")
-    raise SystemExit(main(parser.parse_args().jev_unavailable))
+    parser.add_argument("--jev-client", metavar="PATH",
+                        help="Absolute path of the installed standard Jev client, pinned by the trusted launcher")
+    arguments = parser.parse_args()
+    raise SystemExit(main(arguments.jev_unavailable, arguments.jev_client))

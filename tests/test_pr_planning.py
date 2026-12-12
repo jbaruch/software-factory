@@ -1,12 +1,15 @@
 """Offline coverage for the whole-backlog read-only planning mode."""
 
-from io import BytesIO, StringIO
+from io import StringIO
 import json
 import os
 import subprocess
 import sys
 import unittest
 from unittest.mock import patch
+
+import jev_fixture  # noqa: E402
+from jev_fixture import ok  # noqa: E402
 
 with patch.object(sys, "dont_write_bytecode", True):
     from skills.factory import dispatch, pr_planning
@@ -21,15 +24,27 @@ def item(number, title, *, pull=False, draft=False, body=""):
 
 def response(payload, choice, reason):
     chosen = {pr_planning.MATCH: choice, pr_planning.REASON: reason}
-    return BytesIO(json.dumps({
+    return ok(json.dumps({
         "model": dispatch.JEV_MODEL,
         "answers": {
-            name: {"type": "choice", "choice": selected,
+            name: {"type": "choice", "choice": selected, "confidence": 0.9,
                    "probabilities": {option: float(option == selected) for option in question["criteria"]}}
             for name, question in payload["questions"].items()
             for selected in (chosen[name],)
         },
     }).encode())
+
+
+REAL_LOAD_JEV_CLIENT = dispatch.load_jev_client
+_JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=jev_fixture.CLIENT)
+
+
+def setUpModule():
+    _JEV_LOADER.start()
+
+
+def tearDownModule():
+    _JEV_LOADER.stop()
 
 
 class PlanningTest(unittest.TestCase):
@@ -44,7 +59,7 @@ class PlanningTest(unittest.TestCase):
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only", "HTTPS_PROXY": "fixture-proxy",
                              "SSL_CERT_FILE": "fixture-ca", "REX_SESSION": ""})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning.subprocess, "run")
     def test_reads_every_page_and_selects_the_shared_delivery_boundary(self, run, opener):
         issues = [
@@ -64,8 +79,8 @@ class PlanningTest(unittest.TestCase):
         ]
         run.side_effect = [subprocess.CompletedProcess([], 0, stdout=json.dumps(pages)) for pages in (issues, pulls)]
 
-        def choose(request, **_):
-            payload = json.loads(request.data)
+        def choose(url, body, headers, timeout):
+            payload = json.loads(body)
             self.assertNotIn("DO-NOT-SEND-RAW-BODY", json.dumps(payload))
             self.assertNotIn("DO-NOT-SEND-TEMPLATE", json.dumps(payload))
             self.assertEqual(payload["state"]["current"]["links"][0], {
@@ -83,14 +98,14 @@ class PlanningTest(unittest.TestCase):
             self.assertEqual([link["number"] for link in linked[1]["links"]], [101])
             return response(payload, "202", "compatibility")
 
-        opener.return_value.open.side_effect = choose
+        opener.side_effect = choose
         status, result, err = self.invoke()
         assert result is not None
         self.assertEqual((status, err), (0, ""))
         self.assertEqual(result["status"], "recommend")
         self.assertEqual(result["candidate"]["url"], "https://github.com/example/consumer/pull/202")
         self.assertIn("compatibility", result["reason"])
-        opener.return_value.open.assert_called_once()
+        opener.assert_called_once()
         self.assertEqual(run.call_count, 2)
         for call, collection in zip(run.call_args_list, ("issues", "pulls")):
             self.assertEqual(call.args[0], [
@@ -101,15 +116,15 @@ class PlanningTest(unittest.TestCase):
                 self.assertNotIn(name, call.kwargs["env"])
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_unfiled_work_can_stay_separate_or_hand_back_uncertainty(self, github, opener):
         github.return_value = [[item(202, "A separate release boundary", pull=True)]]
         request = {"plan_pr": {"repo": "example/consumer", "scope": "Fix the build error"}}
         for choice in ("keep_separate", "not_sure"):
             with self.subTest(choice=choice):
-                opener.return_value.open.side_effect = lambda request, **_: response(
-                    json.loads(request.data), choice, "not_sure"
+                opener.side_effect = lambda url, body, headers, timeout: response(
+                    json.loads(body), choice, "not_sure"
                 )
                 status, result, err = self.invoke(request=request)
                 assert result is not None
@@ -117,7 +132,7 @@ class PlanningTest(unittest.TestCase):
                 self.assertNotIn("candidate", result)
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_delivery_evidence_reaches_jev_for_ordered_changes(self, github, opener):
         github.side_effect = [
@@ -138,8 +153,8 @@ class PlanningTest(unittest.TestCase):
             "before switching standing inbox consumers."
         )
 
-        def choose(request, **_):
-            payload = json.loads(request.data)
+        def choose(url, body, headers, timeout):
+            payload = json.loads(body)
             self.assertEqual(payload["state"]["current"]["scope"], scope)
             candidate = payload["state"]["open_backlog"][0]
             self.assertIn("Cut over only after", candidate["delivery"])
@@ -149,11 +164,11 @@ class PlanningTest(unittest.TestCase):
             self.assertIn("A prerequisite is not a reason to combine", instructions)
             return response(payload, "keep_separate", "not_sure")
 
-        opener.return_value.open.side_effect = choose
+        opener.side_effect = choose
         status, result, err = self.invoke(request={"plan_pr": {"repo": "example/consumer", "scope": scope}})
         assert result is not None
         self.assertEqual((status, result["status"], err), (0, "keep_separate", ""))
-        opener.return_value.open.assert_called_once()
+        opener.assert_called_once()
 
     def test_unclosed_fence_cannot_supply_summary_links_or_delivery_evidence(self):
         record = pr_planning.card(
@@ -163,20 +178,20 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual((record["summary"], record["delivery"], record["links"]), ("", "", []))
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_rejects_an_unlisted_item_without_retry(self, github, opener):
         github.side_effect = [[[item(201, "Current task"), item(202, "Adjacent task")]], [[]]]
-        opener.return_value.open.side_effect = lambda request, **_: response(
-            json.loads(request.data), "9999", "compatibility"
+        opener.side_effect = lambda url, body, headers, timeout: response(
+            json.loads(body), "9999", "compatibility"
         )
         status, result, err = self.invoke()
         assert result is not None
         self.assertEqual((status, result["status"]), (1, "unavailable"))
         self.assertIn("Continue PR planning", err)
-        opener.return_value.open.assert_called_once()
+        opener.assert_called_once()
 
-    @patch.object(dispatch, "build_opener")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_host_outage_keeps_its_original_reason_without_reads(self, github, opener):
         status, result, err = self.invoke(outage="tunnel")
@@ -188,7 +203,7 @@ class PlanningTest(unittest.TestCase):
         opener.assert_not_called()
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_no_shortlist_when_the_full_open_backlog_exceeds_the_jev_limit(self, github, opener):
         github.side_effect = [[[item(number, f"Open work {number}")
@@ -207,7 +222,7 @@ class PlanningTest(unittest.TestCase):
         github.assert_not_called()
 
     @patch.dict(os.environ, {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(dispatch, "build_opener")
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(pr_planning, "github")
     def test_parent_links_add_exact_cross_repo_context_without_neighbor_scanning(self, github, opener):
         github.side_effect = [
@@ -222,8 +237,8 @@ class PlanningTest(unittest.TestCase):
             {**item(99, "Earlier compatible release"), "state": "closed"},
         ]
 
-        def choose(request, **_):
-            payload = json.loads(request.data)
+        def choose(url, body, headers, timeout):
+            payload = json.loads(body)
             linked = payload["state"]["linked_work"]
             self.assertEqual([(row["repo"], row["number"], row["candidate"]) for row in linked], [
                 ("example/consumer", 101, True), ("example/provider", 202, False),
@@ -233,7 +248,7 @@ class PlanningTest(unittest.TestCase):
                              {"101", "105", "keep_separate", "not_sure"})
             return response(payload, "keep_separate", "not_sure")
 
-        opener.return_value.open.side_effect = choose
+        opener.side_effect = choose
         status, result, err = self.invoke(request={"plan_pr": {"repo": "example/consumer", "number": 201}})
         assert result is not None
         self.assertEqual((status, result["status"], err), (0, "keep_separate", ""))

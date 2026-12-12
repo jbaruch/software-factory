@@ -4,7 +4,7 @@ A small skill for choosing specialists, models, and thinking levels across paral
 
 To adopt the skill in a project, run `acr install github:jbaruch/software-factory`, then `acr realize`.
 
-Realize the skill for the foreman's agent. Rex workers need their briefs, not a Factory installation. The selector discovers eligible Claude Code, Codex, Grok, and Antigravity worker routes on the Rex host.
+Realize the skill for the foreman's agent. Its selector calls TypeSafe through the standard Jev client from [jbaruch/coding-policy](https://github.com/jbaruch/coding-policy)'s `jev` skill. Install that skill under `$HOME` or pin its `jev-client.py` with the launcher's `--jev-client` argument. Rex workers need their briefs, not a Factory installation. The selector discovers eligible Claude Code, Codex, Grok, and Antigravity worker routes on the Rex host.
 
 Enable `sharedSkills: true` for Antigravity foremen. Grok reads the shared tree or one compatible native skill tree. Use [ACR's supported adapter combinations](https://github.com/jbaruch/agentic-context-registry/blob/main/docs/adapters.md). For a standalone install, download a verified release and use the skill under `skills/factory` in that package. Read its references and invoke its selector from that same installed copy.
 
