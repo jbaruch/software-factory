@@ -349,7 +349,7 @@ class DispatchTest(unittest.TestCase):
         link = root / "linked-client.py"
         link.symlink_to(pinned)
         for bad, reason in ((str(link), "not installed"), (str(root / "missing.py"), "not installed"),
-                            ("relative/jev-client.py", "absolute path")):
+                            ("relative/jev-client.py", "absolute path"), ("", "absolute path")):
             with self.subTest(path=bad), self.assertRaisesRegex(dispatch.SelectorUnavailable, reason):
                 REAL_LOAD_JEV_CLIENT(bad)
 

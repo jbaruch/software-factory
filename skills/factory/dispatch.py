@@ -255,7 +255,8 @@ def load_jev_client(pinned=None):
     or irregular file raises SelectorUnavailable, the recorded unavailable route; nothing falls back to a
     hand-rolled request.
     """
-    candidates = ([Path(pinned)] if pinned else
+    # An empty pin is still a pin: it fails closed instead of searching $HOME.
+    candidates = ([Path(pinned)] if pinned is not None else
                   [Path.home() / agent / "skills" / JEV_SKILL / "jev-client.py" for agent in AGENT_DIRS])
     for path in candidates:
         if not path.is_absolute():
