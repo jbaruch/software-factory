@@ -112,7 +112,8 @@ def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
     deadline = time.monotonic() + grace
     # Rescan through the grace period: a survivor may start another marked process while it stops.
     while True:
-        current = {pid for pid in tagged(marker, group) if alive(pid)}
+        # Keep counting processes already found: one found through a parent drops out of the scan once it exits.
+        current = {pid for pid in tagged(marker, group) | set(seen) if alive(pid)}
         new = current - set(seen)
         if new:
             seen.update({pid: ("?", "?") for pid in new})
@@ -121,7 +122,6 @@ def reap(marker, survivors_file, pgid_file=None, grace=GRACE_SECONDS):
         if not current or time.monotonic() >= deadline:
             break
         time.sleep(0.1)
-    # Keep every process already found: one found through a parent drops out of the scan once that parent exits.
     remaining = {pid for pid in tagged(marker, group) | set(seen) if alive(pid)}
     late = remaining - set(seen)
     seen.update({pid: ("?", "?") for pid in late})

@@ -117,6 +117,29 @@ class ReapTest(unittest.TestCase):
         self.assertFalse(alive(late))
         self.assertIn(str(late), (folder / "survivors").read_text())
 
+    def test_a_child_found_through_its_parent_keeps_the_full_grace_period(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        # The parent carries the marker; its detached child does not, and needs 1 s to stop after SIGTERM.
+        child = ("import pathlib, signal, sys, time\n"
+                 "signal.signal(signal.SIGTERM, lambda *_: (time.sleep(1), pathlib.Path(sys.argv[1], 'clean')"
+                 ".write_text('done'), sys.exit(0)))\n"
+                 "pathlib.Path(sys.argv[1], 'ready').write_text('ready')\n"
+                 "time.sleep(120)\n")
+        parent = subprocess.Popen([sys.executable, "-c",
+                                   "import subprocess, sys, time\n"
+                                   "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]], env={},"
+                                   " start_new_session=True)\n"
+                                   "time.sleep(120)\n", child, str(folder)],
+                                  env={**os.environ, "FACTORY_WORKER": "grace-1-1-acac"})
+        self.addCleanup(parent.kill)
+        deadline = time.monotonic() + 10
+        while not (folder / "ready").exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.assertEqual(reap.reap("grace-1-1-acac", folder / "survivors", grace=4), 0)
+        self.assertTrue((folder / "clean").exists(), "the child was killed before it finished stopping")
+        self.assertEqual(len((folder / "survivors").read_text().splitlines()), 2)
+
     def test_an_empty_staged_status_publishes_129(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         exit_file = folder / "w.exit"
