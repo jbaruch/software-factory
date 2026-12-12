@@ -158,7 +158,10 @@ def settle(marker, survivors_file, pgid_file, exit_file):
             status = ""
         if not status.strip().isdigit():
             status = "129\n"
-        publish(exit_file, status)
+        # A launcher that found no ready watcher published its own status before exiting, and this runs only after
+        # it exited, so keep that status.
+        if not Path(exit_file).exists():
+            publish(exit_file, status)
         with suppress(OSError):
             Path(f"{exit_file}.watching").unlink()
     return code

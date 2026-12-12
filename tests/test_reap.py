@@ -140,6 +140,13 @@ class ReapTest(unittest.TestCase):
         self.assertTrue((folder / "clean").exists(), "the child was killed before it finished stopping")
         self.assertEqual(len((folder / "survivors").read_text().splitlines()), 2)
 
+    def test_a_late_watcher_keeps_the_status_its_launcher_published(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        exit_file = folder / "w.exit"
+        exit_file.write_text("0\n")
+        reap.settle("late-2-1-baba", folder / "survivors", None, exit_file)
+        self.assertEqual(exit_file.read_text(), "0\n")
+
     def test_an_empty_staged_status_publishes_129(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         exit_file = folder / "w.exit"
