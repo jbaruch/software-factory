@@ -157,6 +157,53 @@ class DispatchTest(unittest.TestCase):
             dispatch.host_batch({"workers": batch()["workers"]}, "test-session")
         discover.assert_not_called()
 
+    @staticmethod
+    def public_batch():
+        fixture = batch()
+        small = fixture["routes"]["small"]
+        fixture["routes"].update({
+            "astra-low": {**small, "model": "gpt-6.3-astra", "thinking": "low"},
+            "astra-medium": {**small, "model": "gpt-6.3-astra", "thinking": "medium"},
+            "fable-high": {**small, "provider": "claude", "model": "fable", "thinking": "high",
+                           "argv": ["claude", "--model", "{model}", "--effort", "{thinking}", "-p", "{brief}"]},
+        })
+        fixture["workers"][0].update(public=True, routes=list(fixture["routes"]))
+        return fixture
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_public_work_offers_only_the_strongest_models_at_medium_effort_or_higher(self, rex, opener):
+        opener.return_value = answer("fable-high", candidates=("astra-medium", "fable-high"))
+
+        result, = dispatch.dispatch(self.public_batch(), "test-session")
+
+        self.assertEqual(result["status"], "pane_opened")
+        self.assertEqual((result["model"], result["thinking"]), ("fable", "high"))
+        self.assertEqual(result["eligible_routes"], ["astra-medium", "fable-high"])
+        offered = json.loads(opener.call_args.args[1])["state"]["routes"]
+        self.assertEqual(sorted(offered), ["astra-medium", "fable-high"])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_public_work_without_a_strongest_route_is_not_sure_and_never_asks_jev(self, rex, opener):
+        fixture = self.public_batch()
+        fixture["workers"][0]["routes"] = ["small", "review", "astra-low"]
+
+        result, = dispatch.dispatch(fixture, "test-session")
+
+        self.assertEqual(result["status"], "not_sure")
+        self.assertIn("medium effort or higher for this public assignment", result["reason"])
+        opener.assert_not_called()
+        rex.assert_not_called()
+
+    def test_public_flag_must_be_a_boolean(self):
+        fixture = batch()
+        fixture["workers"][0]["public"] = "yes"
+        with self.assertRaisesRegex(ValueError, "Mark public work"):
+            dispatch.prepare(fixture)
+
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
