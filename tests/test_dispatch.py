@@ -68,10 +68,14 @@ def opened(command, **kwargs):
 
 REAL_LOAD_JEV_CLIENT = dispatch.load_jev_client
 _JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=jev_fixture.CLIENT)
+_CASES_DIR = TemporaryDirectory()
+_CASES = patch.object(dispatch, "CASES_DIR", Path(_CASES_DIR.name) / "jev-cases")
 
 
 def setUpModule():
     _JEV_LOADER.start()
+    # Never write replay cases into the real host state.
+    _CASES.start()
 
 
 # Wait until the backgrounded nohup has become sleep: until then a closing terminal's SIGHUP can still end it, which
@@ -89,6 +93,56 @@ LEAVE_SLEEP = ("nohup sleep 120 >/dev/null 2>&1 & leftover=$!; tries=0; "
 def tearDownModule():
     _JEV_LOADER.stop()
     WORKDIR.cleanup()
+
+
+class ReplayCaseTest(unittest.TestCase):
+    def setUp(self):
+        self.cases = Path(self.enterContext(TemporaryDirectory())) / "jev-cases"
+        self.enterContext(patch.object(dispatch, "CASES_DIR", self.cases))
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_each_selector_call_is_recorded_as_a_replay_case_without_the_brief(self, rex, opener):
+        opener.return_value = answer("review")
+
+        result, = dispatch.dispatch(batch(), "test-session")
+
+        self.assertEqual(result["status"], "pane_opened")
+        lines = (self.cases / f"{dispatch.QUESTION}.jsonl").read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        case = json.loads(lines[0])
+        sent = json.loads(opener.call_args.args[1])
+        self.assertEqual(case["state"], sent["state"])
+        self.assertEqual(case["question"], sent["questions"][dispatch.QUESTION])
+        self.assertEqual((case["format"], case["model"], case["question_id"]),
+                         (dispatch.CASE_FORMAT, dispatch.JEV_MODEL, dispatch.QUESTION))
+        self.assertEqual(case["answer"]["choice"], "review")
+        self.assertNotIn("/local/evidence", lines[0])
+        self.assertNotIn(ROOT, lines[0])
+        self.assertEqual(self.cases.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.cases / f"{dispatch.QUESTION}.jsonl").stat().st_mode & 0o777, 0o600)
+
+    def test_each_file_keeps_only_its_newest_cases(self):
+        with patch.object(dispatch, "CASE_LIMIT", 3):
+            for number in range(5):
+                dispatch.record_cases({"n": number}, {"q": {"type": "choice"}}, {"q": {"choice": "a"}})
+
+        kept = [json.loads(line)["state"]["n"] for line in (self.cases / "q.jsonl").read_text().splitlines()]
+        self.assertEqual(kept, [2, 3, 4])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_a_recording_failure_warns_and_still_dispatches(self, rex, opener):
+        self.cases.write_text("not a directory")
+        opener.return_value = answer("review")
+
+        with patch.object(sys, "stderr", new_callable=StringIO) as stderr:
+            result, = dispatch.dispatch(batch(), "test-session")
+
+        self.assertEqual(result["status"], "pane_opened")
+        self.assertIn("did not record this Jev call for replay", stderr.getvalue())
 
 
 class DispatchTest(unittest.TestCase):
