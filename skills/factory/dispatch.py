@@ -20,12 +20,12 @@ import sys
 
 if __package__:
     from . import pr_planning
-    from .native_routes import discover, providers_without
+    from .native_routes import STRONG_EFFORTS, STRONGEST, discover, providers_without
     from .quota_samples import add_measured_burn
     from .specialists import ROLE_BRIEFS, role_choices
 else:
     import pr_planning
-    from native_routes import discover, providers_without
+    from native_routes import STRONG_EFFORTS, STRONGEST, discover, providers_without
     from quota_samples import add_measured_burn
     from specialists import ROLE_BRIEFS, role_choices
 
@@ -178,6 +178,8 @@ def validate_workers(workers):
         if "role" in worker and (not isinstance(worker["role"], str) or not worker["role"].strip()
                                  or "\0" in worker["role"]):
             raise ValueError("Supply a readable role name or omit it")
+        if not isinstance(worker.get("public", False), bool):
+            raise ValueError("Mark public work with true or false, or omit it")
 
 
 def description_error(worker):
@@ -437,10 +439,19 @@ def dispatch(batch, session, quota_path=None, jev_client=None):
             yield {"id": name, "status": "invalid_input", "reason": error}
             continue
         matching = [route for route in worker["routes"] if routes[route]["access"] == worker["access"]]
+        if worker.get("public"):
+            matching = [route for route in matching
+                        if routes[route]["model"] in STRONGEST and routes[route]["thinking"] in STRONG_EFFORTS]
         eligible = current_routes(matching, routes, pools, resets)
         if not eligible:
-            reason = ("Native quota is exhausted or the reading passed its reset. Refresh before using those subscriptions."
-                      if matching else f"No verified {worker['access']} launch profile for this assignment.")
+            if matching:
+                reason = ("Native quota is exhausted or the reading passed its reset. "
+                          "Refresh before using those subscriptions.")
+            elif worker.get("public"):
+                reason = (f"No {worker['access']} route on {' or '.join(STRONGEST)} at medium effort or higher "
+                          "for this public assignment.")
+            else:
+                reason = f"No verified {worker['access']} launch profile for this assignment."
             if missing := providers_without(worker["access"]):
                 reason += f" No {worker['access']} profile exists for {', '.join(missing)}."
             if unavailable := batch.get("unavailable"):

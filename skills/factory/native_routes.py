@@ -282,6 +282,11 @@ FITS = {
 }
 
 
+# The ledger's top two models. Public, owner-attributed work goes only to these, at medium effort or higher.
+STRONGEST = ("gpt-6.3-astra", "fable")
+STRONG_EFFORTS = ("medium", "high", "xhigh")
+
+
 def model_fit(name: str, label: str) -> str:
     """Return the ledger fit for a catalog model, ignoring an Antigravity effort suffix."""
     return FITS.get(name) or FITS.get(re.sub(r"-(?:low|medium|high|xhigh)$", "", name), label)

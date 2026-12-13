@@ -45,6 +45,8 @@ Use the [worker selector](references/model-selection.md) for every new worker, i
 
 The selector opens named Rex windows for decided routes. On `not_sure`, choose deliberately from the same role, task, and eligible subscription evidence. Record the choice and one-line reason in the existing assignment. Use the same window naming for a foreman launch. Never bypass the selector on the first attempt.
 
+Mark public work `"public": true`: anything published or attributed to the owner, such as upstream issues, PR text, posts or replies. On its `not_sure`, wait for a strongest-model route; never choose a weaker one.
+
 Pass `--ephemeral` on every one-shot `codex exec` launch through Rex, including reviews and retries. Never retry without it. Leave interactive Codex sessions unchanged.
 
 Use the repository's host-capacity command for the heavy local builds and full test runs it covers on that host. Let that command own the wait, build parallelism, and cache. Continue independent analysis, edits, and reviews while a check waits. Do not bypass the command or turn a host slot into a worker limit.
