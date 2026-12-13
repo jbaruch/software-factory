@@ -45,7 +45,7 @@ Use the [worker selector](references/model-selection.md) for every new worker, i
 
 The selector opens named Rex windows for decided routes. On `not_sure`, choose deliberately from the same role, task, and eligible subscription evidence. Record the choice and one-line reason in the existing assignment. Use the same window naming for a foreman launch. Never bypass the selector on the first attempt.
 
-Mark public work `"public": true`: anything published or attributed to the owner, such as upstream issues, PR text, posts or replies. On its `not_sure`, wait for a strongest-model route; never choose a weaker one.
+Mark public work `"public": true`: anything published or attributed to the owner, such as upstream issues, PR text, posts or replies. On its `not_sure`, wait until Factory offers a route; never launch it on another.
 
 Pass `--ephemeral` on every one-shot `codex exec` launch through Rex, including reviews and retries. Never retry without it. Leave interactive Codex sessions unchanged.
 
