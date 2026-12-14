@@ -92,6 +92,8 @@ LEAVE_SLEEP = ("nohup sleep 120 >/dev/null 2>&1 & leftover=$!; tries=0; "
 
 def tearDownModule():
     _JEV_LOADER.stop()
+    _CASES.stop()
+    _CASES_DIR.cleanup()
     WORKDIR.cleanup()
 
 
@@ -115,8 +117,8 @@ class ReplayCaseTest(unittest.TestCase):
         sent = json.loads(opener.call_args.args[1])
         self.assertEqual(case["state"], sent["state"])
         self.assertEqual(case["question"], sent["questions"][dispatch.QUESTION])
-        self.assertEqual((case["format"], case["model"], case["question_id"]),
-                         (dispatch.CASE_FORMAT, dispatch.JEV_MODEL, dispatch.QUESTION))
+        self.assertEqual((case["schema_version"], case["model"], case["question_id"]),
+                         (dispatch.CASE_SCHEMA_VERSION, dispatch.JEV_MODEL, dispatch.QUESTION))
         self.assertEqual(case["answer"]["choice"], "review")
         self.assertNotIn("/local/evidence", lines[0])
         self.assertNotIn(ROOT, lines[0])

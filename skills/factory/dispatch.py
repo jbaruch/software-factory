@@ -280,12 +280,12 @@ def load_jev_client(pinned=None):
                               "dispatch launcher, or install the jev skill under $HOME")
 
 
-# Replay cases for question changes (#350), owned by this module. Each question ID has one JSON Lines file. Format 1
-# lines are {"format", "id", "recorded_at", "model", "question_id", "question", "state", "answer"}; coding-policy's
+# Replay cases for question changes (#350), owned by this module. Each question ID has one JSON Lines file. Schema version 1
+# lines are {"schema_version", "id", "recorded_at", "model", "question_id", "question", "state", "answer"}; coding-policy's
 # jev-replay.py reads their "id" and "state". They hold only what Jev received and answered, never a brief, checkout
 # or credential. Each file keeps its newest CASE_LIMIT cases, a few weeks of dispatch.
 CASES_DIR = Path.home() / ".local/state/software-factory/jev-cases"
-CASE_FORMAT = 1
+CASE_SCHEMA_VERSION = 1
 CASE_LIMIT = 500
 
 
@@ -304,7 +304,7 @@ def record_cases(state, questions, answers):
                     kept = path.read_text(encoding="utf-8").splitlines()[-(CASE_LIMIT - 1):]
                 except FileNotFoundError:
                     kept = []
-                case = {"format": CASE_FORMAT, "id": f"{name}-{secrets.token_hex(8)}", "recorded_at": recorded_at,
+                case = {"schema_version": CASE_SCHEMA_VERSION, "id": f"{name}-{secrets.token_hex(8)}", "recorded_at": recorded_at,
                         "model": JEV_MODEL, "question_id": name, "question": question, "state": state,
                         "answer": answers[name]}
                 staged = path.with_suffix(".jsonl.tmp")

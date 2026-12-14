@@ -51,6 +51,8 @@ def setUpModule():
 
 def tearDownModule():
     _JEV_LOADER.stop()
+    _CASES.stop()
+    _CASES_DIR.cleanup()
 
 
 class PlanningTest(unittest.TestCase):
