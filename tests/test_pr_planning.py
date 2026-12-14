@@ -2,6 +2,8 @@
 
 from io import StringIO
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import os
 import subprocess
 import sys
@@ -37,14 +39,20 @@ def response(payload, choice, reason):
 
 REAL_LOAD_JEV_CLIENT = dispatch.load_jev_client
 _JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=jev_fixture.CLIENT)
+_CASES_DIR = TemporaryDirectory()
+_CASES = patch.object(dispatch, "CASES_DIR", Path(_CASES_DIR.name) / "jev-cases")
 
 
 def setUpModule():
     _JEV_LOADER.start()
+    # Never write replay cases into the real host state.
+    _CASES.start()
 
 
 def tearDownModule():
     _JEV_LOADER.stop()
+    _CASES.stop()
+    _CASES_DIR.cleanup()
 
 
 class PlanningTest(unittest.TestCase):

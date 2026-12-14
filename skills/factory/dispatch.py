@@ -8,6 +8,7 @@ balancing. The command configures no accounts or schedules.
 from argparse import ArgumentParser
 from collections import Counter
 from datetime import datetime, timezone
+import fcntl
 import importlib.util
 import json
 import math
@@ -17,6 +18,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import time
 
 if __package__:
     from . import pr_planning
@@ -278,6 +280,42 @@ def load_jev_client(pinned=None):
                               "dispatch launcher, or install the jev skill under $HOME")
 
 
+# Replay cases for question changes (#350), owned by this module. Each question ID has one JSON Lines file. Schema version 1
+# lines are {"schema_version", "id", "recorded_at", "model", "question_id", "question", "state", "answer"}; coding-policy's
+# jev-replay.py reads their "id" and "state". They hold only what Jev received and answered, never a brief, checkout
+# or credential. Each file keeps its newest CASE_LIMIT cases, a few weeks of dispatch.
+CASES_DIR = Path.home() / ".local/state/software-factory/jev-cases"
+CASE_SCHEMA_VERSION = 1
+CASE_LIMIT = 500
+
+
+def record_cases(state, questions, answers):
+    """Append this call to each question's replay file. A failure warns and never blocks the dispatch."""
+    recorded_at = int(time.time())  # Unix seconds; the selection clock stays untouched
+    try:
+        CASES_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = os.open(CASES_DIR / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(lock) as held:
+            # Concurrent foremen dispatch at once; each rewrite holds the lock.
+            fcntl.flock(held, fcntl.LOCK_EX)
+            for name, question in questions.items():
+                path = CASES_DIR / f"{name}.jsonl"
+                try:
+                    kept = path.read_text(encoding="utf-8").splitlines()[-(CASE_LIMIT - 1):]
+                except FileNotFoundError:
+                    kept = []
+                case = {"schema_version": CASE_SCHEMA_VERSION, "id": f"{name}-{secrets.token_hex(8)}", "recorded_at": recorded_at,
+                        "model": JEV_MODEL, "question_id": name, "question": question, "state": state,
+                        "answer": answers[name]}
+                staged = path.with_suffix(".jsonl.tmp")
+                staged.write_text("".join(f"{line}\n" for line in (*kept, json.dumps(case, sort_keys=True))),
+                                  encoding="utf-8")
+                staged.chmod(0o600)
+                staged.replace(path)
+    except OSError as exc:
+        print(f"Factory did not record this Jev call for replay: {exc}", file=sys.stderr)
+
+
 def chosen_answer(answer):
     """Accept a contract-checked choice only when it is also the most probable option."""
     choice, scores = answer["choice"], answer["probabilities"]
@@ -297,6 +335,7 @@ def choose(client, state, questions):
         # A client older than coding-policy 0.10.87 refuses object criteria before sending anything.
         raise SelectorUnavailable("The installed Jev client refused the request. Update coding-policy's jev skill "
                                   "to 0.10.87 or later") from None
+    record_cases(state, questions, answers)
     return {name: chosen_answer(answers[name]) for name in questions}
 
 
