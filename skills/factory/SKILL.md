@@ -27,6 +27,8 @@ Process steps in order. Do not skip ahead.
   ```
 
 - Isolate writers under the repository's rules.
+- When the foreman's working directory is the main checkout, it owns that checkout under coding-policy's contract.
+- Never give a worker the main checkout as its cwd.
 - Create every worker worktree under `~/.worktrees`, never in a plan, scratch, or temporary directory.
 - Never lock a task worktree.
 - Write worker input files under `.factory-input/` in the worker's checkout.
