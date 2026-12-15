@@ -152,30 +152,23 @@ class DispatchTest(unittest.TestCase):
     @patch.object(dispatch, "datetime", wraps=datetime)
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_measured_burn_reaches_jev_without_turning_a_forecast_into_a_quota_limit(self, rex, opener, clock):
-        first = datetime(2024, 12, 5, 12, tzinfo=timezone.utc)
-        reset = (first + timedelta(hours=10)).isoformat()
+    def test_quota_windows_reach_jev_with_time_to_reset(self, rex, opener, clock):
+        now = datetime(2024, 12, 5, 12, tzinfo=timezone.utc)
+        clock.now.return_value = now
         workers = batch()
-        opener.side_effect = [answer("review"), answer("review")]
-        path = Path(self.enterContext(TemporaryDirectory())) / "quota.sqlite3"
+        workers["subscriptions"]["included-b"] = {
+            "snapshot": "Current included allowance",
+            "windows": [{"name": "weekly", "remaining_pct": 30,
+                         "reset_at": (now + timedelta(hours=10)).isoformat()}],
+        }
+        opener.return_value = answer("review")
 
-        inputs = []
-        for at, remaining in ((first, 34), (first + timedelta(hours=1), 30)):
-            clock.now.return_value = at
-            workers["subscriptions"]["included-b"] = {
-                "snapshot": "Current included allowance", "observed_at": at.timestamp(),
-                "windows": [{"name": "weekly", "remaining_pct": remaining, "reset_at": reset}],
-            }
-            result, = dispatch.dispatch(workers, "test-session", path)
-            self.assertEqual(result["status"], "pane_opened")
-            state = json.loads(opener.call_args.args[1])["state"]
-            inputs.append(state["subscriptions"]["included-b"]["windows"][0])
+        result, = dispatch.dispatch(workers, "test-session")
 
-        self.assertNotIn("burn_pph", inputs[0])
-        self.assertEqual(inputs[1]["burn_pph"], 4)
-        self.assertEqual(inputs[1]["hours_to_empty"], 7.5)
-        self.assertEqual(inputs[1]["projected_remaining_pct_at_reset"], -6)
-        self.assertEqual(rex.call_count, 2)
+        self.assertEqual(result["status"], "pane_opened")
+        window, = json.loads(opener.call_args.args[1])["state"]["subscriptions"]["included-b"]["windows"]
+        self.assertEqual(window, {"name": "weekly", "remaining_pct": 30,
+                                  "reset_at": (now + timedelta(hours=10)).isoformat(), "hours_to_reset": 10})
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch.subprocess, "run")
@@ -336,7 +329,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("Do not implement fixes.", prompt)
         self.assertIn("Candidate abc123, read /local/exact.patch. Keep $(literal) as data.", prompt)
         self.assertIn("Do not use Bash, shell, or Git.", prompt)
-        self.assertNotIn(dispatch.ROLE_BRIEFS["judge"], prompt)
+        self.assertNotIn(dispatch.ROLE_BRIEFS["backend"], prompt)
         request = json.loads(opener.call_args.args[1])
         self.assertEqual(request["state"]["role"], "code-review")
         self.assertEqual(request["state"]["task"], data["workers"][0]["description"])
@@ -345,78 +338,20 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_missing_role_uses_the_same_request_to_select_and_preload(self, rex, opener):
+    def test_unnamed_role_asks_only_for_a_route_and_adds_no_role_brief(self, rex, opener):
         fixture = batch()
         del fixture["workers"][0]["role"]
-        fixture["workers"][0]["description"] = "Independently check the exact diff for a regression."
+        opener.return_value = answer("review")
 
-        def respond(url, body, headers, timeout):
-            document = json.loads(body)
-            questions = document["questions"]
-            self.assertEqual(set(questions), {dispatch.QUESTION, dispatch.ROLE_QUESTION})
-            choices = questions[dispatch.ROLE_QUESTION]["criteria"]
-            self.assertIn("code-review", choices)
-            self.assertIn("not_sure", choices)
-            self.assertFalse({"judge", "release", "foreman", "standby-reasoner", "backend"} & choices.keys())
-            self.assertNotIn("/local/evidence", json.dumps(document))
-            response = json.loads(answer("review")[1])
-            response["answers"][dispatch.ROLE_QUESTION] = {
-                "type": "choice", "choice": "code-review", "confidence": 0.9,
-                "probabilities": {role: 0.4 if role == "code-review" else 0 for role in choices},
-            }
-            return ok(json.dumps(response).encode())
-
-        opener.side_effect = respond
         result, = dispatch.dispatch(fixture, "test-session")
 
-        opener.assert_called_once()
-        self.assertEqual((result["role"], result["route"]), ("code-review", "review"))
+        self.assertEqual((result["status"], result["role"], result["route"]), ("pane_opened", None, "review"))
+        self.assertEqual(set(json.loads(opener.call_args.args[1])["questions"]), {dispatch.QUESTION})
         command = rex.call_args.args[0]
-        self.assertIn("grok/sample-review high · code-review · worker-0", command)
-        self.assertIn(dispatch.ROLE_BRIEFS["code-review"], command[-1])
-        self.assertIn("Read /local/evidence", command[-1])
-
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
-    @patch.object(jev_fixture, "NETWORK")
-    @patch.object(dispatch.subprocess, "run")
-    def test_uncertain_invalid_or_disallowed_role_cannot_launch(self, rex, opener):
-        cases = (
-            ("not_sure", {"not_sure": 1}),
-            ("judge", {"judge": 1}),
-            ("qa", {"qa": 0}),
-            ("qa", {"qa": 0.2, "code-review": 0.8}),
-        )
-        for selected, scores in cases:
-            with self.subTest(selected=selected, scores=scores):
-                fixture = batch()
-                del fixture["workers"][0]["role"]
-                response = json.loads(answer("review")[1])
-                candidates = dispatch.role_choices("read")
-                response["answers"][dispatch.ROLE_QUESTION] = {
-                    "type": "choice", "choice": selected, "confidence": 0.9,
-                    "probabilities": {**dict.fromkeys(candidates, 0), **scores},
-                }
-                opener.return_value = ok(json.dumps(response).encode())
-
-                result, = dispatch.dispatch(fixture, "test-session")
-                self.assertEqual(result["status"], "not_sure")
-                if selected == "not_sure":
-                    self.assertIn("Name the role", result["reason"])
-        rex.assert_not_called()
-
-    def test_writer_roles_do_not_offer_read_only_review_or_adjudication(self):
-        options = dispatch.role_choices("write-shell")
-        self.assertIn("test-automation", options)
-        self.assertIn("backend", options)
-        self.assertNotIn("code-review", options)
-        self.assertNotIn("qa", options)
-        self.assertNotIn("judge", options)
-        self.assertNotIn("cost", options)
-
-    def test_readers_can_be_assigned_operating_cost_review(self):
-        for access in ("read", "read-shell"):
-            with self.subTest(access=access):
-                self.assertIn("cost", dispatch.role_choices(access))
+        self.assertIn("grok/sample-review high · worker · worker-0", command)
+        self.assertTrue(command[-1].startswith("Read /local/evidence"))
+        for instructions in dispatch.ROLE_BRIEFS.values():
+            self.assertNotIn(instructions, command[-1])
 
     def test_each_attempt_gets_its_own_log_in_a_folder_git_ignores(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -557,8 +492,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("from-argv", log.read_text())
 
     def test_each_role_receives_its_own_instructions_without_other_roles(self):
-        self.assertEqual(len(dispatch.ROLE_BRIEFS), 25)
-        self.assertEqual(len(set(dispatch.ROLE_BRIEFS.values())), 25)
+        self.assertEqual(len(set(dispatch.ROLE_BRIEFS.values())), len(dispatch.ROLE_BRIEFS))
         for role, instructions in dispatch.ROLE_BRIEFS.items():
             with self.subTest(role=role):
                 prompt = dispatch.worker_brief({
@@ -754,7 +688,7 @@ class DispatchTest(unittest.TestCase):
     @patch.object(dispatch, "datetime", wraps=datetime)
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_structured_quota_blocks_exhausted_window_and_supplies_runway(self, rex, opener, clock):
+    def test_structured_quota_blocks_exhausted_window_and_supplies_time_to_reset(self, rex, opener, clock):
         clock.now.return_value = datetime(2026, 12, 5, 22, tzinfo=timezone.utc)
         workers = batch(2)
         workers["workers"][0]["routes"] = ["small"]
@@ -763,7 +697,7 @@ class DispatchTest(unittest.TestCase):
                 {"name": "5h", "remaining_pct": 0}, {"name": "weekly", "remaining_pct": 90},
             ]},
             "included-b": {"snapshot": "Two known windows.", "active_workers": 1, "windows": [
-                {"name": "5h", "remaining_pct": 80, "burn_pph": 10, "reset_at": "2026-12-06T00:00:00Z"},
+                {"name": "5h", "remaining_pct": 80, "reset_at": "2026-12-06T00:00:00Z"},
                 {"name": "weekly", "remaining_pct": 95},
             ]},
         }
@@ -787,9 +721,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual((usage["active_workers"], usage["new_launches"]), (1, 0))
         short, weekly = usage["windows"]
         self.assertEqual(short["hours_to_reset"], 2)
-        self.assertEqual(short["projected_remaining_pct_at_reset"], 60)
-        self.assertNotIn("burn_pph", weekly)
-        self.assertNotIn("projected_remaining_pct_at_reset", weekly)
+        self.assertNotIn("hours_to_reset", weekly)
         rex.assert_called_once()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})

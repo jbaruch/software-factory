@@ -16,8 +16,7 @@ def check(root: Path = ROOT) -> None:
     files = {path.relative_to(skill).as_posix() for path in skill.rglob("*") if path.is_file()}
     if files != {
         "SKILL.md", "references/model-selection.md", "references/model-ledger.md", "references/specialists.md",
-        "references/pr-planning.md", "dispatch.py", "native_routes.py", "pr_planning.py",
-        "quota_samples.py", "reap.py", "specialists.py",
+        "dispatch.py", "native_routes.py", "reap.py", "specialists.py",
     }:
         raise ValueError("The Factory skill must contain only its instructions and selector")
 

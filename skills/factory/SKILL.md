@@ -12,11 +12,7 @@ Process steps in order. Do not skip ahead.
 - At admission, when work becomes ready, and after collecting a terminal result, prepare independent ready assignments for the open seats before waiting.
 - Count live assignments, not panes.
 - Name the concrete reason for any idle seats.
-- Run the PR planner once when planning each new PR. Read its contract in this Factory installation.
-
-  ```text
-  skills/factory/references/pr-planning.md
-  ```
+- Before scoping a PR, check its linked open issues with `gh`. Split work whose rollout or verification differs.
 
 - Keep investigation and independent patches parallel.
 - Use `rex skill show` for unfamiliar commands.
@@ -65,8 +61,7 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - Read the worker's result once from its `log`.
 - Treat a `write-shell` writer that exits without a new commit or a reported blocker in its `log` as a failed launch. Dispatch it again.
 - Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
-- Read the worker's `survivors` JSON. Report any `processes`, with their commands, to the repository whose tests or tools left them. When `cleanup` is not `ran`, stop that worker's leftovers by PID yourself.
-- Stop any other process still running from the worker's checkout or temporary directory, by PID. Never use `pkill`, `killall`, or a kill by name or pattern.
+- Never use `pkill`, `killall`, or a kill by name or pattern. Stop a process only by its PID.
 - Remove a reader's worktree with `git worktree remove` once its result is saved.
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.
