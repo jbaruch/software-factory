@@ -411,6 +411,12 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("code-review", options)
         self.assertNotIn("qa", options)
         self.assertNotIn("judge", options)
+        self.assertNotIn("cost", options)
+
+    def test_readers_can_be_assigned_operating_cost_review(self):
+        for access in ("read", "read-shell"):
+            with self.subTest(access=access):
+                self.assertIn("cost", dispatch.role_choices(access))
 
     def test_each_attempt_gets_its_own_log_in_a_folder_git_ignores(self):
         root = Path(self.enterContext(TemporaryDirectory()))
@@ -551,8 +557,8 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("from-argv", log.read_text())
 
     def test_each_role_receives_its_own_instructions_without_other_roles(self):
-        self.assertEqual(len(dispatch.ROLE_BRIEFS), 24)
-        self.assertEqual(len(set(dispatch.ROLE_BRIEFS.values())), 24)
+        self.assertEqual(len(dispatch.ROLE_BRIEFS), 25)
+        self.assertEqual(len(set(dispatch.ROLE_BRIEFS.values())), 25)
         for role, instructions in dispatch.ROLE_BRIEFS.items():
             with self.subTest(role=role):
                 prompt = dispatch.worker_brief({
