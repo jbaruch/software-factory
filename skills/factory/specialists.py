@@ -62,6 +62,12 @@ ROLE_BRIEFS = {
         "defects and their evidence, or report no findings within scope. If the exact diff is missing, report that gap "
         "without a candidate verdict. Do not implement fixes."
     ),
+    "cost": (
+        "Assess the recurring operating cost the named change adds or removes when the shipped software runs: "
+        "compute, storage, transfer, paid APIs and model calls, licenses and managed services. Price it from current "
+        "published rates or billing data at the stated load, name each source, and mark estimates. Identify unbounded "
+        "or use-scaled spend and the smallest bounded remedy. Do not count the cost of building it."
+    ),
     "sre": (
         "Assess the assigned operational or deployment behavior against current environment evidence. "
         "State how to detect failure, recover, and verify recovery. Mark anything not observed as unverified."
