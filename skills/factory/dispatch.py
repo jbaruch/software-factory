@@ -38,14 +38,18 @@ JEV_TIMEOUT_SECONDS = 10
 # jev-1.14.0, https://github.com/jbaruch/software-factory/pull/326#issuecomment-7449739425) and v5
 # (https://github.com/jbaruch/software-factory/pull/358) asked Jev for a route. The tier questions replace them
 # (operator decision, 2026-12-16): Jev judges only what the task needs, and Factory picks the route among adequate
-# ones by subscription utilization, deterministically.
+# ones by subscription utilization, deterministically. Standing approval of both tier questions, their inputs, the
+# MIN_PROBABILITY floor, TIE_PPH, LAUNCH_POINTS and the answer-to-action mapping:
+# https://github.com/jbaruch/software-factory/pull/359#issuecomment-7783863948
 JEV_MODEL = "jev-1.14.0"
 MODEL_QUESTION = "worker-model-tier-v1"
 THINKING_QUESTION = "worker-thinking-tier-v1"
+# An answer whose own probability is below this goes to the foreman. In the 284-case replay it sent 20 (7%) of the
+# most split answers there, such as a 0.37 tier-5 rating of a two-line fix (operator-approved floor, 2026-12-16).
+MIN_PROBABILITY = 0.4
 HISTORY = Path.home() / ".local/state/software-factory/quota-history-v1.sqlite3"
 # Points of a window one launch is assumed to spend while the history has too few launches to measure it
-# (initial value proposed on its PR, awaiting operator confirmation). Real costs replace it once a pool has three
-# launches in six hours.
+# (operator-approved fallback, 2026-12-16). Real costs replace it once a pool has three launches in six hours.
 LAUNCH_POINTS = 1.0
 # Spare rates within this many points per hour of the best count as a tie, so the cheapest adequate route wins
 # instead of a stronger model on a pool that is only marginally more spare (operator decision, 2026-12-16).
@@ -537,6 +541,9 @@ def dispatch(batch, session, jev_client=None, history=None):
                 problem = reason = str(exc)
         if needs is not None and "not_sure" in (model_need, thinking_need):
             reason = "Jev answered not_sure on the " + ("model tier" if model_need == "not_sure" else "thinking")
+        elif needs is not None and min(model_p, thinking_p) < MIN_PROBABILITY:
+            reason = (f"Jev's {'model tier' if model_p < MIN_PROBABILITY else 'thinking'} answer was below the "
+                      f"{MIN_PROBABILITY} probability floor")
         elif needs is not None:
             # A reset can occur while Jev is answering.
             eligible = current_routes(eligible, routes, pools, resets)

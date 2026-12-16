@@ -755,6 +755,16 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
+    def test_a_split_answer_below_the_floor_goes_to_the_foreman(self, rex, opener):
+        opener.return_value = answer("tier-2", probability=0.39)
+        result, = dispatch.dispatch(batch(), "test-session")
+        self.assertEqual(result["status"], "not_sure")
+        self.assertEqual(result["reason"], "Jev's model tier answer was below the 0.4 probability floor")
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run")
     def test_unlisted_choice_or_wrong_model_never_launches(self, rex, opener):
         unlisted = {**scored("tier-1", dispatch.MODEL_TIERS, 0.8), "tier-6": 0.0}
         opener.side_effect = [answer("tier-6", scores=unlisted), answer(jev_model="unapproved-model")]
