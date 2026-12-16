@@ -9,8 +9,15 @@ from unittest.mock import patch
 with patch.object(sys, "dont_write_bytecode", True):
     from skills.factory import budgets
 
-VALID = {"schema_version": 1, "currency": "USD", "monthly": {"x-api": 100, "github-actions": 0, "gcp": 12.5},
+VALID = {"schema_version": 1, "currency": "USD",
+         "providers": {"x-api": {"monthly": 100, "reset_day": 15, "timezone": "America/Chicago"},
+                       "typesafe": {"monthly": 20, "per_request": 0.002}, "github-actions": {"monthly": 0},
+                       "gcp": {"monthly": 12.5}},
          "quota": {"claude": {"window": "weekly", "percent": 60}}}
+
+
+def provider(**budget):
+    return {"providers": {**VALID["providers"], "x-api": budget}}
 
 
 class BudgetsTest(unittest.TestCase):
@@ -33,10 +40,17 @@ class BudgetsTest(unittest.TestCase):
         for change, message in (
             ({"schema_version": 2}, "Set schema_version to 1"),
             ({"currency": "usd"}, "three-letter ISO 4217"),
-            ({"monthly": [100]}, "monthly as an object"),
-            ({"monthly": {"X API": 1}}, "lowercase words joined by hyphens"),
-            ({"monthly": {"x-api": -1}}, "monthly.x-api as a number of USD at least 0"),
-            ({"monthly": {"x-api": "100"}}, "monthly.x-api as a number"),
+            ({"providers": [100]}, "providers as an object"),
+            ({"providers": {"X API": {"monthly": 1}}}, "lowercase words joined by hyphens"),
+            ({"providers": {"x-api": 100}}, "providers.x-api as an object"),
+            (provider(monthly=-1), "providers.x-api.monthly as a number of USD at least 0"),
+            (provider(monthly="100"), "providers.x-api.monthly as a number"),
+            (provider(monthly=1, reset_day=0), "reset_day as a day of the month from 1 to 31"),
+            (provider(monthly=1, reset_day=32), "reset_day as a day of the month from 1 to 31"),
+            (provider(monthly=1, timezone="Mars/Olympus"), "timezone as an IANA zone"),
+            (provider(monthly=1, per_request=-0.1), "per_request as a number of USD at least 0"),
+            (provider(monthly=1, budget=5), "Remove the unknown keys ['budget'] from providers.x-api"),
+            ({"monthly": {"x-api": 1}}, "Remove the unknown keys ['monthly']"),
             ({"quota": {"claude": {"window": "daily", "percent": 50}}}, "quota.claude as"),
             ({"quota": {"claude": {"window": "weekly", "percent": 101}}}, "quota.claude as"),
             ({"quota": []}, "quota as an object"),
