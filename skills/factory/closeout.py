@@ -80,10 +80,12 @@ PACKAGE_TREES = ("site-packages", "node_modules")
 # They are not unsaved work.
 SETUP_UNTRACKED = ("node_modules", ".tessl")
 # coding-policy's landed check (jbaruch/coding-policy#970; contract in its docstring). Factory never decides landing
-# itself. It is found in the coding-policy that ACR realized beside this copy of Factory, the skill or hook directory
-# this file runs from, and otherwise in a user-level install under $HOME. It is never taken from the worktree being
-# judged, whose content may be an unreviewed PR. Without it, a worktree's Factory files are only reported.
+# itself. It is found in the project's own coding-policy, whichever installer put it there: ACR's release skill beside
+# this copy of Factory, then Tessl's plugin folder in the same project, then a user-level install under $HOME. It is
+# never taken from the worktree being judged, whose content may be an unreviewed PR. Without it, a worktree's Factory
+# files are only reported.
 LANDED_SKILL = "acr__jbaruch__coding-policy__release"
+TESSL_RELEASE = (".tessl", "plugins", "jbaruch", "coding-policy", "skills", "release", "landed-proof.py")
 LANDED_SCRIPT = ("skills", LANDED_SKILL, "landed-proof.py")
 AGENT_DIRS = (".claude", ".codex", ".cursor", ".agents")
 HERE = Path(__file__).resolve().parent
@@ -248,11 +250,14 @@ def idle(path: Path, now):
 
 
 def landed_proof():
-    """The installed landed-proof.py, or None when neither the ACR realization beside this file nor a user-level
-    install ships it. ACR realizes skills in <host>/skills/<skill>/ and copies hooks to <host>/hooks/<hook>/."""
-    beside = {"skills": HERE.parent, "hooks": HERE.parent.parent / "skills"}.get(HERE.parent.name)
-    candidates = [*([beside / LANDED_SKILL / LANDED_SCRIPT[-1]] if beside else []),
-                  *(HOME / agent / Path(*LANDED_SCRIPT) for agent in AGENT_DIRS)]
+    """The installed landed-proof.py, or None when no install ships it. ACR realizes skills in
+    <project>/<host>/skills/<skill>/ and copies hooks to <project>/<host>/hooks/<hook>/; Tessl installs plugins in
+    <project>/.tessl/plugins/<owner>/<name>/ and links each host's skills there."""
+    project = []
+    if HERE.parent.name in ("skills", "hooks"):
+        host = HERE.parent.parent
+        project = [host / "skills" / LANDED_SKILL / LANDED_SCRIPT[-1], host.parent.joinpath(*TESSL_RELEASE)]
+    candidates = [*project, *(HOME / agent / Path(*LANDED_SCRIPT) for agent in AGENT_DIRS)]
     for path in candidates:
         if path.is_file() and os.path.realpath(path) == str(path):
             return path
@@ -296,7 +301,8 @@ def upstreams(clone: Path):
     """The clone's origin, and when origin is a local repository, that repository's own origin, such as the
     GitHub remote a worktree was made from."""
     urls = [git_out(clone, "remote", "get-url", "origin").strip()]
-    local = Path(urls[0]).expanduser()
+    # Git reads a relative local origin from the clone, not from the sweep's working directory.
+    local = clone / Path(urls[0]).expanduser()
     # A local origin without its own origin has no second upstream; any other failure reading it propagates.
     if local.is_dir() and "origin" in git_out(local, "remote").split():
         urls.append(git_out(local, "remote", "get-url", "origin").strip())
@@ -342,7 +348,8 @@ def unheld(clone: Path):
             tips[f"stash@{{{number}}}"] = sha
         held = set()
         for url in upstreams(clone):
-            listed = git_out(clone, "ls-remote", url, "refs/heads/*", "refs/pull/*/head")
+            # "--" ends options: an origin URL such as --upload-pack=<command> would otherwise run that command.
+            listed = git_out(clone, "ls-remote", "--", url, "refs/heads/*", "refs/pull/*/head")
             held.update(line.split()[0] for line in listed.splitlines())
     except (OSError, subprocess.SubprocessError) as exc:
         return f"its branches could not be compared with its upstream: {git_failure(exc)}"
