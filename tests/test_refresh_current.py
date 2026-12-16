@@ -67,6 +67,29 @@ class RefreshCurrentTest(unittest.TestCase):
         self.assertEqual(os.readlink(self.base / "current"), "releases/v1.0.0")
         self.assertEqual([path.name for path in (self.base / "releases").iterdir()], ["v1.0.0"])
 
+    def test_a_package_checksums_txt_does_not_list_is_refused(self):
+        assets = release(self.root, "1.0.0")
+        (assets / "extra.txt").write_text("x")
+        digest = hashlib.sha256(b"x").hexdigest()
+        (assets / "checksums.txt").write_text(f"{digest}  extra.txt\n")
+        with self.assertRaisesRegex(refresh_current.Refused, "does not list software-factory-1.0.0.tar.gz"):
+            refresh_current.install(assets, "v1.0.0", self.base)
+        self.assertFalse((self.base / "current").exists())
+
+    def test_an_old_release_that_will_not_go_is_reported_after_the_switch(self):
+        for version in ("1.0.0", "1.1.0"):
+            refresh_current.install(release(self.root, version), f"v{version}", self.base)
+        real = refresh_current.shutil.rmtree
+        def stuck(path, *args, **kwargs):
+            if Path(path).name == "v1.0.0":
+                raise PermissionError(13, "Permission denied")
+            return real(path, *args, **kwargs)
+        with patch.object(refresh_current.shutil, "rmtree", side_effect=stuck):
+            result = refresh_current.install(release(self.root, "1.2.0"), "v1.2.0", self.base)
+        self.assertEqual(result, {"current": "v1.2.0", "previous": "v1.1.0", "removed": [],
+                                  "left": ["v1.0.0: Permission denied"]})
+        self.assertEqual(os.readlink(self.base / "current"), "releases/v1.2.0")
+
     def test_a_package_without_the_skill_is_refused(self):
         with self.assertRaisesRegex(refresh_current.Refused, "holds no skills/factory"):
             refresh_current.install(release(self.root, "1.0.0", skill=False), "v1.0.0", self.base)

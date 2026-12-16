@@ -11,7 +11,8 @@ It downloads the release's assets with gh, verifies checksums.txt, unpacks the p
 for a session still reading it and removes older ones, which GitHub keeps.
 
 Usage: refresh_current.py [--tag TAG]   (default: the latest release)
-stdout: one JSON object {"current", "previous", "removed"}. Exit 0 when `current` is the release, 1 when the download
+stdout: one JSON object {"current", "previous", "removed", "left"?}; `left` names old releases that could not be
+removed after the switch, which is still a success. Exit 0 when `current` is the release, 1 when the download
 or its verification failed (nothing changed), 2 on a usage error.
 """
 
@@ -43,6 +44,7 @@ def verify(assets: Path):
     for digest, name in entries:
         if hashlib.sha256((assets / name.lstrip("*")).read_bytes()).hexdigest() != digest:
             raise Refused(f"{name} does not match its checksum")
+    return {name.lstrip("*") for _, name in entries}
 
 
 def install(assets: Path, tag: str, base: Path = BASE):
@@ -52,8 +54,10 @@ def install(assets: Path, tag: str, base: Path = BASE):
     if previous and Path(previous).name == tag:
         # Already current: change nothing, so a rerun never disturbs a session reading it.
         return {"current": tag, "previous": None, "removed": []}
-    verify(assets)
+    listed = verify(assets)
     package, = assets.glob("software-factory-*.tar.gz")
+    if package.name not in listed:
+        raise Refused(f"checksums.txt does not list {package.name}")
     releases = base / "releases"
     releases.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = releases / tag
@@ -72,12 +76,19 @@ def install(assets: Path, tag: str, base: Path = BASE):
     # A rename replaces the old link in one step; a session never sees `current` missing.
     os.replace(link, current)
     keep = {tag, Path(previous).name if previous else None}
-    removed = []
+    removed, left = [], []
     for old in sorted(releases.iterdir()):
         if old.name not in keep:
-            shutil.rmtree(old)
-            removed.append(old.name)
-    return {"current": tag, "previous": Path(previous).name if previous else None, "removed": removed}
+            # `current` already points at the new release; an old one that will not go is only a leftover.
+            try:
+                shutil.rmtree(old)
+                removed.append(old.name)
+            except OSError as exc:
+                left.append(f"{old.name}: {exc.strerror or exc}")
+    result = {"current": tag, "previous": Path(previous).name if previous else None, "removed": removed}
+    if left:
+        result["left"] = left
+    return result
 
 
 def main(argv=None):
@@ -92,6 +103,9 @@ def main(argv=None):
             subprocess.run(["gh", "release", "download", tag, "-R", REPO, "-D", download],
                            capture_output=True, check=True, timeout=300)
             result = install(Path(download), tag)
+        if "left" in result:
+            print(f"{tag} is current, but some old releases could not be removed: {'; '.join(result['left'])}. "
+                  f"Check their permissions under {BASE / 'releases'} and delete them by hand.", file=sys.stderr)
     except subprocess.CalledProcessError as exc:
         print(f"gh {exc.cmd[1]} failed with exit {exc.returncode}. Run `gh auth status` and check that the release "
               f"exists on {REPO}, then rerun; nothing changed.", file=sys.stderr)
