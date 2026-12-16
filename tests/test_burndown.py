@@ -1,10 +1,13 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from skills.factory import burndown
+with patch.object(sys, "dont_write_bytecode", True):
+    from skills.factory import burndown
 
 
 START = datetime(2026, 12, 14, 12, tzinfo=timezone.utc)
