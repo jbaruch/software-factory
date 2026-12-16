@@ -83,12 +83,15 @@ REAL_LOAD_JEV_CLIENT = dispatch.load_jev_client
 _JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=jev_fixture.CLIENT)
 _CASES_DIR = TemporaryDirectory()
 _CASES = patch.object(dispatch, "CASES_DIR", Path(_CASES_DIR.name) / "jev-cases")
+# Never create worker scratch directories in the real host state.
+_SCRATCH = patch.object(dispatch, "SCRATCH", Path(_CASES_DIR.name) / "scratch")
 
 
 def setUpModule():
     _JEV_LOADER.start()
     # Never write replay cases into the real host state.
     _CASES.start()
+    _SCRATCH.start()
 
 
 # Wait until the backgrounded nohup has become sleep: until then a closing terminal's SIGHUP can still end it, which
@@ -106,6 +109,7 @@ LEAVE_SLEEP = ("nohup sleep 120 >/dev/null 2>&1 & leftover=$!; tries=0; "
 def tearDownModule():
     _JEV_LOADER.stop()
     _CASES.stop()
+    _SCRATCH.stop()
     _CASES_DIR.cleanup()
     WORKDIR.cleanup()
 
@@ -490,6 +494,7 @@ class DispatchTest(unittest.TestCase):
         exit_file = root / "w.exit"
         done = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(root / "w.log"), str(exit_file),
                                "", "w-3-abcd", str(root / "w.survivors"), sys.executable, str(root / "missing.py"),
+                               str(root),
                                "/bin/sh", "-c", "exit 5"], stdin=subprocess.DEVNULL, capture_output=True, check=False)
         self.assertEqual(done.returncode, 5)
         self.assertEqual(exit_file.read_text(), "5\n")
@@ -584,7 +589,7 @@ class DispatchTest(unittest.TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         log, exit_file, brief, survivors = root / "w.log", root / "w.exit", root / "w.brief", root / "w.survivors"
         brief.write_text("worker-result\n")
-        tail = [str(survivors), sys.executable, str(dispatch.REAPER)]
+        tail = [str(survivors), sys.executable, str(dispatch.REAPER), str(root)]
         done = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file),
                                str(brief), "w-1-abcd", *tail,
                                "/bin/sh", "-c", LEAVE_SLEEP + "cat; exit 3"], stdin=subprocess.DEVNULL,
@@ -597,11 +602,13 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(len(leftover), 1)
         self.assertEqual((leftover[0]["stopped_by"], leftover[0]["command"]), ("TERM", "sleep 120"))
         argv_route = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file), "",
-                                     "w-2-abcd", *tail, "/bin/sh", "-c", "echo from-argv; exit 4"],
+                                     "w-2-abcd", *tail, "/bin/sh", "-c",
+                                     'echo "from-argv $TMPDIR $FACTORY_SCRATCH"; exit 4'],
                                     stdin=subprocess.DEVNULL, capture_output=True, check=False)
         self.assertEqual(argv_route.returncode, 4)
         self.assertEqual(self.published(exit_file), "4\n")
-        self.assertIn("from-argv", log.read_text())
+        # The worker's temporary files land in its scratch directory.
+        self.assertIn(f"from-argv {root} {root}", log.read_text())
 
     def test_each_role_receives_its_own_instructions_without_other_roles(self):
         self.assertEqual(len(set(dispatch.ROLE_BRIEFS.values())), len(dispatch.ROLE_BRIEFS))
@@ -611,13 +618,14 @@ class DispatchTest(unittest.TestCase):
                     "role": role, "description": "One specific result.", "access": "write-shell",
                 })
                 self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\nOne specific result.\n\n"
-                                         f"{dispatch.ONE_SUITE}\n\n{dispatch.STOP_BY_PID}")
+                                         f"{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n{dispatch.STOP_BY_PID}")
 
     def test_shell_reviewer_may_run_checks_but_not_change_state(self):
         prompt = dispatch.worker_brief({"role": "code-review", "description": "Review the diff.", "access": "read-shell"})
         self.assertTrue(prompt.endswith(
             "Review the diff.\n\nYou may run shell commands and checks. Do not edit tracked files, commit, push, "
-            f"or change GitHub state. Report findings only.\n\n{dispatch.ONE_SUITE}\n\n{dispatch.STOP_BY_PID}"))
+            f"or change GitHub state. Report findings only.\n\n{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n"
+            f"{dispatch.STOP_BY_PID}"))
         self.assertIn("Never start a second full suite", dispatch.ONE_SUITE)
         self.assertIn("Never use pkill, killall", dispatch.STOP_BY_PID)
 

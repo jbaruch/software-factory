@@ -26,6 +26,8 @@ Process steps in order. Do not skip ahead.
 - When the foreman's working directory is the main checkout, it owns that checkout under coding-policy's contract.
 - Never give a worker the main checkout as its cwd.
 - Create every worker worktree under `~/.worktrees`, never in a plan, scratch, or temporary directory.
+- Give a reader that needs no repository the directory `python3 -B "$FACTORY_SKILL/closeout.py" reader-dir <task>` prints. Never create directories in the `~/.worktrees` root yourself.
+- Never symlink `node_modules` or another shared directory into a worktree.
 - Never lock a task worktree.
 - Write worker input files under `.factory-input/` in the worker's checkout.
 - Tell each worker to stop every process it starts before reporting.
@@ -64,7 +66,8 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - When the worker's `survivors` JSON does not say `cleanup: ran`, report it. Before removing the worktree, find processes still running from the worker's checkout and stop those by PID.
 - When it lists a process `ALIVE`, confirm that PID still runs the listed command, then stop it.
 - Never use `pkill`, `killall`, or a kill by name or pattern. Stop a process only by its PID.
-- Remove a reader's worktree with `git worktree remove` once its result is saved.
+- After reading `survivors` and stopping every leftover, run `python3 -B "$FACTORY_SKILL/closeout.py" worker <exit_file> --session <session> --window <window_id>` with the worker's saved Rex references. It archives and removes that attempt's files and scratch directory.
+- Remove a reader's worktree with `git worktree remove` once its result is saved and its worker closeout ran.
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.
 - Verify the expected result with repository checks.
@@ -81,4 +84,4 @@ When ready work can fill an open seat, return immediately to Step 1. When the ta
 
 ## Step 3 — Close out
 
-The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, retire the task's own worktree and then its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.
+The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, run `python3 -B "$FACTORY_SKILL/closeout.py" task <dir>` on each of the task's worktrees and reader directories, then retire the task's own worktree and its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.
