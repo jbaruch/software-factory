@@ -39,8 +39,9 @@ JEV_TIMEOUT_SECONDS = 10
 # (https://github.com/jbaruch/software-factory/pull/358) asked Jev for a route. The tier questions replace them
 # (operator decision, 2026-12-16): Jev judges only what the task needs, and Factory picks the route among adequate
 # ones by subscription utilization, deterministically. Standing approval of both tier questions, their inputs, the
-# MIN_PROBABILITY floor, TIE_PPH, LAUNCH_POINTS and the answer-to-action mapping:
+# MIN_PROBABILITY floor, TIE_PPH, LAUNCH_POINTS and the answer-to-action mapping, and the MAX_BRIEF input amendment:
 # https://github.com/jbaruch/software-factory/pull/359#issuecomment-7783863948
+# https://github.com/jbaruch/software-factory/pull/359#issuecomment-7784591840
 JEV_MODEL = "jev-1.14.0"
 MODEL_QUESTION = "worker-model-tier-v1"
 THINKING_QUESTION = "worker-thinking-tier-v1"
@@ -212,10 +213,12 @@ def validate_workers(workers):
             raise ValueError("Mark public work with true or false, or omit it")
 
 
-# The description is Jev's whole decision evidence; the brief stays local because it may carry private paths and
-# details. Two thousand characters hold the kind of work, its scope, its stakes and any security or publication
-# concern, and keep a pasted brief from standing in for one.
+# The description is the short task summary; Jev also reads the brief. Two thousand characters hold the kind of work,
+# its scope, its stakes and any security or publication concern.
 MAX_DESCRIPTION = 2000
+# Jev reads the brief up to this length, enough for a detailed assignment with its acceptance checks (operator
+# decision, 2026-12-16). A longer brief goes to the foreman rather than reaching Jev cut short.
+MAX_BRIEF = 8000
 
 
 def description_error(worker):
@@ -307,8 +310,8 @@ def load_jev_client(pinned=None):
 
 # Replay cases for question changes (#350), owned by this module. Each question ID has one JSON Lines file. Schema version 1
 # lines are {"schema_version", "id", "recorded_at", "model", "question_id", "question", "state", "answer"}; coding-policy's
-# jev-replay.py reads their "id" and "state". They hold only what Jev received and answered, never a brief, checkout
-# or credential. Each file keeps its newest CASE_LIMIT cases, a few weeks of dispatch.
+# jev-replay.py reads their "id" and "state". They hold only what Jev received and answered, the bounded brief included,
+# never a checkout or credential. Each file keeps its newest CASE_LIMIT cases, a few weeks of dispatch.
 CASES_DIR = Path.home() / ".local/state/software-factory/jev-cases"
 CASE_SCHEMA_VERSION = 1
 CASE_LIMIT = 500
@@ -364,11 +367,16 @@ def choose(client, state, questions):
     return {name: chosen_answer(answers[name]) for name in questions}
 
 
+def jev_brief(worker):
+    """The brief as Jev reads it, with the home directory shortened to ~ so it carries no account path."""
+    return worker.get("brief", worker["description"]).replace(str(Path.home()), "~")
+
+
 def ask_tiers(client, worker):
     """Ask Jev the model and thinking tiers the task needs. It sees the task, never quota or providers."""
     role = worker.get("role")
     state = {"role": role, "role_instructions": ROLE_BRIEFS.get(role), "task": worker["description"],
-             "access": worker["access"], "public": worker.get("public", False)}
+             "brief": jev_brief(worker), "access": worker["access"], "public": worker.get("public", False)}
     questions = {
         MODEL_QUESTION: {"type": "choice", "instructions": MODEL_INSTRUCTIONS, "criteria": MODEL_TIERS},
         THINKING_QUESTION: {"type": "choice", "instructions": THINKING_INSTRUCTIONS, "criteria": THINKING_TIERS},
@@ -532,7 +540,9 @@ def dispatch(batch, session, jev_client=None, history=None):
             yield {"id": name, "status": "not_sure", "reason": reason, "eligible_routes": eligible}
             continue
         role, reason, needs = worker.get("role"), problem, None
-        if problem is None:
+        if problem is None and len(jev_brief(worker)) > MAX_BRIEF:
+            reason = f"The brief is longer than the {MAX_BRIEF} characters Jev reads. Choose the route by hand."
+        elif problem is None:
             try:
                 (model_need, model_p), (thinking_need, thinking_p) = ask_tiers(client, worker)
                 needs = {"model_tier": model_need, "thinking": thinking_need,

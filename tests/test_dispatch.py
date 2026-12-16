@@ -118,7 +118,7 @@ class ReplayCaseTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_each_selector_call_is_recorded_as_a_replay_case_without_the_brief(self, rex, opener):
+    def test_each_selector_call_is_recorded_as_a_replay_case_with_what_jev_read(self, rex, opener):
         opener.return_value = answer("tier-2")
 
         result, = dispatch.dispatch(batch(), "test-session")
@@ -134,7 +134,7 @@ class ReplayCaseTest(unittest.TestCase):
             self.assertEqual((case["schema_version"], case["model"], case["question_id"]),
                              (dispatch.CASE_SCHEMA_VERSION, dispatch.JEV_MODEL, question))
             self.assertEqual(case["answer"]["choice"], choice)
-            self.assertNotIn("/local/evidence", lines[0])
+            self.assertIn("/local/evidence", lines[0])
             self.assertNotIn(ROOT, lines[0])
             self.assertEqual((self.cases / f"{question}.jsonl").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.cases.stat().st_mode & 0o777, 0o700)
@@ -185,7 +185,9 @@ class DispatchTest(unittest.TestCase):
                                            "probabilities": {"model_tier": 0.8, "thinking": 0.8}})
         request = json.loads(opener.call_args.args[1])
         self.assertEqual(request["state"], {"role": "QA reader", "role_instructions": None,
-                                            "task": "Check the pinned change", "access": "read", "public": False})
+                                            "task": "Check the pinned change",
+                                            "brief": "Read /local/evidence and preserve $() literally.",
+                                            "access": "read", "public": False})
         self.assertEqual(set(request["questions"]), TIERS)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
@@ -246,6 +248,21 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual((failed["status"], launched["status"]), ("launch_unverified", "pane_opened"))
         with sqlite3.connect(history) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM launches").fetchone()[0], 1)
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run")
+    def test_jev_reads_the_brief_without_the_home_path_and_never_a_long_one(self, rex, opener):
+        workers = batch(2)
+        workers["workers"][0]["brief"] = f"Review {Path.home()}/Projects/app/patch.diff for a race."
+        workers["workers"][1]["brief"] = "x" * (dispatch.MAX_BRIEF + 1)
+        opener.return_value = answer("not_sure")
+        short, long = dispatch.dispatch(workers, "test-session")
+        self.assertEqual(json.loads(opener.call_args.args[1])["state"]["brief"],
+                         "Review ~/Projects/app/patch.diff for a race.")
+        self.assertEqual(long["reason"], "The brief is longer than the 8000 characters Jev reads. Choose the route by hand.")
+        opener.assert_called_once()
+        rex.assert_not_called()
 
     def test_an_overlong_description_is_refused_before_jev(self):
         workers = batch()
@@ -373,11 +390,11 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(set(requests[0]["questions"][dispatch.MODEL_QUESTION]["criteria"]), set(dispatch.MODEL_TIERS))
         for request_data in requests:
             serialized = json.dumps(request_data)
-            self.assertNotIn("/local/evidence", serialized)
             self.assertNotIn(ROOT, serialized)
             self.assertNotIn("argv", serialized)
             self.assertNotIn("fixture-only", serialized)
-            self.assertEqual(set(request_data["state"]), {"role", "role_instructions", "task", "access", "public"})
+            self.assertEqual(set(request_data["state"]),
+                             {"role", "role_instructions", "task", "brief", "access", "public"})
         first = rex.call_args_list[0]
         self.assertEqual(first.args[0][:8], ["rex", "window", "new", "-s", "test-session", "-c", ROOT, "--shell=none"])
         self.assertEqual(first.args[0][8:16], [
@@ -428,7 +445,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(request["state"]["role"], "code-review")
         self.assertEqual(request["state"]["role_instructions"], dispatch.ROLE_BRIEFS["code-review"])
         self.assertEqual(request["state"]["task"], data["workers"][0]["description"])
-        self.assertNotIn("/local/exact.patch", json.dumps(request))
+        self.assertIn("/local/exact.patch", request["state"]["brief"])
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
