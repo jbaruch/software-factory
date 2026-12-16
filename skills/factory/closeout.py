@@ -296,7 +296,8 @@ def upstreams(clone: Path):
     """The clone's origin, and when origin is a local repository, that repository's own origin, such as the
     GitHub remote a worktree was made from."""
     urls = [git_out(clone, "remote", "get-url", "origin").strip()]
-    local = Path(urls[0]).expanduser()
+    # Git reads a relative local origin from the clone, not from the sweep's working directory.
+    local = clone / Path(urls[0]).expanduser()
     # A local origin without its own origin has no second upstream; any other failure reading it propagates.
     if local.is_dir() and "origin" in git_out(local, "remote").split():
         urls.append(git_out(local, "remote", "get-url", "origin").strip())
@@ -342,7 +343,8 @@ def unheld(clone: Path):
             tips[f"stash@{{{number}}}"] = sha
         held = set()
         for url in upstreams(clone):
-            listed = git_out(clone, "ls-remote", url, "refs/heads/*", "refs/pull/*/head")
+            # "--" ends options: an origin URL such as --upload-pack=<command> would otherwise run that command.
+            listed = git_out(clone, "ls-remote", "--", url, "refs/heads/*", "refs/pull/*/head")
             held.update(line.split()[0] for line in listed.splitlines())
     except (OSError, subprocess.SubprocessError) as exc:
         return f"its branches could not be compared with its upstream: {git_failure(exc)}"
