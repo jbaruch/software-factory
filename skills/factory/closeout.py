@@ -55,6 +55,10 @@ BACKUPS = STATE / "backups"
 NEVER = (HOME / "Library/CloudStorage", HOME / "Library/Mobile Documents")
 MARKER = ".factory-owner.json"
 INPUT = ".factory-input"
+# The files one worker attempt leaves in .factory-input: dispatch.py's log, brief, exit status, survivors and process
+# group, and the exit status's staging files from its launcher and reap.py.
+ATTEMPT_FILES = (".log", ".brief", ".exit", ".survivors", ".pgid", ".survivors.tmp", ".exit.tmp", ".exit.watching", ".exit.staged",
+                 ".exit.staged.tmp")
 SCHEMA_VERSION = 1
 # Operator decision, 2026-12-16: archives older than this are deleted by the sweep, which reports each one.
 RETENTION_DAYS = 30
@@ -302,7 +306,10 @@ def retire_worker(exit_file: Path, session=None, window=None):
     if not exit_file.is_file():
         raise Kept(f"{exit_file} does not exist yet: the worker has not settled")
     stem = exit_file.stem
-    files = [path for path in exit_file.parent.iterdir() if path.name.startswith(f"{stem}.")]
+    # Exactly the files dispatch.py and reap.py write for this attempt: worker IDs may contain dots, so a prefix
+    # match could take another worker's files.
+    names = {f"{stem}{suffix}" for suffix in ATTEMPT_FILES}
+    files = [path for path in exit_file.parent.iterdir() if path.name in names]
     scratch = SCRATCH / exit_file.parent.parent.name / stem
     sources = [*sorted(files), *([scratch] if scratch.is_dir() else [])]
     archived = retire(sources, f"worker closeout of {exit_file}")
@@ -393,6 +400,11 @@ def backups():
             continue
         if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
             invalid.append(f"{manifest}: not a version {SCHEMA_VERSION} manifest")
+            continue
+        if not (isinstance(data.get("created_at"), str) and isinstance(data.get("reason"), str)
+                and isinstance(data.get("sources"), list) and data["sources"]
+                and all(isinstance(source, str) for source in data["sources"])):
+            invalid.append(f"{manifest}: missing created_at, reason or sources")
             continue
         listed.append({"archive": str(manifest.with_suffix(".tar.gz")), "created_at": data.get("created_at"),
                        "reason": data.get("reason"), "sources": data.get("sources")})

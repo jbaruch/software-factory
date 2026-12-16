@@ -49,10 +49,12 @@ class CloseoutTest(unittest.TestCase):
         return path
 
     def test_reader_directories_are_marked_private_unique_and_outside_the_worktree_root(self):
-        path = self.reader()
+        with patch.object(closeout, "datetime", wraps=datetime) as clock, \
+             patch.object(closeout.secrets, "token_hex", side_effect=["aaaaaa", "bbbbbb"]):
+            clock.now.return_value = NOW
+            path, again = self.reader(), self.reader()
         self.assertEqual(path.parent, closeout.READERS)
-        self.assertTrue(path.name.startswith("audit-"))
-        self.assertNotEqual(self.reader(), path)
+        self.assertEqual((path.name, again.name), ("audit-20261216T120000-aaaaaa", "audit-20261216T120000-bbbbbb"))
         self.assertEqual(path.stat().st_mode & 0o777, 0o700)
         self.assertEqual((closeout.read_marker(path) or {}).get("kind"), "reader")
         with patch.object(sys, "stderr", new_callable=__import__("io").StringIO):
@@ -180,6 +182,7 @@ class CloseoutTest(unittest.TestCase):
         for suffix in ("log", "brief", "survivors"):
             (folder / f"fix-1.{suffix}").write_text(suffix)
         (folder / "fix-2.log").write_text("another attempt")
+        (folder / "fix-1.x-1.log").write_text("worker fix-1.x, whose ID starts the same")
         scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-1", "scratch", "fix")
         (scratch / "clone-notes.txt").write_text("tmp")
 
@@ -192,7 +195,7 @@ class CloseoutTest(unittest.TestCase):
                           return_value=subprocess.CompletedProcess([], 0, "", "")) as rex:
             code, result = self.run_main("worker", str(folder / "fix-1.exit"), "--session", "s", "--window", "w")
         self.assertEqual(code, 0)
-        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["fix-2.log"])
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["fix-1.x-1.log", "fix-2.log"])
         self.assertFalse(scratch.exists())
         self.assertEqual(rex.call_args.args[0], ["rex", "window", "close", "-s", "s", "w"])
 
@@ -217,10 +220,13 @@ class CloseoutTest(unittest.TestCase):
     def test_an_unreadable_manifest_is_reported_not_skipped(self):
         archive = Path(self.run_main("task", str(self.reader()))[1]["archive"])
         (archive.parent / "broken.json").write_text("{not json")
+        (archive.parent / "partial.json").write_text('{"schema_version": 1, "reason": "x"}')
         code, result = self.run_main("backups")
         self.assertEqual(code, 1)
         self.assertEqual(len(result["backups"]), 1)
+        self.assertEqual(len(result["invalid"]), 2)
         self.assertIn("broken.json", result["invalid"][0])
+        self.assertIn("partial.json: missing created_at, reason or sources", result["invalid"][1])
 
     def test_sweep_retires_only_marked_finished_work_and_reports_the_rest(self):
         done, fresh = self.reader("done"), self.reader("fresh")
