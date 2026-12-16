@@ -161,6 +161,38 @@ class CloseoutTest(unittest.TestCase):
         self.assertTrue(clone.exists())
         self.assertFalse(closeout.BACKUPS.exists())
 
+    def test_a_stash_or_tag_holding_unique_commits_keeps_the_clone(self):
+        _, _, clone = self.clone_chain()
+        (clone / "notes.md").write_text("stashed work\n")
+        git("add", "notes.md", cwd=clone)
+        git("stash", "-q", cwd=clone)
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertIn("stash@{0}", result["kept"])
+        git("stash", "drop", "-q", cwd=clone)
+        git("commit", "-q", "--allow-empty", "-m", "tagged only", cwd=clone)
+        git("tag", "-a", "-m", "release", "v1", cwd=clone)
+        git("reset", "-q", "--hard", "HEAD~1", cwd=clone)
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertIn("v1 (", result["kept"])
+
+    def test_an_unreadable_upstream_is_named_without_its_url_or_output(self):
+        _, checkout, clone = self.clone_chain()
+        secret = "https://user:token@example.invalid/app.git"
+        git("remote", "set-url", "origin", secret, cwd=clone)
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertRegex(result["kept"], r"could not be compared with its upstream: git ls-remote exited \d+$")
+        self.assertNotIn("token", result["kept"])
+
+    def test_a_broken_local_origin_is_reported_not_skipped(self):
+        _, checkout, clone = self.clone_chain()
+        (checkout / ".git" / "config").write_text("[broken\n")
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertIn("could not be compared with its upstream: git remote exited", result["kept"])
+
     def test_a_clone_with_uncommitted_work_or_linked_worktrees_is_kept(self):
         _, _, clone = self.clone_chain()
         (clone / "notes.md").write_text("unsaved\n")

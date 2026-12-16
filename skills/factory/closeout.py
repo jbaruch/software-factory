@@ -287,8 +287,9 @@ def landed(worktree: Path):
 
 
 def git_out(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
-                          timeout=60).stdout
+    # A remote needing credentials must fail, not prompt: the sweep runs detached with no terminal.
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, timeout=60,
+                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}).stdout
 
 
 def upstreams(clone: Path):
@@ -296,12 +297,18 @@ def upstreams(clone: Path):
     GitHub remote a worktree was made from."""
     urls = [git_out(clone, "remote", "get-url", "origin").strip()]
     local = Path(urls[0]).expanduser()
-    if local.is_dir():
-        try:
-            urls.append(git_out(local, "remote", "get-url", "origin").strip())
-        except subprocess.CalledProcessError:
-            pass
+    # A local origin without its own origin has no second upstream; any other failure reading it propagates.
+    if local.is_dir() and "origin" in git_out(local, "remote").split():
+        urls.append(git_out(local, "remote", "get-url", "origin").strip())
     return urls
+
+
+def git_failure(exc):
+    """Name a failed git step without its stderr or command line, either of which can carry a credential-bearing
+    remote URL."""
+    if isinstance(exc, subprocess.CalledProcessError) and isinstance(exc.cmd, list) and len(exc.cmd) > 3:
+        return f"git {exc.cmd[3]} exited {exc.returncode}"
+    return f"git failed ({type(exc).__name__})"
 
 
 def unheld(clone: Path):
@@ -312,18 +319,21 @@ def unheld(clone: Path):
             return "other worktrees are linked to it"
         if why := unsaved_work_in_tree(clone):
             return why
+        # Every local ref that can hold commits: branches, tags (peeled) and each stash entry, not only HEAD.
         tips = {"HEAD": git_out(clone, "rev-parse", "HEAD").strip()}
-        for line in git_out(clone, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
-            name, sha = line.rsplit(" ", 1)
-            tips[name] = sha
+        refs = git_out(clone, "for-each-ref", "--format=%(refname:short) %(objectname) %(*objectname)",
+                       "refs/heads", "refs/tags", "refs/stash")
+        for line in refs.splitlines():
+            name, sha, *peeled = line.split()
+            tips[name] = peeled[0] if peeled else sha
+        for number, sha in enumerate(git_out(clone, "stash", "list", "--format=%H").split()):
+            tips[f"stash@{{{number}}}"] = sha
         held = set()
         for url in upstreams(clone):
             listed = git_out(clone, "ls-remote", url, "refs/heads/*", "refs/pull/*/head")
             held.update(line.split()[0] for line in listed.splitlines())
-    except subprocess.CalledProcessError as exc:
-        return f"its branches could not be compared with its upstream: {(exc.stderr or '').strip() or exc}"
     except (OSError, subprocess.SubprocessError) as exc:
-        return f"its branches could not be compared with its upstream: {exc}"
+        return f"its branches could not be compared with its upstream: {git_failure(exc)}"
     try:
         # Only upstream tips whose commits are here can prove anything; a tip never fetched holds nothing provable.
         checked = subprocess.run(["git", "-C", str(clone), "cat-file", "--batch-check"], input="".join(
@@ -338,7 +348,7 @@ def unheld(clone: Path):
             if beyond.strip():
                 missing.append(f"{name} ({sha[:8]})")
     except (OSError, subprocess.SubprocessError) as exc:
-        return f"its branches could not be compared with its upstream: {exc}"
+        return f"its branches could not be compared with its upstream: {git_failure(exc)}"
     if missing:
         return f"no upstream branch holds {', '.join(missing)}"
     return None
