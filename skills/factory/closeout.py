@@ -6,9 +6,12 @@ Commands, all results on stdout as one JSON object, diagnostics on stderr:
   reader-dir TASK            Create a marked reader directory outside ~/.worktrees and print its path.
   worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files and
                              scratch directory.
-  task DIR [--adopt]         Retire a task's Factory files. A git worktree keeps everything but its .factory-input and
-                             a node_modules link; any other directory goes whole. --adopt accepts a directory from
-                             before owner markers, named explicitly by the operator.
+  task DIR [--adopt]         Retire a task's Factory files. A linked git worktree keeps everything but its
+                             .factory-input and a node_modules link. A standalone clone goes whole only when HEAD and
+                             every local branch are held by a branch or pull-request head of its origin, or of the
+                             origin's own origin when origin is a local repository; otherwise it is kept with the
+                             branches nothing else holds. Any other directory goes whole. --adopt accepts a directory
+                             from before owner markers, named explicitly by the operator.
   sweep                      Retire every marked directory whose work is done, expire backups past RETENTION_DAYS,
                              and report the rest. Never acts on an unmarked directory.
   hook                       Session-end hook: start one detached sweep and return at once.
@@ -77,10 +80,13 @@ PACKAGE_TREES = ("site-packages", "node_modules")
 # They are not unsaved work.
 SETUP_UNTRACKED = ("node_modules", ".tessl")
 # coding-policy's landed check (jbaruch/coding-policy#970; contract in its docstring). Factory never decides landing
-# itself. Like the Jev client, it is found only in an installed coding-policy under $HOME, never in a checkout, whose
-# content may be an unreviewed PR. Without it, a worktree's Factory files are only reported.
-LANDED_SCRIPT = ("skills", "acr__jbaruch__coding-policy__release", "landed-proof.py")
+# itself. It is found in the coding-policy that ACR realized beside this copy of Factory, the skill or hook directory
+# this file runs from, and otherwise in a user-level install under $HOME. It is never taken from the worktree being
+# judged, whose content may be an unreviewed PR. Without it, a worktree's Factory files are only reported.
+LANDED_SKILL = "acr__jbaruch__coding-policy__release"
+LANDED_SCRIPT = ("skills", LANDED_SKILL, "landed-proof.py")
 AGENT_DIRS = (".claude", ".codex", ".cursor", ".agents")
+HERE = Path(__file__).resolve().parent
 
 
 class Kept(Exception):
@@ -151,16 +157,13 @@ def nested_clones(path: Path):
 def unsaved_work(clone: Path):
     """Describe work in a clone that exists nowhere else, or return None when it has none."""
     try:
-        status = subprocess.run(["git", "-C", str(clone), "status", "--porcelain", "--untracked-files=all"],
-                                capture_output=True, text=True, check=True, timeout=30).stdout
+        uncommitted = unsaved_work_in_tree(clone)
         unpushed = subprocess.run(["git", "-C", str(clone), "rev-list", "--count", "--all", "--not", "--remotes"],
                                   capture_output=True, text=True, check=True, timeout=30).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return "its state could not be read"
-    changes = [line for line in status.splitlines()
-               if not line.startswith("??") or line[3:].split("/")[0] not in SETUP_UNTRACKED]
-    if changes:
-        return f"{len(changes)} uncommitted change(s)"
+    if uncommitted:
+        return uncommitted
     if unpushed != "0":
         return f"{unpushed} commit(s) its origin does not hold"
     return None
@@ -245,9 +248,12 @@ def idle(path: Path, now):
 
 
 def landed_proof():
-    """The installed landed-proof.py, or None when no coding-policy under $HOME ships it."""
-    for agent in AGENT_DIRS:
-        path = HOME / agent / Path(*LANDED_SCRIPT)
+    """The installed landed-proof.py, or None when neither the ACR realization beside this file nor a user-level
+    install ships it. ACR realizes skills in <host>/skills/<skill>/ and copies hooks to <host>/hooks/<hook>/."""
+    beside = {"skills": HERE.parent, "hooks": HERE.parent.parent / "skills"}.get(HERE.parent.name)
+    candidates = [*([beside / LANDED_SKILL / LANDED_SCRIPT[-1]] if beside else []),
+                  *(HOME / agent / Path(*LANDED_SCRIPT) for agent in AGENT_DIRS)]
+    for path in candidates:
         if path.is_file() and os.path.realpath(path) == str(path):
             return path
     return None
@@ -260,7 +266,7 @@ def landed(worktree: Path):
     and the reason says why."""
     script = landed_proof()
     if script is None:
-        return None, "no installed coding-policy under $HOME ships landed-proof.py; update coding-policy"
+        return None, "no coding-policy beside Factory or under $HOME ships landed-proof.py; install or update it"
     try:
         result = subprocess.run([sys.executable, "-I", str(script), str(worktree), "--head", "HEAD"],
                                 capture_output=True, text=True, timeout=120)
@@ -280,8 +286,101 @@ def landed(worktree: Path):
     return verdict["landed"], verdict.get("detail")
 
 
+def git_out(repo, *args):
+    # A remote needing credentials must fail, not prompt: the sweep runs detached with no terminal.
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True, timeout=60,
+                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}).stdout
+
+
+def upstreams(clone: Path):
+    """The clone's origin, and when origin is a local repository, that repository's own origin, such as the
+    GitHub remote a worktree was made from."""
+    urls = [git_out(clone, "remote", "get-url", "origin").strip()]
+    local = Path(urls[0]).expanduser()
+    # A local origin without its own origin has no second upstream; any other failure reading it propagates.
+    if local.is_dir() and "origin" in git_out(local, "remote").split():
+        urls.append(git_out(local, "remote", "get-url", "origin").strip())
+    return urls
+
+
+def git_failure(exc):
+    """Name a failed git step without its stderr or command line, either of which can carry a credential-bearing
+    remote URL."""
+    remote = ("check the clone's origin, its network access and any credentials it needs, then run closeout again; "
+              "the clone stays until then")
+    local = "repair the repository (git fsck names the damage), then run closeout again; the clone stays until then"
+    command = getattr(exc, "cmd", None)
+    step = command[3] if isinstance(command, list) and len(command) > 3 else None
+    remedy = remote if step == "ls-remote" else local
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"git {step} timed out; {remedy}" if step else f"git timed out; {remedy}"
+    if isinstance(exc, subprocess.CalledProcessError) and step:
+        return f"git {step} exited {exc.returncode}; {remedy}"
+    return f"git could not run ({type(exc).__name__}); install git or repair the repository, then run closeout again"
+
+
+def unheld(clone: Path):
+    """Return why a standalone clone holds work nothing else has, or None when HEAD and every local branch are
+    held by a branch or pull-request head its upstreams hold right now."""
+    try:
+        if len(git_out(clone, "worktree", "list", "--porcelain").split("\nworktree ")) > 1:
+            return "other worktrees are linked to it"
+        if why := unsaved_work_in_tree(clone):
+            return why
+        # Every local ref that can hold commits, in any namespace (branches, tags, notes, custom refs and
+        # remote-tracking refs, which go stale once their upstream branch is deleted), peeled past annotated tags,
+        # and each stash entry.
+        tips = {"HEAD": git_out(clone, "rev-parse", "HEAD").strip()}
+        refs = git_out(clone, "for-each-ref",
+                       "--format=%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)")
+        for line in refs.splitlines():
+            name, kind, sha, *peeled = line.split()
+            kind, sha = (peeled[0], peeled[1]) if peeled else (kind, sha)
+            if kind == "commit":
+                tips[name] = sha
+        for number, sha in enumerate(git_out(clone, "stash", "list", "--format=%H").split()):
+            tips[f"stash@{{{number}}}"] = sha
+        held = set()
+        for url in upstreams(clone):
+            listed = git_out(clone, "ls-remote", url, "refs/heads/*", "refs/pull/*/head")
+            held.update(line.split()[0] for line in listed.splitlines())
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"its branches could not be compared with its upstream: {git_failure(exc)}"
+    try:
+        # Only upstream tips whose commits are here can prove anything; a tip never fetched holds nothing provable.
+        checked = subprocess.run(["git", "-C", str(clone), "cat-file", "--batch-check"], input="".join(
+            f"{sha}\n" for sha in sorted(held)), capture_output=True, text=True, check=True, timeout=60).stdout
+        present = [line.split()[0] for line in checked.splitlines() if line.split()[1:2] == ["commit"]]
+        missing = []
+        for name, sha in tips.items():
+            # Empty output: every commit reachable from the tip is reachable from some upstream tip.
+            beyond = subprocess.run(["git", "-C", str(clone), "rev-list", "--max-count=1", "--stdin"],
+                                    input="".join([f"{sha}\n", *(f"^{tip}\n" for tip in present)]),
+                                    capture_output=True, text=True, check=True, timeout=60).stdout
+            if beyond.strip():
+                missing.append(f"{name} ({sha[:8]})")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"its branches could not be compared with its upstream: {git_failure(exc)}"
+    if missing:
+        return f"no upstream branch holds {', '.join(missing)}"
+    return None
+
+
+def unsaved_work_in_tree(repo: Path):
+    """Describe uncommitted work in a repository's own tree, ignoring setup entries, or return None."""
+    status = git_out(repo, "status", "--porcelain", "--untracked-files=all")
+    changes = [line for line in status.splitlines()
+               if not line.startswith("??") or line[3:].split("/")[0] not in SETUP_UNTRACKED]
+    return f"{len(changes)} uncommitted change(s)" if changes else None
+
+
 def task_sources(directory: Path):
-    """What retiring a task removes: a worktree's Factory files, or a whole reader or scratch directory."""
+    """What retiring a task removes: a linked worktree's Factory files, a whole standalone clone whose work its
+    upstream holds, or a whole reader or scratch directory."""
+    if (directory / ".git").is_dir():
+        if why := unheld(directory):
+            raise Kept(f"{directory} is a standalone clone and {why}")
+        return [directory]
     if (directory / ".git").exists():
         sources = [directory / INPUT] if (directory / INPUT).is_dir() else []
         if (directory / "node_modules").is_symlink():
