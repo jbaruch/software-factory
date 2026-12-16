@@ -82,6 +82,12 @@ class TrackTest(unittest.TestCase):
         self.launch(1, pool="grok")
         self.assertEqual(self.track(2, 54), ({("codex", "10080m"): 3}, {("codex", "10080m"): 2}))
 
+    def test_a_loss_within_rounding_measures_no_cost(self):
+        self.track(0, 60)
+        for hours in (0.5, 1, 1.5):
+            self.launch(hours)
+        self.assertEqual(self.track(2, 60), ({("codex", "10080m"): 0}, {}))
+
     def test_fewer_than_three_launches_measure_no_cost(self):
         self.track(0, 60)
         self.launch(0.5)

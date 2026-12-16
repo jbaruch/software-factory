@@ -37,7 +37,8 @@ MIN_SPAN_HOURS = 1
 # enough to reflect the work running now rather than earlier in a weekly window.
 RECENT_HOURS = 6
 # A pool's cost per launch is the points it lost over the recent span divided by Factory's launches on it. Fewer
-# than three launches leave the share dominated by interactive use or one unusual worker, so they measure nothing.
+# than three launches leave the share dominated by interactive use or one unusual worker, and a loss under one point
+# is rounding, so neither measures anything.
 MIN_LAUNCHES = 3
 
 
@@ -104,7 +105,7 @@ def track(path: Path, readings, now):
                     "SELECT COUNT(*) FROM launches WHERE schema_version = ? AND pool = ? AND launched_at >= ?",
                     (SCHEMA_VERSION, pool, earlier[0]),
                 ).fetchone()
-                if launched >= MIN_LAUNCHES:
+                if launched >= MIN_LAUNCHES and earlier[1] - remaining >= ROUNDING_POINTS:
                     costs[(pool, window)] = (earlier[1] - remaining) / launched
             db.execute("INSERT OR IGNORE INTO readings VALUES (?, ?, ?, ?, ?, ?)",
                        (SCHEMA_VERSION, *key, at, remaining))
