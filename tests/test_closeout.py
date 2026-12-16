@@ -457,6 +457,19 @@ class CloseoutTest(unittest.TestCase):
         with patch.object(closeout, "HERE", self.home / "elsewhere/factory"):
             self.assertEqual(closeout.landed_proof(), home_copy)
 
+    def test_landed_proof_is_found_where_tessl_installed_the_projects_coding_policy(self):
+        project = self.home / "Projects/nanoclaw"
+        tessl = project.joinpath(*closeout.TESSL_RELEASE)
+        tessl.parent.mkdir(parents=True)
+        tessl.write_text("")
+        # Tessl links each host's skill to its plugin folder; the lookup uses the real file.
+        (project / ".claude/skills").mkdir(parents=True)
+        (project / ".claude/skills/tessl__release").symlink_to(tessl.parent)
+        for layout in ("skills/acr__jbaruch__software-factory__factory",
+                       "hooks/acr__jbaruch__software-factory__factory-session-end"):
+            with self.subTest(layout=layout), patch.object(closeout, "HERE", project / ".claude" / layout):
+                self.assertEqual(closeout.landed_proof(), tessl)
+
     def test_a_linked_landed_proof_is_never_run(self):
         real = self.home / "elsewhere/landed-proof.py"
         real.parent.mkdir()
