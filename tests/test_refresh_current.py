@@ -1,0 +1,60 @@
+import hashlib
+import io
+import os
+from pathlib import Path
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+with patch.object(sys, "dont_write_bytecode", True):
+    from scripts import refresh_current
+
+
+def release(root: Path, version: str, skill=True):
+    """Write a release's assets the way publish-acr.sh does: the package tarball and checksums.txt."""
+    assets = root / f"assets-{version}"
+    assets.mkdir()
+    package = assets / f"software-factory-{version}.tar.gz"
+    with tarfile.open(package, "w:gz") as tar:
+        name = f"software-factory-{version}/skills/factory/SKILL.md" if skill else f"software-factory-{version}/x"
+        data = f"version {version}\n".encode()
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    digest = hashlib.sha256(package.read_bytes()).hexdigest()
+    (assets / "checksums.txt").write_text(f"{digest}  {package.name}\n")
+    return assets
+
+
+class RefreshCurrentTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
+        self.base = self.root / "share"
+
+    def test_each_release_becomes_current_and_keeps_only_the_one_before(self):
+        for version in ("1.0.0", "1.1.0", "1.2.0"):
+            result = refresh_current.install(release(self.root, version), f"v{version}", self.base)
+        self.assertEqual(result, {"current": "v1.2.0", "previous": "v1.1.0", "removed": ["v1.0.0"]})
+        self.assertEqual(os.readlink(self.base / "current"), "releases/v1.2.0")
+        self.assertEqual((self.base / "current/skills/factory/SKILL.md").read_text(), "version 1.2.0\n")
+        self.assertEqual(sorted(path.name for path in (self.base / "releases").iterdir()), ["v1.1.0", "v1.2.0"])
+
+    def test_a_tampered_package_changes_nothing(self):
+        refresh_current.install(release(self.root, "1.0.0"), "v1.0.0", self.base)
+        assets = release(self.root, "1.1.0")
+        (assets / "software-factory-1.1.0.tar.gz").write_bytes(b"tampered")
+        with self.assertRaisesRegex(refresh_current.Refused, "does not match its checksum"):
+            refresh_current.install(assets, "v1.1.0", self.base)
+        self.assertEqual(os.readlink(self.base / "current"), "releases/v1.0.0")
+        self.assertEqual([path.name for path in (self.base / "releases").iterdir()], ["v1.0.0"])
+
+    def test_a_package_without_the_skill_is_refused(self):
+        with self.assertRaisesRegex(refresh_current.Refused, "holds no skills/factory"):
+            refresh_current.install(release(self.root, "1.0.0", skill=False), "v1.0.0", self.base)
+        self.assertFalse((self.base / "current").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
