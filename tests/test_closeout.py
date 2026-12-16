@@ -90,9 +90,7 @@ class CloseoutTest(unittest.TestCase):
         self.assertFalse(legacy.exists())
 
     def test_a_worktree_keeps_its_files_and_loses_only_factory_input_and_a_node_modules_link(self):
-        worktree = self.home / ".worktrees" / "feature"
-        worktree.mkdir()
-        git("init", "-q", cwd=worktree)
+        worktree = self.linked_worktree()
         (worktree / "app.py").write_text("print()\n")
         closeout.mark(worktree / ".factory-input", "worker-input", "fix-1")
         shared = self.home / "Projects/app/node_modules"
@@ -109,6 +107,69 @@ class CloseoutTest(unittest.TestCase):
         with tarfile.open(result["archive"]) as tar:
             link, = [member for member in tar.getmembers() if member.name.endswith("node_modules")]
         self.assertTrue(link.issym())
+
+    def linked_worktree(self):
+        """A linked worktree in the worktree root: its .git is a file pointing at the main repository."""
+        main = self.home / "Projects/feature"
+        main.mkdir(parents=True)
+        git("init", "-q", cwd=main)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=main)
+        worktree = self.home / ".worktrees" / "feature"
+        git("worktree", "add", "-q", "-b", "feature", str(worktree), cwd=main)
+        return worktree
+
+    def clone_chain(self):
+        """A GitHub-like repository, a local checkout cloned from it, and a standalone clone of that checkout in the
+        worktree root, as a worker's `git clone --shared` leaves one."""
+        github = self.home / "github/app"
+        github.mkdir(parents=True)
+        git("init", "-q", "-b", "main", cwd=github)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=github)
+        checkout = self.home / "Projects/app"
+        git("clone", "-q", str(github), str(checkout), cwd=self.home)
+        clone = self.home / ".worktrees" / "app-gates.abc123"
+        git("clone", "-q", "--shared", str(checkout), str(clone), cwd=self.home)
+        return github, checkout, clone
+
+    def test_a_standalone_clone_its_upstream_holds_goes_whole(self):
+        _, _, clone = self.clone_chain()
+        (clone / "node_modules").symlink_to(self.home)
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 0)
+        self.assertFalse(clone.exists())
+        with tarfile.open(result["archive"]) as tar:
+            self.assertTrue(any(member.name.endswith("app-gates.abc123/.git/HEAD") for member in tar.getmembers()))
+
+    def test_a_clone_branch_only_the_github_origin_holds_still_counts_as_held(self):
+        github, _, clone = self.clone_chain()
+        git("checkout", "-q", "-b", "fix/cards", cwd=clone)
+        git("commit", "-q", "--allow-empty", "-m", "pushed to GitHub, never to the local checkout", cwd=clone)
+        git("push", "-q", str(github), "fix/cards", cwd=clone)
+        self.assertEqual(self.run_main("task", str(clone), "--adopt")[0], 0)
+        self.assertFalse(clone.exists())
+
+    def test_a_clone_with_work_nothing_else_holds_is_kept_and_says_which(self):
+        _, _, clone = self.clone_chain()
+        git("checkout", "-q", "-b", "fix/cards", cwd=clone)
+        git("commit", "-q", "--allow-empty", "-m", "local only", cwd=clone)
+        git("checkout", "-q", "-", cwd=clone)
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertRegex(result["kept"], r"standalone clone and no upstream branch holds fix/cards \([0-9a-f]{8}\)$")
+        self.assertTrue(clone.exists())
+        self.assertFalse(closeout.BACKUPS.exists())
+
+    def test_a_clone_with_uncommitted_work_or_linked_worktrees_is_kept(self):
+        _, _, clone = self.clone_chain()
+        (clone / "notes.md").write_text("unsaved\n")
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertIn("1 uncommitted change(s)", result["kept"])
+        (clone / "notes.md").unlink()
+        git("worktree", "add", "-q", str(self.home / "linked"), cwd=clone)
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertIn("other worktrees are linked to it", result["kept"])
 
     def test_credential_names_go_to_review_without_an_archive(self):
         path = self.reader()
@@ -230,9 +291,7 @@ class CloseoutTest(unittest.TestCase):
 
     def test_sweep_retires_only_marked_finished_work_and_reports_the_rest(self):
         done, fresh = self.reader("done"), self.reader("fresh")
-        worktree = self.home / ".worktrees" / "feature"
-        worktree.mkdir()
-        git("init", "-q", cwd=worktree)
+        worktree = self.linked_worktree()
         closeout.mark(worktree / ".factory-input", "worker-input", "fix-1")
         self.age(done, worktree / ".factory-input")
         self.age(fresh, hours=1)
@@ -255,9 +314,7 @@ class CloseoutTest(unittest.TestCase):
         self.assertTrue(kept.exists())
 
     def test_a_confirmed_landing_retires_the_worktree_factory_files(self):
-        worktree = self.home / ".worktrees" / "feature"
-        worktree.mkdir()
-        git("init", "-q", cwd=worktree)
+        worktree = self.linked_worktree()
         closeout.mark(worktree / ".factory-input", "worker-input", "fix-1")
         self.age(worktree / ".factory-input")
         with patch.object(closeout, "landed", return_value=(True, "ancestor of origin/main")):
@@ -267,9 +324,7 @@ class CloseoutTest(unittest.TestCase):
         self.assertTrue((worktree / ".git").exists())
 
     def test_a_landed_worktree_with_a_live_worker_keeps_its_inputs(self):
-        worktree = self.home / ".worktrees" / "feature"
-        worktree.mkdir()
-        git("init", "-q", cwd=worktree)
+        worktree = self.linked_worktree()
         closeout.mark(worktree / ".factory-input", "worker-input", "review-1")
         self.age(worktree / ".factory-input")
         with patch.object(closeout, "landed", return_value=(True, "ancestor")) as landed, \
@@ -287,9 +342,7 @@ class CloseoutTest(unittest.TestCase):
         return script
 
     def test_only_a_complete_landed_proof_lets_a_worktree_go(self):
-        worktree = self.home / ".worktrees" / "feature"
-        worktree.mkdir()
-        git("init", "-q", cwd=worktree)
+        worktree = self.linked_worktree()
         self.assertEqual(closeout.landed(worktree)[0], None)
         script = self.install_proof({"landed": True, "complete": False, "detail": "could not check: merged-pr"})
         self.assertEqual(closeout.landed(worktree), (None, "landed-proof.py could not finish: could not check: merged-pr"))

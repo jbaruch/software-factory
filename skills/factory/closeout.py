@@ -6,9 +6,12 @@ Commands, all results on stdout as one JSON object, diagnostics on stderr:
   reader-dir TASK            Create a marked reader directory outside ~/.worktrees and print its path.
   worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files and
                              scratch directory.
-  task DIR [--adopt]         Retire a task's Factory files. A git worktree keeps everything but its .factory-input and
-                             a node_modules link; any other directory goes whole. --adopt accepts a directory from
-                             before owner markers, named explicitly by the operator.
+  task DIR [--adopt]         Retire a task's Factory files. A linked git worktree keeps everything but its
+                             .factory-input and a node_modules link. A standalone clone goes whole only when HEAD and
+                             every local branch are held by a branch or pull-request head of its origin, or of the
+                             origin's own origin when origin is a local repository; otherwise it is kept with the
+                             branches nothing else holds. Any other directory goes whole. --adopt accepts a directory
+                             from before owner markers, named explicitly by the operator.
   sweep                      Retire every marked directory whose work is done, expire backups past RETENTION_DAYS,
                              and report the rest. Never acts on an unmarked directory.
   hook                       Session-end hook: start one detached sweep and return at once.
@@ -151,16 +154,13 @@ def nested_clones(path: Path):
 def unsaved_work(clone: Path):
     """Describe work in a clone that exists nowhere else, or return None when it has none."""
     try:
-        status = subprocess.run(["git", "-C", str(clone), "status", "--porcelain", "--untracked-files=all"],
-                                capture_output=True, text=True, check=True, timeout=30).stdout
+        uncommitted = unsaved_work_in_tree(clone)
         unpushed = subprocess.run(["git", "-C", str(clone), "rev-list", "--count", "--all", "--not", "--remotes"],
                                   capture_output=True, text=True, check=True, timeout=30).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return "its state could not be read"
-    changes = [line for line in status.splitlines()
-               if not line.startswith("??") or line[3:].split("/")[0] not in SETUP_UNTRACKED]
-    if changes:
-        return f"{len(changes)} uncommitted change(s)"
+    if uncommitted:
+        return uncommitted
     if unpushed != "0":
         return f"{unpushed} commit(s) its origin does not hold"
     return None
@@ -280,8 +280,79 @@ def landed(worktree: Path):
     return verdict["landed"], verdict.get("detail")
 
 
+def git_out(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True,
+                          timeout=60).stdout
+
+
+def upstreams(clone: Path):
+    """The clone's origin, and when origin is a local repository, that repository's own origin, such as the
+    GitHub remote a worktree was made from."""
+    urls = [git_out(clone, "remote", "get-url", "origin").strip()]
+    local = Path(urls[0]).expanduser()
+    if local.is_dir():
+        try:
+            urls.append(git_out(local, "remote", "get-url", "origin").strip())
+        except subprocess.CalledProcessError:
+            pass
+    return urls
+
+
+def unheld(clone: Path):
+    """Return why a standalone clone holds work nothing else has, or None when HEAD and every local branch are
+    held by a branch or pull-request head its upstreams hold right now."""
+    try:
+        if len(git_out(clone, "worktree", "list", "--porcelain").split("\nworktree ")) > 1:
+            return "other worktrees are linked to it"
+        if why := unsaved_work_in_tree(clone):
+            return why
+        tips = {"HEAD": git_out(clone, "rev-parse", "HEAD").strip()}
+        for line in git_out(clone, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads").splitlines():
+            name, sha = line.rsplit(" ", 1)
+            tips[name] = sha
+        held = set()
+        for url in upstreams(clone):
+            listed = git_out(clone, "ls-remote", url, "refs/heads/*", "refs/pull/*/head")
+            held.update(line.split()[0] for line in listed.splitlines())
+    except subprocess.CalledProcessError as exc:
+        return f"its branches could not be compared with its upstream: {(exc.stderr or '').strip() or exc}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"its branches could not be compared with its upstream: {exc}"
+    try:
+        # Only upstream tips whose commits are here can prove anything; a tip never fetched holds nothing provable.
+        checked = subprocess.run(["git", "-C", str(clone), "cat-file", "--batch-check"], input="".join(
+            f"{sha}\n" for sha in sorted(held)), capture_output=True, text=True, check=True, timeout=60).stdout
+        present = [line.split()[0] for line in checked.splitlines() if line.split()[1:2] == ["commit"]]
+        missing = []
+        for name, sha in tips.items():
+            # Empty output: every commit reachable from the tip is reachable from some upstream tip.
+            beyond = subprocess.run(["git", "-C", str(clone), "rev-list", "--max-count=1", "--stdin"],
+                                    input="".join([f"{sha}\n", *(f"^{tip}\n" for tip in present)]),
+                                    capture_output=True, text=True, check=True, timeout=60).stdout
+            if beyond.strip():
+                missing.append(f"{name} ({sha[:8]})")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"its branches could not be compared with its upstream: {exc}"
+    if missing:
+        return f"no upstream branch holds {', '.join(missing)}"
+    return None
+
+
+def unsaved_work_in_tree(repo: Path):
+    """Describe uncommitted work in a repository's own tree, ignoring setup entries, or return None."""
+    status = git_out(repo, "status", "--porcelain", "--untracked-files=all")
+    changes = [line for line in status.splitlines()
+               if not line.startswith("??") or line[3:].split("/")[0] not in SETUP_UNTRACKED]
+    return f"{len(changes)} uncommitted change(s)" if changes else None
+
+
 def task_sources(directory: Path):
-    """What retiring a task removes: a worktree's Factory files, or a whole reader or scratch directory."""
+    """What retiring a task removes: a linked worktree's Factory files, a whole standalone clone whose work its
+    upstream holds, or a whole reader or scratch directory."""
+    if (directory / ".git").is_dir():
+        if why := unheld(directory):
+            raise Kept(f"{directory} is a standalone clone and {why}")
+        return [directory]
     if (directory / ".git").exists():
         sources = [directory / INPUT] if (directory / INPUT).is_dir() else []
         if (directory / "node_modules").is_symlink():
