@@ -41,6 +41,23 @@ class RefreshCurrentTest(unittest.TestCase):
         self.assertEqual((self.base / "current/skills/factory/SKILL.md").read_text(), "version 1.2.0\n")
         self.assertEqual(sorted(path.name for path in (self.base / "releases").iterdir()), ["v1.1.0", "v1.2.0"])
 
+    def test_rerunning_for_the_current_release_changes_nothing(self):
+        refresh_current.install(release(self.root, "1.0.0"), "v1.0.0", self.base)
+        refresh_current.install(release(self.root, "1.1.0"), "v1.1.0", self.base)
+        live = (self.base / "releases/v1.1.0").stat().st_ino
+        result = refresh_current.install(release(self.root, "1.1.0-again"), "v1.1.0", self.base)
+        self.assertEqual(result, {"current": "v1.1.0", "previous": None, "removed": []})
+        self.assertEqual((self.base / "releases/v1.1.0").stat().st_ino, live)
+        self.assertEqual(sorted(path.name for path in (self.base / "releases").iterdir()), ["v1.0.0", "v1.1.0"])
+
+    def test_returning_to_an_unpacked_release_reuses_it(self):
+        refresh_current.install(release(self.root, "1.0.0"), "v1.0.0", self.base)
+        kept = (self.base / "releases/v1.0.0").stat().st_ino
+        refresh_current.install(release(self.root, "1.1.0"), "v1.1.0", self.base)
+        result = refresh_current.install(release(self.root, "1.0.0-again"), "v1.0.0", self.base)
+        self.assertEqual(result, {"current": "v1.0.0", "previous": "v1.1.0", "removed": []})
+        self.assertEqual((self.base / "releases/v1.0.0").stat().st_ino, kept)
+
     def test_a_tampered_package_changes_nothing(self):
         refresh_current.install(release(self.root, "1.0.0"), "v1.0.0", self.base)
         assets = release(self.root, "1.1.0")

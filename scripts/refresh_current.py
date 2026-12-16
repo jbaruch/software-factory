@@ -47,22 +47,25 @@ def verify(assets: Path):
 
 def install(assets: Path, tag: str, base: Path = BASE):
     """Unpack a verified release from its downloaded assets and make it current. Return what changed."""
+    current = base / "current"
+    previous = os.readlink(current) if current.is_symlink() else None
+    if previous and Path(previous).name == tag:
+        # Already current: change nothing, so a rerun never disturbs a session reading it.
+        return {"current": tag, "previous": None, "removed": []}
     verify(assets)
     package, = assets.glob("software-factory-*.tar.gz")
     releases = base / "releases"
     releases.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=releases) as staging:
-        with tarfile.open(package) as tar:
-            tar.extractall(staging, filter="data")
-        root, = Path(staging).iterdir()
-        if not (root / "skills/factory/SKILL.md").is_file():
-            raise Refused(f"{package.name} holds no skills/factory")
-        target = releases / tag
-        if target.exists():
-            shutil.rmtree(target)
-        root.rename(target)
-    current = base / "current"
-    previous = os.readlink(current) if current.is_symlink() else None
+    target = releases / tag
+    # An unpacked release is immutable: an earlier unpack of the same tag is reused, never rebuilt in place.
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=releases) as staging:
+            with tarfile.open(package) as tar:
+                tar.extractall(staging, filter="data")
+            root, = Path(staging).iterdir()
+            if not (root / "skills/factory/SKILL.md").is_file():
+                raise Refused(f"{package.name} holds no skills/factory")
+            root.rename(target)
     link = base / ".current.tmp"
     link.unlink(missing_ok=True)
     link.symlink_to(Path("releases") / tag)
@@ -90,11 +93,16 @@ def main(argv=None):
                            capture_output=True, check=True, timeout=300)
             result = install(Path(download), tag)
     except subprocess.CalledProcessError as exc:
-        print(f"gh {exc.cmd[1]} failed with exit {exc.returncode}; check gh auth and the release, then rerun",
-              file=sys.stderr)
+        print(f"gh {exc.cmd[1]} failed with exit {exc.returncode}. Run `gh auth status` and check that the release "
+              f"exists on {REPO}, then rerun; nothing changed.", file=sys.stderr)
         return 1
-    except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError, Refused) as exc:
-        print(f"The release was not installed: {exc}", file=sys.stderr)
+    except (Refused, ValueError, tarfile.TarError) as exc:
+        print(f"The release was not installed: {exc}. Rerun to download it again; if it fails the same way, the "
+              f"published assets are broken, so republish the release. Nothing changed.", file=sys.stderr)
+        return 1
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"The release was not installed: {exc}. Install gh if it is missing, and check that {BASE} is "
+              "writable and the disk has room, then rerun. Nothing changed.", file=sys.stderr)
         return 1
     print(json.dumps(result))
     return 0
