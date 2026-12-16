@@ -72,9 +72,11 @@ PACKAGE_TREES = ("site-packages", "node_modules")
 # Untracked entries a clone gets from setup rather than work: a node_modules link and Tessl's installed context.
 # They are not unsaved work.
 SETUP_UNTRACKED = ("node_modules", ".tessl")
-# coding-policy's landed check, a standalone command with a JSON contract (coding-policy PR 1, pending). Factory never
-# decides landing itself: without this command a worktree's Factory files are only reported.
-LANDED_COMMAND: list[str] | None = None
+# coding-policy's landed check (jbaruch/coding-policy#970; contract in its docstring). Factory never decides landing
+# itself. Like the Jev client, it is found only in an installed coding-policy under $HOME, never in a checkout, whose
+# content may be an unreviewed PR. Without it, a worktree's Factory files are only reported.
+LANDED_SCRIPT = ("skills", "acr__jbaruch__coding-policy__release", "landed-proof.py")
+AGENT_DIRS = (".claude", ".codex", ".cursor", ".agents")
 
 
 class Kept(Exception):
@@ -238,16 +240,31 @@ def idle(path: Path, now):
     return now - newest >= IDLE_HOURS * 3600 and not busy(path)
 
 
+def landed_proof():
+    """The installed landed-proof.py, or None when no coding-policy under $HOME ships it."""
+    for agent in AGENT_DIRS:
+        path = HOME / agent / Path(*LANDED_SCRIPT)
+        if path.is_file() and os.path.realpath(path) == str(path):
+            return path
+    return None
+
+
 def landed(worktree: Path):
-    """Ask coding-policy whether the worktree's work landed. None when its check is unavailable or unsure."""
-    if LANDED_COMMAND is None:
+    """Ask coding-policy whether the worktree's HEAD landed. True or False only on a complete judgment; None when
+    the check is missing, its preconditions failed (exit 1, such as origin's tip not fetched), or a step that could
+    have proved it errored. None keeps the worktree's files."""
+    script = landed_proof()
+    if script is None:
         return None
     try:
-        result = subprocess.run([*LANDED_COMMAND, str(worktree)], capture_output=True, text=True, timeout=120)
-        verdict = json.loads(result.stdout)
+        result = subprocess.run([sys.executable, "-I", str(script), str(worktree), "--head", "HEAD"],
+                                capture_output=True, text=True, timeout=120)
+        verdict = json.loads(result.stdout) if result.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
-    return verdict.get("landed") if isinstance(verdict, dict) and isinstance(verdict.get("landed"), bool) else None
+    if not isinstance(verdict, dict) or verdict.get("complete") is not True:
+        return None
+    return verdict.get("landed") if isinstance(verdict.get("landed"), bool) else None
 
 
 def task_sources(directory: Path):
@@ -324,7 +341,8 @@ def sweep():
             if kind == "worktree":
                 verdict = landed(path)
                 if verdict is not True:
-                    raise Kept(f"{path}: landing {'not confirmed' if verdict is None else 'not yet'}")
+                    raise Kept(f"{path}: landing {'unconfirmed' if verdict is None else 'not yet'} by coding-policy's "
+                               "landed-proof.py")
             elif not idle(path, now.timestamp()):
                 continue
             report["retired"].append({"path": str(path), "archive": str(retire_task(path))})

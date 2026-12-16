@@ -25,6 +25,7 @@ class CloseoutTest(unittest.TestCase):
         roots = {"WORKTREES": self.home / ".worktrees", "STATE": state, "READERS": state / "readers",
                  "SCRATCH": state / "scratch", "BACKUPS": state / "backups",
                  "NEVER": (self.home / "Library/CloudStorage", self.home / "Library/Mobile Documents")}
+        roots["HOME"] = self.home
         for name, value in roots.items():
             self.enterContext(patch.object(closeout, name, value))
         (self.home / ".worktrees").mkdir()
@@ -206,7 +207,7 @@ class CloseoutTest(unittest.TestCase):
         self.assertEqual([item["path"] for item in report["retired"]], [str(done)])
         self.assertFalse(done.exists())
         self.assertTrue(fresh.exists())
-        self.assertEqual(report["kept"], [f"{worktree}: landing not confirmed"])
+        self.assertEqual(report["kept"], [f"{worktree}: landing unconfirmed by coding-policy's landed-proof.py"])
         self.assertTrue((worktree / ".factory-input").exists())
         self.assertEqual(report["unmarked"], [str(self.home / ".worktrees" / "jev-audit")])
         self.assertEqual(report["expired_backups"], [str(stale)])
@@ -221,6 +222,36 @@ class CloseoutTest(unittest.TestCase):
         self.assertEqual(len(report["retired"]), 1)
         self.assertFalse((worktree / ".factory-input").exists())
         self.assertTrue((worktree / ".git").exists())
+
+    def install_proof(self, verdict, status=0):
+        """Install a stand-in landed-proof.py under the fake $HOME that answers with this verdict."""
+        script = self.home.joinpath(".claude", *closeout.LANDED_SCRIPT)
+        script.parent.mkdir(parents=True)
+        script.write_text(f"import json, sys\nprint(json.dumps({verdict!r}))\nsys.exit({status})\n")
+        return script
+
+    def test_only_a_complete_landed_proof_lets_a_worktree_go(self):
+        worktree = self.home / ".worktrees" / "feature"
+        worktree.mkdir()
+        git("init", "-q", cwd=worktree)
+        self.assertIsNone(closeout.landed(worktree))
+        script = self.install_proof({"landed": True, "complete": False})
+        self.assertIsNone(closeout.landed(worktree))
+        script.write_text('import json\nprint(json.dumps({"landed": True, "complete": True}))\n')
+        self.assertTrue(closeout.landed(worktree))
+        script.write_text('import json, sys\nprint(json.dumps({"landed": True, "complete": True}))\nsys.exit(1)\n')
+        self.assertIsNone(closeout.landed(worktree))
+        script.write_text('import json\nprint(json.dumps({"landed": False, "complete": True}))\n')
+        self.assertIs(closeout.landed(worktree), False)
+
+    def test_a_linked_landed_proof_is_never_run(self):
+        real = self.home / "elsewhere/landed-proof.py"
+        real.parent.mkdir()
+        real.write_text('import json\nprint(json.dumps({"landed": True, "complete": True}))\n')
+        link = self.home.joinpath(".claude", *closeout.LANDED_SCRIPT)
+        link.parent.mkdir(parents=True)
+        link.symlink_to(real)
+        self.assertIsNone(closeout.landed_proof())
 
     def test_the_hook_starts_one_detached_sweep_and_returns(self):
         with patch.object(closeout.subprocess, "Popen") as popen:
