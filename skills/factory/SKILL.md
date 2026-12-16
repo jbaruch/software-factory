@@ -61,6 +61,7 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - Read the worker's result once from its `log`.
 - Treat a `write-shell` writer that exits without a new commit or a reported blocker in its `log` as a failed launch. Dispatch it again.
 - Save the artifact, checks, and any blocker in the existing task or PR outside Codex history.
+- When the worker's `survivors` JSON does not say `cleanup: ran`, or lists a process `ALIVE`, report it and stop the listed processes by PID before removing the worktree.
 - Never use `pkill`, `killall`, or a kill by name or pattern. Stop a process only by its PID.
 - Remove a reader's worktree with `git worktree remove` once its result is saved.
 - Notify the next owner only for a real handoff.
