@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+"""Retire what Factory leaves on disk: back up first, then remove.
+
+Commands, all results on stdout as one JSON object, diagnostics on stderr:
+
+  reader-dir TASK            Create a marked reader directory outside ~/.worktrees and print its path.
+  worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files and
+                             scratch directory.
+  task DIR [--adopt]         Retire a task's Factory files. A git worktree keeps everything but its .factory-input and
+                             a node_modules link; any other directory goes whole. --adopt accepts a directory from
+                             before owner markers, named explicitly by the operator.
+  sweep                      Retire every marked directory whose work is done, expire backups past RETENTION_DAYS,
+                             and report the rest. Never acts on an unmarked directory.
+  hook                       Session-end hook: start one detached sweep and return at once.
+  backups                    List archives.
+  restore ARCHIVE [--to DIR] Unpack an archive to its original paths, or under DIR. Refuses to overwrite.
+
+Exit 0 when every requested action completed, 1 when something was kept for review or could not be done, 2 on a
+usage error.
+
+Every directory Factory creates holds `.factory-owner.json`, schema version 1:
+`{"schema_version", "owner": "software-factory", "kind", "task", "created_at"}`, where kind is `reader`, `scratch`
+or `worker-input`. This module and dispatch.py write it; only this module reads it.
+
+Archives live in BACKUPS/YYYY-MM-DD/, mode 0700: `NAME.tar.gz` beside `NAME.json`, the manifest, schema version 1:
+`{"schema_version", "created_at", "reason", "sources": [absolute paths], "markers": {path: marker}}`. A target is
+removed only after its archive reads back with every member. Links are archived and unlinked, never followed.
+
+Nothing is touched outside ~/.worktrees and Factory's state directory, nor anything under iCloud's
+~/Library/CloudStorage or ~/Library/Mobile Documents. A target holding a file whose name looks like a credential is
+neither archived nor removed: only names are read, and the target is reported for the operator's review. So is a
+nested clone with uncommitted work or commits its origin lacks, and a worktree whose landing is not confirmed.
+"""
+
+from argparse import ArgumentParser
+from datetime import datetime, timedelta, timezone
+import fcntl
+import fnmatch
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+
+HOME = Path.home()
+WORKTREES = HOME / ".worktrees"
+STATE = HOME / ".local/state/software-factory"
+READERS = STATE / "readers"
+SCRATCH = STATE / "scratch"
+BACKUPS = STATE / "backups"
+NEVER = (HOME / "Library/CloudStorage", HOME / "Library/Mobile Documents")
+MARKER = ".factory-owner.json"
+INPUT = ".factory-input"
+SCHEMA_VERSION = 1
+# Operator decision, 2026-12-16: archives older than this are deleted by the sweep, which reports each one.
+RETENTION_DAYS = 30
+# A reader or scratch directory with no process inside and no change for this long has outlived its worker; the
+# foreman has had a working day to save the result, and the archive keeps the evidence either way.
+IDLE_HOURS = 24
+# Names only; contents are never read. Matches go to the operator instead of an archive.
+CREDENTIAL_NAMES = (".env", ".env.*", "*.p12", "*.pfx", "*.key", "*.pem", "id_rsa*", "id_ed25519*", "id_ecdsa*",
+                    "*.keystore", "*.jks", "credentials*.json", "*service-account*.json", ".netrc", "*.kdbx",
+                    "*.mobileprovision", ".npmrc", ".pypirc")
+CREDENTIAL_EXEMPT = (".env.example", ".env.sample", ".env.template")
+# Installed third-party package trees are reproducible from their manifests; names there are package data, such as
+# pip's public certifi/cacert.pem, not the operator's credentials.
+PACKAGE_TREES = ("site-packages", "node_modules")
+# Untracked entries a clone gets from setup rather than work: a node_modules link and Tessl's installed context.
+# They are not unsaved work.
+SETUP_UNTRACKED = ("node_modules", ".tessl")
+# coding-policy's landed check, a standalone command with a JSON contract (coding-policy PR 1, pending). Factory never
+# decides landing itself: without this command a worktree's Factory files are only reported.
+LANDED_COMMAND: list[str] | None = None
+
+
+class Kept(Exception):
+    """A target that must stay for the operator, with the reason."""
+
+
+def marker(kind, task):
+    return {"schema_version": SCHEMA_VERSION, "owner": "software-factory", "kind": kind, "task": task,
+            "created_at": datetime.now(timezone.utc).isoformat()}
+
+
+def mark(directory: Path, kind, task):
+    """Create a private directory carrying Factory's owner marker. An existing marker is left as it is."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = directory / MARKER
+    if not target.exists():
+        target.write_text(json.dumps(marker(kind, task)) + "\n")
+    return directory
+
+
+def read_marker(directory: Path):
+    """Return the directory's owner marker, or None when it has none Factory wrote in a version it accepts."""
+    try:
+        data = json.loads((directory / MARKER).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("owner") != "software-factory" or data.get("schema_version") != 1:
+        return None
+    return data
+
+
+def allowed(path: Path):
+    """Refuse any path outside Factory's roots, under iCloud, or reached through a link."""
+    real = Path(os.path.realpath(path))
+    if any(real == root or root in real.parents for root in (*NEVER, *(Path(os.path.realpath(r)) for r in NEVER))):
+        raise Kept(f"{path} is under iCloud storage, which Factory never touches")
+    roots = [Path(os.path.realpath(root)) for root in (WORKTREES, STATE)]
+    if not any(root in real.parents for root in roots):
+        raise Kept(f"{path} is outside ~/.worktrees and Factory's state directory")
+    if real != Path(os.path.abspath(path)):
+        raise Kept(f"{path} is reached through a link")
+    return real
+
+
+def credential_names(path: Path):
+    """Return the relative names under path that look like credentials, reading names only and following no link."""
+    found = []
+    entries = [(path.parent, [], [path.name])] if path.is_file() or path.is_symlink() else os.walk(path)
+    for root, dirs, files in entries:
+        dirs[:] = [name for name in dirs if name not in PACKAGE_TREES]
+        for name in files:
+            if name not in CREDENTIAL_EXEMPT and any(fnmatch.fnmatch(name, pattern) for pattern in CREDENTIAL_NAMES):
+                found.append(str((Path(root) / name).relative_to(path.parent)))
+    return found
+
+
+def nested_clones(path: Path):
+    """Return the repositories below path, skipping a top-level .git, so each can be checked before removal."""
+    clones = []
+    for root, dirs, files in os.walk(path):
+        if ".git" in dirs or ".git" in files:
+            if Path(root) != path:
+                clones.append(Path(root))
+        dirs[:] = [name for name in dirs if name != ".git"]
+    return clones
+
+
+def unsaved_work(clone: Path):
+    """Describe work in a clone that exists nowhere else, or return None when it has none."""
+    try:
+        status = subprocess.run(["git", "-C", str(clone), "status", "--porcelain", "--untracked-files=all"],
+                                capture_output=True, text=True, check=True, timeout=30).stdout
+        unpushed = subprocess.run(["git", "-C", str(clone), "rev-list", "--count", "--all", "--not", "--remotes"],
+                                  capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "its state could not be read"
+    changes = [line for line in status.splitlines()
+               if not line.startswith("??") or line[3:].split("/")[0] not in SETUP_UNTRACKED]
+    if changes:
+        return f"{len(changes)} uncommitted change(s)"
+    if unpushed != "0":
+        return f"{unpushed} commit(s) its origin does not hold"
+    return None
+
+
+def check(path: Path):
+    """Raise Kept when a target must go to the operator instead of an archive."""
+    if names := credential_names(path):
+        raise Kept(f"{path} holds credential-named files, kept for review: {', '.join(sorted(names))}")
+    if path.is_dir() and not path.is_symlink():
+        for clone in nested_clones(path):
+            if why := unsaved_work(clone):
+                raise Kept(f"{path} holds the clone {clone} with {why}")
+
+
+def members(source: Path):
+    """How many archive members a source adds: itself, and for a real directory every entry below it."""
+    if source.is_symlink() or not source.is_dir():
+        return 1
+    return 1 + sum(len(dirs) + len(files) for _, dirs, files in os.walk(source))
+
+
+def archive(sources, reason):
+    """Write one archive of the sources and read it back. Return its path."""
+    now = datetime.now(timezone.utc)
+    day = BACKUPS / now.strftime("%Y-%m-%d")
+    day.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(BACKUPS, 0o700)
+    name = f"{sources[0].name.lstrip('.') or 'factory'}-{now.strftime('%H%M%S')}-{secrets.token_hex(3)}"
+    target = day / f"{name}.tar.gz"
+    expected = sum(members(source) for source in sources)
+    with tarfile.open(target, "w:gz") as tar:
+        for source in sources:
+            tar.add(source, arcname=str(source).lstrip("/"))
+    os.chmod(target, 0o600)
+    with tarfile.open(target, "r:gz") as tar:
+        if len(tar.getmembers()) != expected:
+            target.unlink()
+            raise Kept(f"The archive of {sources[0]} did not read back whole; nothing was removed")
+    markers = {str(source): read_marker(source) for source in sources if source.is_dir() and read_marker(source)}
+    manifest = {"schema_version": SCHEMA_VERSION, "created_at": now.isoformat(), "reason": reason,
+                "sources": [str(source) for source in sources], "markers": markers}
+    target.with_suffix("").with_suffix(".json").write_text(json.dumps(manifest, indent=1) + "\n")
+    return target
+
+
+def remove(path: Path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    else:
+        shutil.rmtree(path)
+
+
+def retire(sources, reason):
+    """Check, archive and remove the sources together. Return the archive path."""
+    for source in sources:
+        allowed(source.parent if source.is_symlink() else source)
+        check(source)
+    target = archive(sources, reason)
+    for source in sources:
+        remove(source)
+    return target
+
+
+def busy(path: Path):
+    """True when a process of this user works inside path, or when that cannot be told."""
+    try:
+        listing = subprocess.run(["lsof", "-a", "-d", "cwd", "-u", str(os.getuid()), "-F", "n"],
+                                 capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if listing.returncode not in (0, 1):
+        return True
+    prefix = str(path) + "/"
+    return any(line[1:] == str(path) or line[1:].startswith(prefix)
+               for line in listing.stdout.splitlines() if line.startswith("n"))
+
+
+def idle(path: Path, now):
+    newest = max((entry.stat(follow_symlinks=False).st_mtime for entry in [path, *path.rglob("*")]), default=0)
+    return now - newest >= IDLE_HOURS * 3600 and not busy(path)
+
+
+def landed(worktree: Path):
+    """Ask coding-policy whether the worktree's work landed. None when its check is unavailable or unsure."""
+    if LANDED_COMMAND is None:
+        return None
+    try:
+        result = subprocess.run([*LANDED_COMMAND, str(worktree)], capture_output=True, text=True, timeout=120)
+        verdict = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return verdict.get("landed") if isinstance(verdict, dict) and isinstance(verdict.get("landed"), bool) else None
+
+
+def task_sources(directory: Path):
+    """What retiring a task removes: a worktree's Factory files, or a whole reader or scratch directory."""
+    if (directory / ".git").exists():
+        sources = [directory / INPUT] if (directory / INPUT).is_dir() else []
+        if (directory / "node_modules").is_symlink():
+            sources.append(directory / "node_modules")
+        return sources
+    return [directory]
+
+
+def retire_task(directory: Path, adopt=False):
+    directory = Path(os.path.abspath(directory))
+    allowed(directory)
+    if not adopt and read_marker(directory) is None and read_marker(directory / INPUT) is None:
+        raise Kept(f"{directory} carries no Factory owner marker; name it with --adopt to retire it")
+    sources = task_sources(directory)
+    if not sources:
+        return None
+    return retire(sources, f"task closeout of {directory}")
+
+
+def retire_worker(exit_file: Path, session=None, window=None):
+    exit_file = Path(os.path.abspath(exit_file))
+    if not exit_file.is_file():
+        raise Kept(f"{exit_file} does not exist yet: the worker has not settled")
+    stem = exit_file.stem
+    files = [path for path in exit_file.parent.iterdir() if path.name.startswith(f"{stem}.")]
+    scratch = SCRATCH / exit_file.parent.parent.name / stem
+    sources = [*sorted(files), *([scratch] if scratch.is_dir() else [])]
+    archived = retire(sources, f"worker closeout of {exit_file}")
+    if session and window:
+        # The window closes itself when the worker exits; this closes one a failed exit left open.
+        subprocess.run(["rex", "window", "close", "-s", session, window], capture_output=True, timeout=10)
+    return archived
+
+
+def candidates():
+    """Every marked directory a sweep may retire, with its kind."""
+    found = []
+    for root, kind in ((READERS, "reader"), (SCRATCH, "scratch")):
+        for path in sorted(root.glob("*" if kind == "reader" else "*/*")):
+            if path.is_dir() and not path.is_symlink() and read_marker(path):
+                found.append((path, kind))
+    for path in sorted(WORKTREES.glob(f"*/{INPUT}")):
+        if read_marker(path):
+            found.append((path.parent, "worktree"))
+    return found
+
+
+def unmarked():
+    """Directories in the worktree root that are neither git worktrees nor marked: reported, never touched."""
+    return [str(path) for path in sorted(WORKTREES.iterdir())
+            if path.is_dir() and not (path / ".git").exists() and not read_marker(path)
+            and not read_marker(path / INPUT)] if WORKTREES.is_dir() else []
+
+
+def expire_backups(now):
+    expired = []
+    cutoff = (now - timedelta(days=RETENTION_DAYS)).strftime("%Y-%m-%d")
+    for day in sorted(BACKUPS.glob("????-??-??")) if BACKUPS.is_dir() else []:
+        if day.name < cutoff:
+            shutil.rmtree(day)
+            expired.append(str(day))
+    return expired
+
+
+def sweep():
+    now = datetime.now(timezone.utc)
+    report = {"retired": [], "kept": [], "unmarked": unmarked(), "expired_backups": expire_backups(now)}
+    for path, kind in candidates():
+        try:
+            if kind == "worktree":
+                verdict = landed(path)
+                if verdict is not True:
+                    raise Kept(f"{path}: landing {'not confirmed' if verdict is None else 'not yet'}")
+            elif not idle(path, now.timestamp()):
+                continue
+            report["retired"].append({"path": str(path), "archive": str(retire_task(path))})
+        except Kept as exc:
+            report["kept"].append(str(exc))
+        except OSError as exc:
+            report["kept"].append(f"{path}: {exc.strerror or exc}")
+    return report
+
+
+def hook():
+    """Start one detached sweep and return before the session-end budget runs out."""
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log = open(STATE / "closeout-sweep.log", "a")
+    subprocess.Popen([sys.executable, "-I", str(Path(__file__).resolve()), "sweep"],
+                     stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    return {}
+
+
+def backups():
+    listed = []
+    for manifest in sorted(BACKUPS.glob("*/*.json")) if BACKUPS.is_dir() else []:
+        try:
+            data = json.loads(manifest.read_text())
+        except (OSError, ValueError):
+            continue
+        listed.append({"archive": str(manifest.with_suffix(".tar.gz")), "created_at": data.get("created_at"),
+                       "reason": data.get("reason"), "sources": data.get("sources")})
+    return {"backups": listed}
+
+
+def restore(archive_path: Path, to=None):
+    archive_path = Path(os.path.abspath(archive_path))
+    if BACKUPS.resolve() not in archive_path.resolve().parents:
+        raise Kept(f"{archive_path} is not a Factory backup")
+    base = Path(to) if to else Path("/")
+    with tarfile.open(archive_path, "r:gz") as tar:
+        clashes = [member.name for member in tar.getmembers() if (base / member.name).exists()
+                   or (base / member.name).is_symlink()]
+        if clashes:
+            raise Kept(f"Restoring would overwrite {len(clashes)} path(s), first {base / clashes[0]}; nothing restored")
+        tar.extractall(base, filter="tar")
+    return {"restored": str(archive_path), "to": str(base)}
+
+
+def main(argv=None):
+    parser = ArgumentParser(description="Retire Factory's on-disk leftovers: back up first, then remove.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("reader-dir").add_argument("task")
+    worker = commands.add_parser("worker")
+    worker.add_argument("exit_file")
+    worker.add_argument("--session", help="the worker's Rex session, to close a window left open")
+    worker.add_argument("--window", help="the worker's Rex window ID from its pane_opened result")
+    task = commands.add_parser("task")
+    task.add_argument("directory")
+    task.add_argument("--adopt", action="store_true")
+    commands.add_parser("sweep")
+    commands.add_parser("hook")
+    commands.add_parser("backups")
+    restore_args = commands.add_parser("restore")
+    restore_args.add_argument("archive")
+    restore_args.add_argument("--to")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "reader-dir":
+            if not args.task.replace("-", "").replace("_", "").replace(".", "").isalnum():
+                print("Use letters, digits, dots, hyphens and underscores in the task name", file=sys.stderr)
+                return 2
+            result = {"path": str(mark(READERS / args.task, "reader", args.task))}
+        elif args.command == "worker":
+            result = {"archive": str(retire_worker(Path(args.exit_file), args.session, args.window))}
+        elif args.command == "task":
+            archived = retire_task(Path(args.directory), args.adopt)
+            result = {"archive": str(archived) if archived else None}
+        elif args.command == "sweep":
+            STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with open(STATE / ".closeout.lock", "w") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    print(json.dumps({"skipped": "another sweep is running"}))
+                    return 0
+                result = sweep()
+                result["at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        elif args.command == "hook":
+            result = hook()
+        elif args.command == "backups":
+            result = backups()
+        else:
+            result = restore(Path(args.archive), args.to)
+    except Kept as exc:
+        print(json.dumps({"kept": str(exc)}))
+        return 1
+    print(json.dumps(result))
+    return 1 if result.get("kept") else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

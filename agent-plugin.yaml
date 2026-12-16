@@ -8,3 +8,8 @@ artifacts:
   skills:
     - id: factory
       path: skills/factory
+  hooks:
+    - id: factory-session-end
+      event: session-end
+      path: skills/factory/closeout.py
+      args: [hook]

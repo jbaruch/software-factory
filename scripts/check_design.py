@@ -9,14 +9,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def check(root: Path = ROOT) -> None:
     manifest = (root / "agent-plugin.yaml").read_text()
     artifacts = manifest.split("\nartifacts:\n", 1)[-1]
-    if artifacts.split() != ["skills:", "-", "id:", "factory", "path:", "skills/factory"]:
-        raise ValueError("The package must declare only the Factory skill")
+    if artifacts.split() != ["skills:", "-", "id:", "factory", "path:", "skills/factory",
+                             "hooks:", "-", "id:", "factory-session-end", "event:", "session-end",
+                             "path:", "skills/factory/closeout.py", "args:", "[hook]"]:
+        raise ValueError("The package must declare only the Factory skill and its closeout hook")
 
     skill = root / "skills/factory"
     files = {path.relative_to(skill).as_posix() for path in skill.rglob("*") if path.is_file()}
     if files != {
         "SKILL.md", "references/model-selection.md", "references/model-ledger.md", "references/specialists.md",
-        "burndown.py", "dispatch.py", "native_routes.py", "reap.py", "specialists.py",
+        "burndown.py", "closeout.py", "dispatch.py", "native_routes.py", "reap.py", "specialists.py",
     }:
         raise ValueError("The Factory skill must contain only its instructions and selector")
 

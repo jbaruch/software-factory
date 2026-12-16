@@ -1,0 +1,234 @@
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+with patch.object(sys, "dont_write_bytecode", True):
+    from skills.factory import closeout
+
+
+def git(*args, cwd):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=cwd,
+                   check=True, capture_output=True)
+
+
+class CloseoutTest(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
+        state = self.home / ".local/state/software-factory"
+        roots = {"WORKTREES": self.home / ".worktrees", "STATE": state, "READERS": state / "readers",
+                 "SCRATCH": state / "scratch", "BACKUPS": state / "backups",
+                 "NEVER": (self.home / "Library/CloudStorage", self.home / "Library/Mobile Documents")}
+        for name, value in roots.items():
+            self.enterContext(patch.object(closeout, name, value))
+        (self.home / ".worktrees").mkdir()
+        self.enterContext(patch.object(closeout, "busy", return_value=False))
+
+    def run_main(self, *argv):
+        with patch.object(sys, "stdout", new_callable=__import__("io").StringIO) as out:
+            code = closeout.main(list(argv))
+        return code, json.loads(out.getvalue())
+
+    def reader(self, task="audit"):
+        code, result = self.run_main("reader-dir", task)
+        self.assertEqual(code, 0)
+        path = Path(result["path"])
+        (path / ".factory-input").mkdir()
+        (path / ".factory-input" / "audit-1.log").write_text("evidence\n")
+        return path
+
+    def test_reader_directories_are_marked_private_and_outside_the_worktree_root(self):
+        path = self.reader()
+        self.assertEqual(path.parent, closeout.READERS)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((closeout.read_marker(path) or {}).get("kind"), "reader")
+        with patch.object(sys, "stderr", new_callable=__import__("io").StringIO):
+            self.assertEqual(closeout.main(["reader-dir", "../escape"]), 2)
+
+    def test_task_closeout_archives_first_and_restore_brings_it_back(self):
+        path = self.reader()
+        code, result = self.run_main("task", str(path))
+        self.assertEqual(code, 0)
+        self.assertFalse(path.exists())
+        archive = Path(result["archive"])
+        self.assertEqual(archive.parent.parent, closeout.BACKUPS)
+        self.assertEqual(closeout.BACKUPS.stat().st_mode & 0o777, 0o700)
+        manifest = json.loads(archive.with_suffix("").with_suffix(".json").read_text())
+        self.assertEqual((manifest["schema_version"], manifest["sources"]), (1, [str(path)]))
+        self.assertEqual(manifest["markers"][str(path)]["task"], "audit")
+        self.assertEqual(self.run_main("backups")[1]["backups"][0]["archive"], str(archive))
+
+        self.assertEqual(self.run_main("restore", str(archive))[0], 0)
+        self.assertEqual((path / ".factory-input" / "audit-1.log").read_text(), "evidence\n")
+        code, result = self.run_main("restore", str(archive))
+        self.assertEqual(code, 1)
+        self.assertIn("would overwrite", result["kept"])
+
+    def test_an_unmarked_directory_needs_the_operator_to_name_it(self):
+        legacy = self.home / ".worktrees" / "jev-audit"
+        (legacy / ".factory-input").mkdir(parents=True)
+        code, result = self.run_main("task", str(legacy))
+        self.assertEqual(code, 1)
+        self.assertIn("--adopt", result["kept"])
+        self.assertTrue(legacy.exists())
+        self.assertEqual(self.run_main("task", str(legacy), "--adopt")[0], 0)
+        self.assertFalse(legacy.exists())
+
+    def test_a_worktree_keeps_its_files_and_loses_only_factory_input_and_a_node_modules_link(self):
+        worktree = self.home / ".worktrees" / "feature"
+        worktree.mkdir()
+        git("init", "-q", cwd=worktree)
+        (worktree / "app.py").write_text("print()\n")
+        closeout.mark(worktree / ".factory-input", "worker-input", "fix-1")
+        shared = self.home / "Projects/app/node_modules"
+        shared.mkdir(parents=True)
+        (shared / "dep.js").write_text("x\n")
+        (worktree / "node_modules").symlink_to(shared)
+
+        code, result = self.run_main("task", str(worktree))
+
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(path.name for path in worktree.iterdir()), [".git", "app.py"])
+        # The link went; what it pointed to did not.
+        self.assertTrue((shared / "dep.js").exists())
+        with tarfile.open(result["archive"]) as tar:
+            link, = [member for member in tar.getmembers() if member.name.endswith("node_modules")]
+        self.assertTrue(link.issym())
+
+    def test_credential_names_go_to_review_without_an_archive(self):
+        path = self.reader()
+        (path / ".factory-input" / "prod.env").write_text("never read\n")
+        (path / "deploy.p12").write_bytes(b"\0")
+        (path / ".env.example").write_text("FOO=\n")
+        code, result = self.run_main("task", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("deploy.p12", result["kept"])
+        self.assertNotIn(".env.example", result["kept"])
+        self.assertTrue(path.exists())
+        self.assertFalse(closeout.BACKUPS.exists())
+
+    def test_package_trees_and_setup_entries_are_not_mistaken_for_credentials_or_work(self):
+        path = self.reader()
+        certifi = path / "venv/lib/python3.11/site-packages/pip/_vendor/certifi"
+        certifi.mkdir(parents=True)
+        (certifi / "cacert.pem").write_text("public CA bundle\n")
+        origin = self.home / "origin"
+        origin.mkdir()
+        git("init", "-q", cwd=origin)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=origin)
+        clone = path / ".factory-input" / "integration.abc123"
+        git("clone", "-q", "--shared", str(origin), str(clone), cwd=path)
+        (clone / ".tessl").mkdir()
+        (clone / ".tessl" / "RULES.md").write_text("installed\n")
+        (clone / "node_modules").symlink_to(origin)
+
+        self.assertEqual(self.run_main("task", str(path))[0], 0)
+        self.assertFalse(path.exists())
+
+    def test_a_nested_clone_with_unsaved_work_keeps_its_directory(self):
+        path = self.reader()
+        origin = self.home / "origin"
+        origin.mkdir()
+        git("init", "-q", cwd=origin)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=origin)
+        clone = path / ".factory-input" / "integration.abc123"
+        git("clone", "-q", "--shared", str(origin), str(clone), cwd=path)
+        git("commit", "-q", "--allow-empty", "-m", "local only", cwd=clone)
+
+        code, result = self.run_main("task", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("1 commit(s) its origin does not hold", result["kept"])
+
+        git("push", "-q", "origin", "HEAD:refs/heads/saved", cwd=clone)
+        git("fetch", "-q", cwd=clone)
+        self.assertEqual(self.run_main("task", str(path))[0], 0)
+        self.assertFalse(path.exists())
+
+    def test_paths_outside_factory_roots_or_in_icloud_are_refused(self):
+        for target in (self.home / "Projects/app", self.home / "Library/Mobile Documents/notes"):
+            target.mkdir(parents=True)
+            with self.subTest(target=target):
+                code, result = self.run_main("task", str(target), "--adopt")
+                self.assertEqual(code, 1)
+                self.assertTrue(target.exists())
+        cloud = self.home / "Library/CloudStorage/Drive"
+        cloud.mkdir(parents=True)
+        link = self.home / ".worktrees" / "drive"
+        link.symlink_to(cloud)
+        code, result = self.run_main("task", str(link), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertIn("iCloud", result["kept"])
+        self.assertTrue(cloud.exists())
+
+    def test_worker_closeout_retires_the_attempt_and_its_scratch_after_it_settles(self):
+        checkout = self.home / ".worktrees" / "feature"
+        folder = checkout / ".factory-input"
+        folder.mkdir(parents=True)
+        for suffix in ("log", "brief", "survivors"):
+            (folder / f"fix-1.{suffix}").write_text(suffix)
+        (folder / "fix-2.log").write_text("another attempt")
+        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-1", "scratch", "fix")
+        (scratch / "clone-notes.txt").write_text("tmp")
+
+        code, result = self.run_main("worker", str(folder / "fix-1.exit"))
+        self.assertEqual(code, 1)
+        self.assertIn("has not settled", result["kept"])
+
+        (folder / "fix-1.exit").write_text("0\n")
+        with patch.object(closeout.subprocess, "run") as rex:
+            code, result = self.run_main("worker", str(folder / "fix-1.exit"), "--session", "s", "--window", "w")
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["fix-2.log"])
+        self.assertFalse(scratch.exists())
+        self.assertEqual(rex.call_args.args[0], ["rex", "window", "close", "-s", "s", "w"])
+
+    def test_sweep_retires_only_marked_finished_work_and_reports_the_rest(self):
+        done, fresh = self.reader("done"), self.reader("fresh")
+        old = (datetime.now() - timedelta(hours=closeout.IDLE_HOURS + 1)).timestamp()
+        for path in (done, *done.rglob("*")):
+            os.utime(path, (old, old), follow_symlinks=False)
+        worktree = self.home / ".worktrees" / "feature"
+        worktree.mkdir()
+        git("init", "-q", cwd=worktree)
+        closeout.mark(worktree / ".factory-input", "worker-input", "fix-1")
+        (self.home / ".worktrees" / "jev-audit").mkdir()
+        stale = closeout.BACKUPS / (datetime.now(timezone.utc) - timedelta(days=31)).strftime("%Y-%m-%d")
+        stale.mkdir(parents=True)
+
+        report = closeout.sweep()
+
+        self.assertEqual([item["path"] for item in report["retired"]], [str(done)])
+        self.assertFalse(done.exists())
+        self.assertTrue(fresh.exists())
+        self.assertEqual(report["kept"], [f"{worktree}: landing not confirmed"])
+        self.assertTrue((worktree / ".factory-input").exists())
+        self.assertEqual(report["unmarked"], [str(self.home / ".worktrees" / "jev-audit")])
+        self.assertEqual(report["expired_backups"], [str(stale)])
+
+    def test_a_confirmed_landing_retires_the_worktree_factory_files(self):
+        worktree = self.home / ".worktrees" / "feature"
+        worktree.mkdir()
+        git("init", "-q", cwd=worktree)
+        closeout.mark(worktree / ".factory-input", "worker-input", "fix-1")
+        with patch.object(closeout, "landed", return_value=True):
+            report = closeout.sweep()
+        self.assertEqual(len(report["retired"]), 1)
+        self.assertFalse((worktree / ".factory-input").exists())
+        self.assertTrue((worktree / ".git").exists())
+
+    def test_the_hook_starts_one_detached_sweep_and_returns(self):
+        with patch.object(closeout.subprocess, "Popen") as popen:
+            code, result = self.run_main("hook")
+        self.assertEqual((code, result), (0, {}))
+        self.assertEqual(popen.call_args.args[0][-1], "sweep")
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+
+
+if __name__ == "__main__":
+    unittest.main()

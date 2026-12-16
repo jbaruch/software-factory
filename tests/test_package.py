@@ -18,7 +18,7 @@ class PackageTest(unittest.TestCase):
             reference = skill / "references/model-selection.md"
             reference.parent.mkdir(parents=True)
             (root / "agent-plugin.yaml").write_bytes((ROOT / "agent-plugin.yaml").read_bytes())
-            for path in (skill / "SKILL.md", reference, skill / "burndown.py", skill / "dispatch.py",
+            for path in (skill / "SKILL.md", reference, skill / "burndown.py", skill / "closeout.py", skill / "dispatch.py",
                          skill / "native_routes.py",
                          skill / "specialists.py", skill / "references/specialists.md",
                          skill / "references/model-ledger.md", skill / "reap.py"):
