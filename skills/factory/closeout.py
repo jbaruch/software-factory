@@ -250,21 +250,30 @@ def landed_proof():
 
 
 def landed(worktree: Path):
-    """Ask coding-policy whether the worktree's HEAD landed. True or False only on a complete judgment; None when
-    the check is missing, its preconditions failed (exit 1, such as origin's tip not fetched), or a step that could
-    have proved it errored. None keeps the worktree's files."""
+    """Ask coding-policy whether the worktree's HEAD landed. Return (verdict, reason): True or False only on a
+    complete judgment; None when the check is missing, its preconditions failed (exit 1, such as origin's tip not
+    fetched), its answer is unreadable, or a step that could have proved it errored. None keeps the worktree's files,
+    and the reason says why."""
     script = landed_proof()
     if script is None:
-        return None
+        return None, "no installed coding-policy under $HOME ships landed-proof.py; update coding-policy"
     try:
         result = subprocess.run([sys.executable, "-I", str(script), str(worktree), "--head", "HEAD"],
                                 capture_output=True, text=True, timeout=120)
-        verdict = json.loads(result.stdout) if result.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    if not isinstance(verdict, dict) or verdict.get("complete") is not True:
-        return None
-    return verdict.get("landed") if isinstance(verdict.get("landed"), bool) else None
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, f"landed-proof.py could not run: {exc}"
+    if result.returncode != 0:
+        lines = result.stderr.strip().splitlines()
+        return None, f"landed-proof.py exited {result.returncode}: {lines[-1] if lines else 'no diagnostic'}"
+    try:
+        verdict = json.loads(result.stdout)
+    except ValueError:
+        return None, "landed-proof.py printed no JSON verdict"
+    if not isinstance(verdict, dict) or not isinstance(verdict.get("landed"), bool):
+        return None, "landed-proof.py printed no landed verdict"
+    if verdict.get("complete") is not True:
+        return None, f"landed-proof.py could not finish: {verdict.get('detail')}"
+    return verdict["landed"], verdict.get("detail")
 
 
 def task_sources(directory: Path):
@@ -297,10 +306,21 @@ def retire_worker(exit_file: Path, session=None, window=None):
     scratch = SCRATCH / exit_file.parent.parent.name / stem
     sources = [*sorted(files), *([scratch] if scratch.is_dir() else [])]
     archived = retire(sources, f"worker closeout of {exit_file}")
-    if session and window:
-        # The window closes itself when the worker exits; this closes one a failed exit left open.
-        subprocess.run(["rex", "window", "close", "-s", session, window], capture_output=True, timeout=10)
-    return archived
+    if session and window and (left := close_window(session, window)):
+        return archived, left
+    return archived, None
+
+
+def close_window(session, window):
+    """Close a window a failed exit left open. Return why it may still be open, or None."""
+    try:
+        done = subprocess.run(["rex", "window", "close", "-s", session, window], capture_output=True, text=True,
+                              timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"Rex window {window} may still be open: {exc}. Close it by hand"
+    if done.returncode != 0 and "not found" not in done.stderr.lower():
+        return f"Rex window {window} may still be open: {done.stderr.strip() or done.returncode}. Close it by hand"
+    return None
 
 
 def candidates():
@@ -333,18 +353,19 @@ def expire_backups(now):
     return expired
 
 
-def sweep():
-    now = datetime.now(timezone.utc)
+def sweep(now=None):
+    now = now or datetime.now(timezone.utc)
     report = {"retired": [], "kept": [], "unmarked": unmarked(), "expired_backups": expire_backups(now)}
     for path, kind in candidates():
         try:
-            if kind == "worktree":
-                verdict = landed(path)
-                if verdict is not True:
-                    raise Kept(f"{path}: landing {'unconfirmed' if verdict is None else 'not yet'} by coding-policy's "
-                               "landed-proof.py")
-            elif not idle(path, now.timestamp()):
+            # A worker may still be writing its log, survivors and exit files; landing says nothing about that.
+            # A worktree's worker runs from the worktree root, so no process may work anywhere inside it.
+            if not idle(path / INPUT if kind == "worktree" else path, now.timestamp()) or busy(path):
                 continue
+            if kind == "worktree":
+                verdict, why = landed(path)
+                if verdict is not True:
+                    raise Kept(f"{path}: {'landing unconfirmed' if verdict is None else 'not landed'}: {why}")
             report["retired"].append({"path": str(path), "archive": str(retire_task(path))})
         except Kept as exc:
             report["kept"].append(str(exc))
@@ -363,14 +384,21 @@ def hook():
 
 
 def backups():
-    listed = []
+    listed, invalid = [], []
     for manifest in sorted(BACKUPS.glob("*/*.json")) if BACKUPS.is_dir() else []:
         try:
             data = json.loads(manifest.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            invalid.append(f"{manifest}: {exc}")
+            continue
+        if not isinstance(data, dict) or data.get("schema_version") != SCHEMA_VERSION:
+            invalid.append(f"{manifest}: not a version {SCHEMA_VERSION} manifest")
             continue
         listed.append({"archive": str(manifest.with_suffix(".tar.gz")), "created_at": data.get("created_at"),
                        "reason": data.get("reason"), "sources": data.get("sources")})
+    if invalid:
+        return {"backups": listed, "kept": f"{len(invalid)} manifest(s) could not be read; their archives are "
+                                           f"listed by file only", "invalid": invalid}
     return {"backups": listed}
 
 
@@ -411,9 +439,11 @@ def main(argv=None):
             if not args.task.replace("-", "").replace("_", "").replace(".", "").isalnum():
                 print("Use letters, digits, dots, hyphens and underscores in the task name", file=sys.stderr)
                 return 2
-            result = {"path": str(mark(READERS / args.task, "reader", args.task))}
+            unique = f"{args.task}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-{secrets.token_hex(3)}"
+            result = {"path": str(mark(READERS / unique, "reader", args.task))}
         elif args.command == "worker":
-            result = {"archive": str(retire_worker(Path(args.exit_file), args.session, args.window))}
+            archived, left = retire_worker(Path(args.exit_file), args.session, args.window)
+            result = {"archive": str(archived), **({"kept": left} if left else {})}
         elif args.command == "task":
             archived = retire_task(Path(args.directory), args.adopt)
             result = {"archive": str(archived) if archived else None}

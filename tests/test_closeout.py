@@ -13,6 +13,10 @@ with patch.object(sys, "dont_write_bytecode", True):
     from skills.factory import closeout
 
 
+# A fixed sweep clock: fixtures are dated against it, never against the live clock.
+NOW = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+
+
 def git(*args, cwd):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=cwd,
                    check=True, capture_output=True)
@@ -44,9 +48,11 @@ class CloseoutTest(unittest.TestCase):
         (path / ".factory-input" / "audit-1.log").write_text("evidence\n")
         return path
 
-    def test_reader_directories_are_marked_private_and_outside_the_worktree_root(self):
+    def test_reader_directories_are_marked_private_unique_and_outside_the_worktree_root(self):
         path = self.reader()
         self.assertEqual(path.parent, closeout.READERS)
+        self.assertTrue(path.name.startswith("audit-"))
+        self.assertNotEqual(self.reader(), path)
         self.assertEqual(path.stat().st_mode & 0o777, 0o700)
         self.assertEqual((closeout.read_marker(path) or {}).get("kind"), "reader")
         with patch.object(sys, "stderr", new_callable=__import__("io").StringIO):
@@ -182,46 +188,90 @@ class CloseoutTest(unittest.TestCase):
         self.assertIn("has not settled", result["kept"])
 
         (folder / "fix-1.exit").write_text("0\n")
-        with patch.object(closeout.subprocess, "run") as rex:
+        with patch.object(closeout.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0, "", "")) as rex:
             code, result = self.run_main("worker", str(folder / "fix-1.exit"), "--session", "s", "--window", "w")
         self.assertEqual(code, 0)
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["fix-2.log"])
         self.assertFalse(scratch.exists())
         self.assertEqual(rex.call_args.args[0], ["rex", "window", "close", "-s", "s", "w"])
 
+    def age(self, *paths, hours=closeout.IDLE_HOURS + 1):
+        """Date every file under the paths this many hours before the sweep clock."""
+        when = (NOW - timedelta(hours=hours)).timestamp()
+        for path in paths:
+            for entry in (path, *path.rglob("*")):
+                os.utime(entry, (when, when), follow_symlinks=False)
+
+    def test_a_window_that_will_not_close_is_reported_after_the_archive(self):
+        folder = self.home / ".worktrees" / "feature" / ".factory-input"
+        folder.mkdir(parents=True)
+        (folder / "fix-1.exit").write_text("1\n")
+        failed = subprocess.CompletedProcess([], 1, "", "server unavailable")
+        with patch.object(closeout.subprocess, "run", return_value=failed):
+            code, result = self.run_main("worker", str(folder / "fix-1.exit"), "--session", "s", "--window", "w")
+        self.assertEqual(code, 1)
+        self.assertTrue(Path(result["archive"]).exists())
+        self.assertEqual(result["kept"], "Rex window w may still be open: server unavailable. Close it by hand")
+
+    def test_an_unreadable_manifest_is_reported_not_skipped(self):
+        archive = Path(self.run_main("task", str(self.reader()))[1]["archive"])
+        (archive.parent / "broken.json").write_text("{not json")
+        code, result = self.run_main("backups")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(result["backups"]), 1)
+        self.assertIn("broken.json", result["invalid"][0])
+
     def test_sweep_retires_only_marked_finished_work_and_reports_the_rest(self):
         done, fresh = self.reader("done"), self.reader("fresh")
-        old = (datetime.now() - timedelta(hours=closeout.IDLE_HOURS + 1)).timestamp()
-        for path in (done, *done.rglob("*")):
-            os.utime(path, (old, old), follow_symlinks=False)
         worktree = self.home / ".worktrees" / "feature"
         worktree.mkdir()
         git("init", "-q", cwd=worktree)
         closeout.mark(worktree / ".factory-input", "worker-input", "fix-1")
+        self.age(done, worktree / ".factory-input")
+        self.age(fresh, hours=1)
         (self.home / ".worktrees" / "jev-audit").mkdir()
-        stale = closeout.BACKUPS / (datetime.now(timezone.utc) - timedelta(days=31)).strftime("%Y-%m-%d")
+        stale = closeout.BACKUPS / "2026-11-15"
+        kept = closeout.BACKUPS / "2026-11-17"
         stale.mkdir(parents=True)
+        kept.mkdir()
 
-        report = closeout.sweep()
+        report = closeout.sweep(NOW)
 
         self.assertEqual([item["path"] for item in report["retired"]], [str(done)])
         self.assertFalse(done.exists())
         self.assertTrue(fresh.exists())
-        self.assertEqual(report["kept"], [f"{worktree}: landing unconfirmed by coding-policy's landed-proof.py"])
+        self.assertEqual(report["kept"], [f"{worktree}: landing unconfirmed: no installed coding-policy under $HOME "
+                                          "ships landed-proof.py; update coding-policy"])
         self.assertTrue((worktree / ".factory-input").exists())
         self.assertEqual(report["unmarked"], [str(self.home / ".worktrees" / "jev-audit")])
         self.assertEqual(report["expired_backups"], [str(stale)])
+        self.assertTrue(kept.exists())
 
     def test_a_confirmed_landing_retires_the_worktree_factory_files(self):
         worktree = self.home / ".worktrees" / "feature"
         worktree.mkdir()
         git("init", "-q", cwd=worktree)
         closeout.mark(worktree / ".factory-input", "worker-input", "fix-1")
-        with patch.object(closeout, "landed", return_value=True):
-            report = closeout.sweep()
+        self.age(worktree / ".factory-input")
+        with patch.object(closeout, "landed", return_value=(True, "ancestor of origin/main")):
+            report = closeout.sweep(NOW)
         self.assertEqual(len(report["retired"]), 1)
         self.assertFalse((worktree / ".factory-input").exists())
         self.assertTrue((worktree / ".git").exists())
+
+    def test_a_landed_worktree_with_a_live_worker_keeps_its_inputs(self):
+        worktree = self.home / ".worktrees" / "feature"
+        worktree.mkdir()
+        git("init", "-q", cwd=worktree)
+        closeout.mark(worktree / ".factory-input", "worker-input", "review-1")
+        self.age(worktree / ".factory-input")
+        with patch.object(closeout, "landed", return_value=(True, "ancestor")) as landed, \
+             patch.object(closeout, "busy", side_effect=lambda path: path == worktree):
+            report = closeout.sweep(NOW)
+        self.assertEqual(report["retired"], [])
+        self.assertTrue((worktree / ".factory-input").exists())
+        landed.assert_not_called()
 
     def install_proof(self, verdict, status=0):
         """Install a stand-in landed-proof.py under the fake $HOME that answers with this verdict."""
@@ -234,15 +284,17 @@ class CloseoutTest(unittest.TestCase):
         worktree = self.home / ".worktrees" / "feature"
         worktree.mkdir()
         git("init", "-q", cwd=worktree)
-        self.assertIsNone(closeout.landed(worktree))
-        script = self.install_proof({"landed": True, "complete": False})
-        self.assertIsNone(closeout.landed(worktree))
-        script.write_text('import json\nprint(json.dumps({"landed": True, "complete": True}))\n')
-        self.assertTrue(closeout.landed(worktree))
-        script.write_text('import json, sys\nprint(json.dumps({"landed": True, "complete": True}))\nsys.exit(1)\n')
-        self.assertIsNone(closeout.landed(worktree))
-        script.write_text('import json\nprint(json.dumps({"landed": False, "complete": True}))\n')
-        self.assertIs(closeout.landed(worktree), False)
+        self.assertEqual(closeout.landed(worktree)[0], None)
+        script = self.install_proof({"landed": True, "complete": False, "detail": "could not check: merged-pr"})
+        self.assertEqual(closeout.landed(worktree), (None, "landed-proof.py could not finish: could not check: merged-pr"))
+        script.write_text('import json\nprint(json.dumps({"landed": True, "complete": True, "detail": "ancestor"}))\n')
+        self.assertEqual(closeout.landed(worktree), (True, "ancestor"))
+        script.write_text('import sys\nprint("fetch origin", file=sys.stderr)\nsys.exit(1)\n')
+        self.assertEqual(closeout.landed(worktree), (None, "landed-proof.py exited 1: fetch origin"))
+        script.write_text('print("not json")\n')
+        self.assertEqual(closeout.landed(worktree), (None, "landed-proof.py printed no JSON verdict"))
+        script.write_text('import json\nprint(json.dumps({"landed": False, "complete": True, "detail": "no step"}))\n')
+        self.assertEqual(closeout.landed(worktree), (False, "no step"))
 
     def test_a_linked_landed_proof_is_never_run(self):
         real = self.home / "elsewhere/landed-proof.py"
