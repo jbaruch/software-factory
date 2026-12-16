@@ -35,7 +35,7 @@ JEV_TIMEOUT_SECONDS = 10
 # Standing operator approval for jev-1.14.0 / worker-route-v4:
 # https://github.com/jbaruch/software-factory/pull/326#issuecomment-7449739425
 # worker-route-v5 drops measured burn from the state and prompt (operator-approved Factory diet, 2026-12-15):
-# https://github.com/jbaruch/software-factory/pull/PR_NUMBER
+# https://github.com/jbaruch/software-factory/pull/358
 JEV_MODEL = "jev-1.14.0"
 QUESTION = "worker-route-v5"
 ROUTE_FIELDS = ("provider", "model", "thinking", "pool")
