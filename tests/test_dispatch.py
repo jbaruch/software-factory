@@ -713,8 +713,7 @@ class DispatchTest(unittest.TestCase):
 
         self.assertEqual([item["status"] for item in results], ["not_sure", "pane_opened", "pane_opened"])
         self.assertEqual(results[0]["eligible_routes"], [])
-        self.assertEqual(results[0]["reason"], "No verified write launch profile for this assignment. "
-                                               "No write profile exists for codex, grok.")
+        self.assertEqual(results[0]["reason"], "No verified write launch profile for this assignment.")
         self.assertEqual([item.get("route") for item in results[1:]], ["small", "small"])
         self.assertEqual(rex.call_count, 2)
         self.assertEqual(opener.call_count, 2)
@@ -834,7 +833,6 @@ class DispatchTest(unittest.TestCase):
 
         self.assertEqual(blocked["eligible_routes"], [])
         self.assertTrue(blocked["reason"].startswith("Native quota is exhausted"))
-        self.assertIn("No read profile exists for codex.", blocked["reason"])
         self.assertTrue(blocked["reason"].endswith(
             " Unavailable now: claude: native /usage did not return a recognized reading."))
         self.assertEqual(launched["route"], "review")

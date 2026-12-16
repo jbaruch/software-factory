@@ -23,12 +23,12 @@ import time
 if __package__:
     from .burndown import note_launch, project, spare_pph, track
     from .closeout import INPUT, SCRATCH, mark
-    from .native_routes import EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier, providers_without
+    from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
 else:
     from burndown import note_launch, project, spare_pph, track
     from closeout import INPUT, SCRATCH, mark
-    from native_routes import EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier, providers_without
+    from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
 
 
@@ -58,7 +58,6 @@ LAUNCH_POINTS = 1.0
 # instead of a stronger model on a pool that is only marginally more spare (operator decision, 2026-12-16).
 TIE_PPH = 0.1
 ROUTE_FIELDS = ("provider", "model", "thinking", "pool")
-ACCESS = ("read", "read-shell", "write", "write-shell")
 JEV_UNAVAILABLE = {
     "route": "Mini Jev route is not provisioned",
     "tunnel": "Mini Jev SSH tunnel is unavailable",
@@ -541,8 +540,6 @@ def dispatch(batch, session, jev_client=None, history=None):
                           "for this public assignment.")
             else:
                 reason = f"No verified {worker['access']} launch profile for this assignment."
-            if missing := providers_without(worker["access"]):
-                reason += f" No {worker['access']} profile exists for {', '.join(missing)}."
             if unavailable := batch.get("unavailable"):
                 reason += " Unavailable now: " + "; ".join(f"{p}: {why}" for p, why in unavailable.items()) + "."
             yield {"id": name, "status": "not_sure", "reason": reason, "eligible_routes": eligible}

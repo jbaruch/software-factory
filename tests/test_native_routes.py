@@ -98,13 +98,29 @@ class NativeRouteTest(unittest.TestCase):
         pools, models = native.agy("agy", "/", {}, "test")
         self.assertEqual([model[1:3] for model in models], [("low", "gemini"), ("medium", "gemini")])
         self.assertEqual(pools["gemini"]["windows"][0]["remaining_pct"], 97.28)
-        self.assertEqual(set(dict(native.profiles("agy", "agy"))), {"read", "write"})
+        self.assertEqual(set(dict(native.profiles("agy", "agy"))), set(native.ACCESS_LEVELS))
 
-    def test_every_editing_provider_offers_a_writer(self):
-        writers = {provider: {access for access, _ in native.profiles(provider, provider)} & {"write", "write-shell"}
-                   for provider in native.PROVIDERS}
-        self.assertEqual(writers, {"codex": {"write-shell"}, "claude": {"write", "write-shell"},
-                                   "grok": {"write-shell"}, "agy": {"write"}})
+    def test_every_provider_offers_every_access_level(self):
+        for provider in native.PROVIDERS:
+            with self.subTest(provider=provider):
+                self.assertEqual([access for access, _ in native.profiles(provider, provider)],
+                                 list(native.ACCESS_LEVELS))
+
+    def test_file_only_profiles_confine_providers_without_a_tool_list(self):
+        codex = dict(native.profiles("codex", "codex"))
+        self.assertEqual(codex["read"][codex["read"].index("--sandbox") + 1], "read-only")
+        write = codex["write"]
+        self.assertEqual(write[write.index("--sandbox") + 1], "workspace-write")
+        self.assertEqual([write[i + 1] for i, arg in enumerate(write) if arg == "--disable"],
+                         ["shell_tool", "unified_exec"])
+        grok = dict(native.profiles("grok", "grok"))["write"]
+        self.assertEqual(grok[grok.index("--disallowed-tools") + 1],
+                         "run_terminal_cmd,run_terminal_command,monitor,workflow")
+        self.assertIn("Bash", [grok[i + 1] for i, arg in enumerate(grok) if arg == "--deny"])
+        agy = dict(native.profiles("agy", "agy"))
+        for access in ("read", "write"):
+            self.assertIn("--sandbox", agy[access])
+            self.assertNotIn("--dangerously-skip-permissions", agy[access])
 
     def test_every_claude_launch_turns_off_claude_in_chrome(self):
         for access, command in native.profiles("claude", "claude"):
@@ -127,14 +143,14 @@ class NativeRouteTest(unittest.TestCase):
         codex = dict(native.profiles("codex", "codex"))["write-shell"]
         self.assertEqual(codex[-1], "-")
 
-    def test_every_provider_but_agy_offers_a_shell_reviewer(self):
-        self.assertEqual(native.providers_without("read-shell"), ["agy"])
-        for provider in ("codex", "claude", "grok"):
+    def test_shell_reviewers_launch_like_shell_writers(self):
+        for provider in native.PROVIDERS:
             profiles = dict(native.profiles(provider, provider))
             self.assertEqual(profiles["read-shell"], profiles["write-shell"])
 
     def test_shell_writers_run_without_sandbox_or_prompts(self):
-        unconfined = {"codex": "--dangerously-bypass-approvals-and-sandbox", "claude": "--dangerously-skip-permissions"}
+        unconfined = {"codex": "--dangerously-bypass-approvals-and-sandbox", "claude": "--dangerously-skip-permissions",
+                      "agy": "--dangerously-skip-permissions"}
         for provider, flag in unconfined.items():
             shell = dict(native.profiles(provider, provider))["write-shell"]
             self.assertIn(flag, shell)
@@ -157,10 +173,6 @@ class NativeRouteTest(unittest.TestCase):
     def test_grok_reader_denies_mcp_tools(self):
         read = dict(native.profiles("grok", "grok"))["read"]
         self.assertEqual(read[read.index("--deny") + 1], "mcp__*")
-
-    def test_providers_without_names_only_those_missing_the_access(self):
-        self.assertEqual(native.providers_without("write-shell"), ["agy"])
-        self.assertEqual(native.providers_without("write"), ["codex", "grok"])
 
     @patch.object(native.shutil, "which", return_value="/bin/codex")
     def test_operator_fit_replaces_the_native_description(self, _which):
@@ -185,9 +197,8 @@ class NativeRouteTest(unittest.TestCase):
         for effort in ("low", "xhigh"):
             self.assertEqual(native.model_fit(f"gemini-4-hydrogen-{effort}", "native"), native.FITS["gemini-4-hydrogen"])
 
-    def test_codex_offers_its_actual_shell_based_profiles(self):
+    def test_every_codex_launch_is_ephemeral(self):
         profiles = dict(native.profiles("codex", "codex"))
-        self.assertEqual(set(profiles), {"read-shell", "write-shell"})
         self.assertTrue(all("--ephemeral" in command for command in profiles.values()))
 
     @patch.object(native, "output")
