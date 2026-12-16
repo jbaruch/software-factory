@@ -157,7 +157,8 @@ class CloseoutTest(unittest.TestCase):
         git("checkout", "-q", "-", cwd=clone)
         code, result = self.run_main("task", str(clone), "--adopt")
         self.assertEqual(code, 1)
-        self.assertRegex(result["kept"], r"standalone clone and no upstream branch holds fix/cards \([0-9a-f]{8}\)$")
+        self.assertRegex(result["kept"],
+                         r"standalone clone and no upstream branch holds refs/heads/fix/cards \([0-9a-f]{8}\)$")
         self.assertTrue(clone.exists())
         self.assertFalse(closeout.BACKUPS.exists())
 
@@ -175,7 +176,21 @@ class CloseoutTest(unittest.TestCase):
         git("reset", "-q", "--hard", "HEAD~1", cwd=clone)
         code, result = self.run_main("task", str(clone), "--adopt")
         self.assertEqual(code, 1)
-        self.assertIn("v1 (", result["kept"])
+        self.assertIn("refs/tags/v1 (", result["kept"])
+
+    def test_notes_or_a_custom_ref_holding_unique_commits_keeps_the_clone(self):
+        _, _, clone = self.clone_chain()
+        git("notes", "add", "-m", "only here", "HEAD", cwd=clone)
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertIn("refs/notes/commits (", result["kept"])
+        git("update-ref", "-d", "refs/notes/commits", cwd=clone)
+        git("commit", "-q", "--allow-empty", "-m", "parked", cwd=clone)
+        git("update-ref", "refs/factory/parked", "HEAD", cwd=clone)
+        git("reset", "-q", "--hard", "HEAD~1", cwd=clone)
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertIn("refs/factory/parked (", result["kept"])
 
     def test_an_unreadable_upstream_is_named_without_its_url_or_output(self):
         _, checkout, clone = self.clone_chain()
@@ -183,7 +198,8 @@ class CloseoutTest(unittest.TestCase):
         git("remote", "set-url", "origin", secret, cwd=clone)
         code, result = self.run_main("task", str(clone), "--adopt")
         self.assertEqual(code, 1)
-        self.assertRegex(result["kept"], r"could not be compared with its upstream: git ls-remote exited \d+$")
+        self.assertRegex(result["kept"], r"could not be compared with its upstream: git ls-remote exited \d+; "
+                                         r"check the clone's origin, its network access and any credentials")
         self.assertNotIn("token", result["kept"])
 
     def test_a_broken_local_origin_is_reported_not_skipped(self):

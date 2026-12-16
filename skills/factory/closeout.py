@@ -306,9 +306,13 @@ def upstreams(clone: Path):
 def git_failure(exc):
     """Name a failed git step without its stderr or command line, either of which can carry a credential-bearing
     remote URL."""
+    remedy = ("check the clone's origin, its network access and any credentials it needs, then run closeout again; "
+              "the clone stays until then")
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"git timed out; {remedy}"
     if isinstance(exc, subprocess.CalledProcessError) and isinstance(exc.cmd, list) and len(exc.cmd) > 3:
-        return f"git {exc.cmd[3]} exited {exc.returncode}"
-    return f"git failed ({type(exc).__name__})"
+        return f"git {exc.cmd[3]} exited {exc.returncode}; {remedy}"
+    return f"git could not run ({type(exc).__name__}); install git or repair the repository, then run closeout again"
 
 
 def unheld(clone: Path):
@@ -319,13 +323,16 @@ def unheld(clone: Path):
             return "other worktrees are linked to it"
         if why := unsaved_work_in_tree(clone):
             return why
-        # Every local ref that can hold commits: branches, tags (peeled) and each stash entry, not only HEAD.
+        # Every local ref that can hold commits, in any namespace (branches, tags, notes, custom refs), peeled past
+        # annotated tags, and each stash entry. Only the upstream's own remote-tracking refs are left out.
         tips = {"HEAD": git_out(clone, "rev-parse", "HEAD").strip()}
-        refs = git_out(clone, "for-each-ref", "--format=%(refname:short) %(objectname) %(*objectname)",
-                       "refs/heads", "refs/tags", "refs/stash")
+        refs = git_out(clone, "for-each-ref",
+                       "--format=%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)")
         for line in refs.splitlines():
-            name, sha, *peeled = line.split()
-            tips[name] = peeled[0] if peeled else sha
+            name, kind, sha, *peeled = line.split()
+            kind, sha = (peeled[0], peeled[1]) if peeled else (kind, sha)
+            if kind == "commit" and not name.startswith("refs/remotes/"):
+                tips[name] = sha
         for number, sha in enumerate(git_out(clone, "stash", "list", "--format=%H").split()):
             tips[f"stash@{{{number}}}"] = sha
         held = set()
