@@ -269,6 +269,8 @@ def codex(binary, cwd, env, _session):
 
 
 PROVIDERS = ("codex", "claude", "grok", "agy")
+# Every provider offers every access level, each in this order.
+ACCESS_LEVELS = ("read", "write", "read-shell", "write-shell")
 # Claude in Chrome, when enabled in the user's settings, opens pages in the shared default browser.
 NO_CHROME = ("--no-chrome",)
 # Jev's description for each native catalog model, ranked from the ledger in references/model-ledger.md.
@@ -329,17 +331,18 @@ def model_fit(name: str, label: str) -> str:
     return FITS.get(name) or FITS.get(re.sub(r"-(?:low|medium|high|xhigh)$", "", name), label)
 
 
-def providers_without(access):
-    """Return the providers that have no verified launch profile for the access."""
-    return [provider for provider in PROVIDERS if access not in dict(profiles(provider, provider))]
-
-
 def profiles(provider, binary):
     if provider == "codex":
         # Codex reads and edits through its shell tool as well as native tools.
         base = [binary, "exec", "--ephemeral", "--model", "{model}", "-c", "model_reasoning_effort={thinking}"]
-        # Shell reviewers and writers run like the foreman: no sandbox or approval prompts.
         # "-" reads the brief from stdin, keeping it out of the process command line.
+        # Codex reads through its shell, so a reader keeps the shell inside a read-only sandbox, which refuses every
+        # write (verified on codex-cli 0.178.0).
+        yield "read", [*base, "--sandbox", "read-only", "-"]
+        # A file-only writer loses both shell tools and edits through apply_patch inside the workspace sandbox.
+        yield "write", [*base, "--sandbox", "workspace-write", "--disable", "shell_tool", "--disable", "unified_exec",
+                        "-"]
+        # Shell reviewers and writers run like the foreman: no sandbox or approval prompts.
         unconfined = [*base, "--dangerously-bypass-approvals-and-sandbox", "-"]
         yield "read-shell", unconfined
         yield "write-shell", unconfined
@@ -359,16 +362,27 @@ def profiles(provider, binary):
         # Grok reaches MCP servers through its use_tool meta-tool unless they are denied.
         yield "read", [*base, "--permission-mode", "dontAsk", "--deny", "mcp__*", "--disable-web-search",
                        "--no-subagents", "-p"]
+        # A file-only writer: edits and writes are approved, the shell is denied, and every tool that can start a
+        # command is removed (verified on grok 1.0.112; a headless run refuses anything left needing approval).
+        yield "write", [*base, "--permission-mode", "default", "--allow", "Edit", "--allow", "Write",
+                        "--deny", "Bash", "--deny", "mcp__*",
+                        "--disallowed-tools", "run_terminal_cmd,run_terminal_command,monitor,workflow",
+                        "--disable-web-search", "--no-subagents", "-p"]
         unconfined = [*base, "--permission-mode", "bypassPermissions", "--sandbox", "disabled", "-p"]
         yield "read-shell", unconfined
         yield "write-shell", unconfined
     elif provider == "agy":
-        base = [binary, "--model", "{model}", "--effort", "{thinking}", "--sandbox",
+        base = [binary, "--model", "{model}", "--effort", "{thinking}",
                 "--settings", '{"useG1Credits":false}',
                 "--print-timeout", "180s", "--output-format", "json"]
         # Antigravity has no verified stdin prompt, so its brief stays an argument.
-        yield "read", [*base, "-p", "{brief}"]
-        yield "write", [*base, "--mode", "accept-edits", "-p", "{brief}"]
+        yield "read", [*base, "--sandbox", "-p", "{brief}"]
+        yield "write", [*base, "--sandbox", "--mode", "accept-edits", "-p", "{brief}"]
+        # Shell reviewers and writers run like the foreman: no terminal sandbox or approval prompts (verified on
+        # agy 1.5.30).
+        unconfined = [*base, "--dangerously-skip-permissions", "-p", "{brief}"]
+        yield "read-shell", unconfined
+        yield "write-shell", unconfined
 
 
 def discover(session, accesses, env):
