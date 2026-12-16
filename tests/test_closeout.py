@@ -30,6 +30,8 @@ class CloseoutTest(unittest.TestCase):
                  "SCRATCH": state / "scratch", "BACKUPS": state / "backups",
                  "NEVER": (self.home / "Library/CloudStorage", self.home / "Library/Mobile Documents")}
         roots["HOME"] = self.home
+        # No coding-policy beside Factory unless a test installs one.
+        roots["HERE"] = self.home / "repo/skills/factory"
         for name, value in roots.items():
             self.enterContext(patch.object(closeout, name, value))
         (self.home / ".worktrees").mkdir()
@@ -306,8 +308,8 @@ class CloseoutTest(unittest.TestCase):
         self.assertEqual([item["path"] for item in report["retired"]], [str(done)])
         self.assertFalse(done.exists())
         self.assertTrue(fresh.exists())
-        self.assertEqual(report["kept"], [f"{worktree}: landing unconfirmed: no installed coding-policy under $HOME "
-                                          "ships landed-proof.py; update coding-policy"])
+        self.assertEqual(report["kept"], [f"{worktree}: landing unconfirmed: no coding-policy beside Factory or "
+                                          "under $HOME ships landed-proof.py; install or update it"])
         self.assertTrue((worktree / ".factory-input").exists())
         self.assertEqual(report["unmarked"], [str(self.home / ".worktrees" / "jev-audit")])
         self.assertEqual(report["expired_backups"], [str(stale)])
@@ -354,6 +356,23 @@ class CloseoutTest(unittest.TestCase):
         self.assertEqual(closeout.landed(worktree), (None, "landed-proof.py printed no JSON verdict"))
         script.write_text('import json\nprint(json.dumps({"landed": False, "complete": True, "detail": "no step"}))\n')
         self.assertEqual(closeout.landed(worktree), (False, "no step"))
+
+    def test_landed_proof_is_found_beside_factory_skill_or_hook_before_home(self):
+        home_copy = self.home.joinpath(".claude", *closeout.LANDED_SCRIPT)
+        home_copy.parent.mkdir(parents=True)
+        home_copy.write_text("")
+        for layout in ("skills/acr__jbaruch__software-factory__factory",
+                       "hooks/acr__jbaruch__software-factory__factory-session-end"):
+            with self.subTest(layout=layout):
+                host = self.home / "Projects/app/.claude"
+                here = host / layout
+                beside = host / "skills" / closeout.LANDED_SKILL / "landed-proof.py"
+                beside.parent.mkdir(parents=True, exist_ok=True)
+                beside.write_text("")
+                with patch.object(closeout, "HERE", here):
+                    self.assertEqual(closeout.landed_proof(), beside)
+        with patch.object(closeout, "HERE", self.home / "elsewhere/factory"):
+            self.assertEqual(closeout.landed_proof(), home_copy)
 
     def test_a_linked_landed_proof_is_never_run(self):
         real = self.home / "elsewhere/landed-proof.py"

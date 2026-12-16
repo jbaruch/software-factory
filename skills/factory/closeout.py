@@ -80,10 +80,13 @@ PACKAGE_TREES = ("site-packages", "node_modules")
 # They are not unsaved work.
 SETUP_UNTRACKED = ("node_modules", ".tessl")
 # coding-policy's landed check (jbaruch/coding-policy#970; contract in its docstring). Factory never decides landing
-# itself. Like the Jev client, it is found only in an installed coding-policy under $HOME, never in a checkout, whose
-# content may be an unreviewed PR. Without it, a worktree's Factory files are only reported.
-LANDED_SCRIPT = ("skills", "acr__jbaruch__coding-policy__release", "landed-proof.py")
+# itself. It is found in the coding-policy that ACR realized beside this copy of Factory, the skill or hook directory
+# this file runs from, and otherwise in a user-level install under $HOME. It is never taken from the worktree being
+# judged, whose content may be an unreviewed PR. Without it, a worktree's Factory files are only reported.
+LANDED_SKILL = "acr__jbaruch__coding-policy__release"
+LANDED_SCRIPT = ("skills", LANDED_SKILL, "landed-proof.py")
 AGENT_DIRS = (".claude", ".codex", ".cursor", ".agents")
+HERE = Path(__file__).resolve().parent
 
 
 class Kept(Exception):
@@ -245,9 +248,12 @@ def idle(path: Path, now):
 
 
 def landed_proof():
-    """The installed landed-proof.py, or None when no coding-policy under $HOME ships it."""
-    for agent in AGENT_DIRS:
-        path = HOME / agent / Path(*LANDED_SCRIPT)
+    """The installed landed-proof.py, or None when neither the ACR realization beside this file nor a user-level
+    install ships it. ACR realizes skills in <host>/skills/<skill>/ and copies hooks to <host>/hooks/<hook>/."""
+    beside = {"skills": HERE.parent, "hooks": HERE.parent.parent / "skills"}.get(HERE.parent.name)
+    candidates = [*([beside / LANDED_SKILL / LANDED_SCRIPT[-1]] if beside else []),
+                  *(HOME / agent / Path(*LANDED_SCRIPT) for agent in AGENT_DIRS)]
+    for path in candidates:
         if path.is_file() and os.path.realpath(path) == str(path):
             return path
     return None
@@ -260,7 +266,7 @@ def landed(worktree: Path):
     and the reason says why."""
     script = landed_proof()
     if script is None:
-        return None, "no installed coding-policy under $HOME ships landed-proof.py; update coding-policy"
+        return None, "no coding-policy beside Factory or under $HOME ships landed-proof.py; install or update it"
     try:
         result = subprocess.run([sys.executable, "-I", str(script), str(worktree), "--head", "HEAD"],
                                 capture_output=True, text=True, timeout=120)
