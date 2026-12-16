@@ -24,17 +24,36 @@ def output(argv, cwd, env, stdin=None):
     ).stdout
 
 
-def window(name, remaining, reset=None):
+# Window periods the native panels name but do not state: Claude's session lasts five hours, and every weekly window
+# seven days. Codex states its own period in minutes.
+SESSION_HOURS = 5
+WEEK_HOURS = 7 * 24
+# A reset may sit up to a minute past one period from now because native panels round it to the minute.
+RESET_SLACK = timedelta(minutes=1)
+
+
+def consistent(pools, now):
+    """Refuse a reading whose reset is further away than its window's period: its burn-down would be wrong."""
+    for quota in pools.values():
+        for item in quota["windows"]:
+            reset = datetime.fromisoformat(item["reset_at"].replace("Z", "+00:00"))
+            if reset > now + timedelta(hours=item["period_hours"]) + RESET_SLACK:
+                raise Unavailable(f"native quota window {item['name']} resets further away than its period")
+
+
+def window(name, remaining, reset, period_hours):
+    """Return one quota window. Its burn-down needs the reset and period, so a reading without them is unusable."""
     if type(remaining) not in (int, float) or not 0 <= remaining <= 100:
         raise Unavailable("native quota percentage was out of range")
-    if reset is not None:
-        try:
-            instant = datetime.fromisoformat(reset.replace("Z", "+00:00"))
-        except (AttributeError, ValueError) as exc:
-            raise Unavailable("native quota reset was not an ISO timestamp") from exc
-        if instant.tzinfo is None:
-            raise Unavailable("native quota reset did not include an offset")
-    return {"name": name, "remaining_pct": remaining, **({"reset_at": reset} if reset else {})}
+    if type(period_hours) not in (int, float) or period_hours <= 0:
+        raise Unavailable("native quota window period was not reported")
+    try:
+        instant = datetime.fromisoformat(reset.replace("Z", "+00:00"))
+    except (AttributeError, ValueError) as exc:
+        raise Unavailable("native quota reset was not an ISO timestamp") from exc
+    if instant.tzinfo is None:
+        raise Unavailable("native quota reset did not include an offset")
+    return {"name": name, "remaining_pct": remaining, "reset_at": reset, "period_hours": period_hours}
 
 
 def unix_reset(value):
@@ -117,7 +136,7 @@ def grok_reading(screen, now=None):
     if when is None:
         return None
     return pool(f"Native Grok included weekly quota ({fields[1]})", [
-        window("weekly", 100 - float(fields[2]), when),
+        window("weekly", 100 - float(fields[2]), when, WEEK_HOURS),
     ])
 
 
@@ -136,7 +155,8 @@ def claude_reading(screen, now=None):
         reset = panel_reset(clock, ("%b %d %I:%M%p", "%b %d %I%p", "%I:%M%p", "%I%p"), current, horizon)
         if reset is None:
             return None
-        windows[name] = window(name, 100 - float(used), reset)
+        windows[name] = window(name, 100 - float(used), reset,
+                               SESSION_HOURS if name == "Current session" else WEEK_HOURS)
     return windows if "Current week (all models)" in windows else None
 
 
@@ -198,7 +218,7 @@ def agy(binary, cwd, env, _session):
         if sep and match:
             models.append((name, match[1], "gemini", label))
     return {"gemini": pool("Native Antigravity Gemini weekly quota", [
-        window("weekly", float(remaining), reset),
+        window("weekly", float(remaining), reset, WEEK_HOURS),
     ])}, models
 
 
@@ -237,7 +257,8 @@ def codex(binary, cwd, env, _session):
     if set(limits) != {"codex"}:
         raise Unavailable("cannot match multiple native Codex quota groups to the current catalog")
     quota = pool("Native Codex subscription quota", [
-        window(f"{entry['windowDurationMins']}m", 100 - entry["usedPercent"], unix_reset(entry["resetsAt"]))
+        window(f"{entry['windowDurationMins']}m", 100 - entry["usedPercent"], unix_reset(entry["resetsAt"]),
+               entry["windowDurationMins"] / 60)
         for key in ("primary", "secondary") if (entry := limits["codex"].get(key))
     ])
     models = [(model["id"], effort["reasoningEffort"], "codex", model.get("description") or model["displayName"])
@@ -285,6 +306,22 @@ FITS = {
 # The ledger's top two models. Public, owner-attributed work goes only to these, at medium effort or higher.
 STRONGEST = ("gpt-6.3-astra", "fable")
 STRONG_EFFORTS = ("medium", "high", "xhigh")
+# Capability tier of each current model, 1 to 5, from the model ledger (operator-approved cut, 2026-12-16). Jev asks
+# for a tier; a route is adequate at that tier or above. Superseded and legacy models have no tier and are not
+# offered; add a new catalog model here once the ledger ranks it.
+TIERS = {
+    "fable": 5, "gpt-6.3-astra": 5,
+    "opus": 4, "gpt-6.2-astra": 4,
+    "gpt-6.2-sol": 3, "sonnet": 3,
+    "gemini-4-hydrogen": 2, "grok-4.7": 2, "grok-4.7-build-fast": 2,
+    "gpt-6-luna": 1, "haiku": 1,
+}
+EFFORTS = ("low", "medium", "high", "xhigh")
+
+
+def model_tier(name):
+    """Return a catalog model's capability tier, ignoring an Antigravity effort suffix, or None when untiered."""
+    return TIERS.get(name) or TIERS.get(re.sub(r"-(?:low|medium|high|xhigh)$", "", name))
 
 
 def model_fit(name: str, label: str) -> str:
@@ -347,6 +384,7 @@ def discover(session, accesses, env):
             return provider, {}, {}, None
         try:
             pools, models = collect(binary, cwd, env, session)
+            consistent(pools, datetime.now(timezone.utc))
             options = {
                 f"{provider}/{name}/{effort}/{access}": {
                     "provider": provider, "model": name, "thinking": effort, "pool": f"{provider}/{group}",

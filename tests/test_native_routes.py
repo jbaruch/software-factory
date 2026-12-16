@@ -23,6 +23,25 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(reading["Current session"]["remaining_pct"], 27)
         self.assertEqual(reading["Current week (all models)"]["remaining_pct"], 93)
         self.assertEqual(reading["Current week (Fable)"]["remaining_pct"], 100)
+        self.assertEqual([item["period_hours"] for item in reading.values()], [5, 168, 168])
+
+    def test_a_reset_further_than_one_period_away_is_unavailable(self):
+        now = datetime(2024, 12, 7, 16, tzinfo=CST)
+        pools = {"grok": {"windows": [native.window("weekly", 50, "2024-12-14T16:01:00-06:00", 168)]}}
+        native.consistent(pools, now)
+        pools["grok"]["windows"][0]["reset_at"] = "2024-12-14T16:02:00-06:00"
+        with self.assertRaisesRegex(native.Unavailable, "weekly resets further away than its period"):
+            native.consistent(pools, now)
+
+    def test_tiers_follow_the_approved_cut_and_leave_legacy_models_untiered(self):
+        self.assertEqual([native.model_tier(name) for name in
+                          ("fable", "gpt-6.3-astra", "opus", "sonnet", "gemini-4-hydrogen-high", "haiku")],
+                         [5, 5, 4, 3, 2, 1])
+        self.assertIsNone(native.model_tier("gpt-6-sol"))
+
+    def test_a_window_without_its_reset_is_unavailable(self):
+        with self.assertRaisesRegex(native.Unavailable, "reset was not an ISO timestamp"):
+            native.window("10080m", 50, native.unix_reset(None), 168)
 
     def test_grok_reads_the_included_weekly_allowance_not_session_tokens(self):
         screen = ("Context usage 13%\n│ Weekly limit (SuperGrok) │\n│   │\n│ ███  21.5% │\n"
