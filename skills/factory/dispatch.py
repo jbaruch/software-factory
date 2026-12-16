@@ -208,9 +208,17 @@ def validate_workers(workers):
             raise ValueError("Mark public work with true or false, or omit it")
 
 
+# The description is Jev's whole decision evidence; the brief stays local because it may carry private paths and
+# details. Two thousand characters hold the kind of work, its scope, its stakes and any security or publication
+# concern, and keep a pasted brief from standing in for one.
+MAX_DESCRIPTION = 2000
+
+
 def description_error(worker):
     if worker["description"].strip().casefold() == worker["id"].strip().casefold():
         return "Use a short task description, not the assignment ID"
+    if len(worker["description"]) > MAX_DESCRIPTION:
+        return f"Keep the task description within {MAX_DESCRIPTION} characters; the full brief stays local"
     return None
 
 
@@ -356,7 +364,7 @@ def ask_tiers(client, worker):
     """Ask Jev the model and thinking tiers the task needs. It sees the task, never quota or providers."""
     role = worker.get("role")
     state = {"role": role, "role_instructions": ROLE_BRIEFS.get(role), "task": worker["description"],
-             "access": worker["access"]}
+             "access": worker["access"], "public": worker.get("public", False)}
     questions = {
         MODEL_QUESTION: {"type": "choice", "instructions": MODEL_INSTRUCTIONS, "criteria": MODEL_TIERS},
         THINKING_QUESTION: {"type": "choice", "instructions": THINKING_INSTRUCTIONS, "criteria": THINKING_TIERS},
@@ -568,11 +576,6 @@ def dispatch(batch, session, jev_client=None, history=None):
         # A failed creation response may still have opened a pane.
         shared = pools[route["pool"]].get("shared_pool", route["pool"])
         assigned[shared] += 1
-        if history is not None:
-            try:
-                note_launch(history, shared, datetime.now(timezone.utc))
-            except (OSError, sqlite3.Error) as exc:
-                print(f"Quota history did not record this launch ({exc}).", file=sys.stderr)
         try:
             output = subprocess.run(launch, capture_output=True, check=True, encoding="utf-8", env=rex_env)
             rex = json.loads(output.stdout)
@@ -584,6 +587,12 @@ def dispatch(batch, session, jev_client=None, history=None):
             yield {**result, "status": "launch_unverified",
                    "diagnostic": "Inspect the named Rex session before retrying this worker"}
         else:
+            # Only a confirmed pane enters the history, so a failed spawn never lowers the measured launch cost.
+            if history is not None:
+                try:
+                    note_launch(history, shared, datetime.now(timezone.utc))
+                except (OSError, sqlite3.Error) as exc:
+                    print(f"Quota history did not record this launch ({exc}).", file=sys.stderr)
             yield {**result, "status": "pane_opened", "rex": rex}
 
 

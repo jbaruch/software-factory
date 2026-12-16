@@ -3,6 +3,7 @@ from email.message import Message
 from io import BytesIO, StringIO
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import time
@@ -184,7 +185,7 @@ class DispatchTest(unittest.TestCase):
                                            "probabilities": {"model_tier": 0.8, "thinking": 0.8}})
         request = json.loads(opener.call_args.args[1])
         self.assertEqual(request["state"], {"role": "QA reader", "role_instructions": None,
-                                            "task": "Check the pinned change", "access": "read"})
+                                            "task": "Check the pinned change", "access": "read", "public": False})
         self.assertEqual(set(request["questions"]), TIERS)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
@@ -232,6 +233,26 @@ class DispatchTest(unittest.TestCase):
         with patch.object(dispatch, "LAUNCH_POINTS", 20):
             results = list(dispatch.dispatch(batch(2), "test-session"))
         self.assertEqual([item["route"] for item in results], ["small", "review"])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_only_a_confirmed_pane_enters_the_launch_history(self, rex, opener):
+        history = Path(self.enterContext(TemporaryDirectory())) / "quota-history-v1.sqlite3"
+        opener.return_value = answer()
+        rex.side_effect = [OSError("rex is not installed"), opened([])]
+        failed, = dispatch.dispatch(batch(), "test-session", history=history)
+        launched, = dispatch.dispatch(batch(), "test-session", history=history)
+        self.assertEqual((failed["status"], launched["status"]), ("launch_unverified", "pane_opened"))
+        with sqlite3.connect(history) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM launches").fetchone()[0], 1)
+
+    def test_an_overlong_description_is_refused_before_jev(self):
+        workers = batch()
+        workers["workers"][0]["description"] = "x" * (dispatch.MAX_DESCRIPTION + 1)
+        result, = dispatch.dispatch(workers, "test-session")
+        self.assertEqual(result["status"], "invalid_input")
+        self.assertIn("within 2000 characters", result["reason"])
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
@@ -356,7 +377,7 @@ class DispatchTest(unittest.TestCase):
             self.assertNotIn(ROOT, serialized)
             self.assertNotIn("argv", serialized)
             self.assertNotIn("fixture-only", serialized)
-            self.assertEqual(set(request_data["state"]), {"role", "role_instructions", "task", "access"})
+            self.assertEqual(set(request_data["state"]), {"role", "role_instructions", "task", "access", "public"})
         first = rex.call_args_list[0]
         self.assertEqual(first.args[0][:8], ["rex", "window", "new", "-s", "test-session", "-c", ROOT, "--shell=none"])
         self.assertEqual(first.args[0][8:16], [
