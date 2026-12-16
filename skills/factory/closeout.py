@@ -306,12 +306,16 @@ def upstreams(clone: Path):
 def git_failure(exc):
     """Name a failed git step without its stderr or command line, either of which can carry a credential-bearing
     remote URL."""
-    remedy = ("check the clone's origin, its network access and any credentials it needs, then run closeout again; "
+    remote = ("check the clone's origin, its network access and any credentials it needs, then run closeout again; "
               "the clone stays until then")
+    local = "repair the repository (git fsck names the damage), then run closeout again; the clone stays until then"
+    command = getattr(exc, "cmd", None)
+    step = command[3] if isinstance(command, list) and len(command) > 3 else None
+    remedy = remote if step == "ls-remote" else local
     if isinstance(exc, subprocess.TimeoutExpired):
-        return f"git timed out; {remedy}"
-    if isinstance(exc, subprocess.CalledProcessError) and isinstance(exc.cmd, list) and len(exc.cmd) > 3:
-        return f"git {exc.cmd[3]} exited {exc.returncode}; {remedy}"
+        return f"git {step} timed out; {remedy}" if step else f"git timed out; {remedy}"
+    if isinstance(exc, subprocess.CalledProcessError) and step:
+        return f"git {step} exited {exc.returncode}; {remedy}"
     return f"git could not run ({type(exc).__name__}); install git or repair the repository, then run closeout again"
 
 
@@ -323,15 +327,16 @@ def unheld(clone: Path):
             return "other worktrees are linked to it"
         if why := unsaved_work_in_tree(clone):
             return why
-        # Every local ref that can hold commits, in any namespace (branches, tags, notes, custom refs), peeled past
-        # annotated tags, and each stash entry. Only the upstream's own remote-tracking refs are left out.
+        # Every local ref that can hold commits, in any namespace (branches, tags, notes, custom refs and
+        # remote-tracking refs, which go stale once their upstream branch is deleted), peeled past annotated tags,
+        # and each stash entry.
         tips = {"HEAD": git_out(clone, "rev-parse", "HEAD").strip()}
         refs = git_out(clone, "for-each-ref",
                        "--format=%(refname) %(objecttype) %(objectname) %(*objecttype) %(*objectname)")
         for line in refs.splitlines():
             name, kind, sha, *peeled = line.split()
             kind, sha = (peeled[0], peeled[1]) if peeled else (kind, sha)
-            if kind == "commit" and not name.startswith("refs/remotes/"):
+            if kind == "commit":
                 tips[name] = sha
         for number, sha in enumerate(git_out(clone, "stash", "list", "--format=%H").split()):
             tips[f"stash@{{{number}}}"] = sha

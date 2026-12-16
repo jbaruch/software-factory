@@ -192,6 +192,24 @@ class CloseoutTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("refs/factory/parked (", result["kept"])
 
+    def test_a_stale_remote_tracking_ref_holding_the_only_copy_keeps_the_clone(self):
+        _, checkout, clone = self.clone_chain()
+        git("checkout", "-q", "-b", "gone", cwd=checkout)
+        git("commit", "-q", "--allow-empty", "-m", "only on a deleted branch", cwd=checkout)
+        git("fetch", "-q", "origin", cwd=clone)
+        git("checkout", "-q", "main", cwd=checkout)
+        git("branch", "-q", "-D", "gone", cwd=checkout)
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertIn("refs/remotes/origin/gone (", result["kept"])
+
+    def test_a_broken_clone_is_told_to_repair_itself(self):
+        _, _, clone = self.clone_chain()
+        (clone / ".git" / "index").write_bytes(b"not an index")
+        code, result = self.run_main("task", str(clone), "--adopt")
+        self.assertEqual(code, 1)
+        self.assertRegex(result["kept"], r"git status exited \d+; repair the repository \(git fsck names the damage\)")
+
     def test_an_unreadable_upstream_is_named_without_its_url_or_output(self):
         _, checkout, clone = self.clone_chain()
         secret = "https://user:token@example.invalid/app.git"
