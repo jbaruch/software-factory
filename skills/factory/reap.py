@@ -11,7 +11,8 @@ one JSON object: {"cleanup": "ran" | "failed", "processes": [{"pid", "age", "sto
 "error"?}, where stopped_by is TERM, KILL, or ALIVE for a process that outlived SIGKILL, and an empty
 processes list means nothing was left. Then it deletes the attempt's scratch directory, the worker's TMPDIR, without
 a backup (operator decision, 2026-12-17): only a real directory carrying Factory's schema-1 scratch marker. A deletion
-that fails turns the survivors file to {"cleanup": "failed", "error": ...} with the reason, and the watcher exits 1. Last, it writes the exit file: the status the launcher staged
+that fails turns the survivors file to {"cleanup": "failed", "error": ...} with the reason, and the watcher exits 1;
+if even that cannot be written, the reason goes to stderr, which the launcher appends to the worker's log. Last, it writes the exit file: the status the launcher staged
 in <exit-file>.staged, or 129 when the launcher died first, as when the window was closed. Exits 0 once every
 survivor is gone, 1 if one outlived SIGKILL, 2 on a usage error. Matches only the exact marker and group,
 never a name or pattern.
@@ -204,8 +205,12 @@ def settle(marker, survivors_file, pgid_file, exit_file, scratch=""):
     finally:
         if scratch and (problem := drop_scratch(scratch)):
             code = 1
-            with suppress(OSError):
+            try:
                 report_scratch(survivors_file, problem)
+            except OSError as exc:
+                # The launcher sends this stderr to the worker's log, which the foreman reads.
+                print(f"Factory cleanup failed: {problem}; the survivors file could not record it ({exc})",
+                      file=sys.stderr)
         staged = Path(f"{exit_file}.staged")
         try:
             status = staged.read_text()

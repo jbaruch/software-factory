@@ -245,6 +245,23 @@ class DropScratchTest(unittest.TestCase):
         self.assertIn("closeout.py worker removes it", record["error"])
         self.assertEqual(exit_file.read_text(), "0\n")
 
+    def test_a_scratch_failure_the_survivors_file_cannot_hold_still_reaches_the_log(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        scratch = root / "scratch"
+        scratch.mkdir()
+        (scratch / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory",
+                                                                 "kind": "scratch"}))
+        exit_file = root / "w.exit"
+        Path(f"{exit_file}.staged").write_text("0\n")
+        with patch.object(reap, "reap", return_value=0), \
+             patch.object(reap.shutil, "rmtree", side_effect=PermissionError(13, "Permission denied")), \
+             patch.object(reap, "report_scratch", side_effect=OSError(28, "No space left on device")), \
+             patch.object(sys, "stderr", new_callable=__import__("io").StringIO) as err:
+            self.assertEqual(reap.settle("m-1-1-aaaa", root / "survivors", None, exit_file, str(scratch)), 1)
+        self.assertIn("Factory cleanup failed: scratch", err.getvalue())
+        self.assertIn("No space left on device", err.getvalue())
+        self.assertEqual(exit_file.read_text(), "0\n")
+
 
 if __name__ == "__main__":
     unittest.main()
