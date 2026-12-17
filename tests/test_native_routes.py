@@ -77,9 +77,11 @@ class NativeRouteTest(unittest.TestCase):
 
     def test_native_reset_rejects_extra_content_on_the_same_row(self):
         grok = "Weekly limit (SuperGrok)\n21%\nResets: December 9, 10:40 unexpected\n"
-        claude = "Current week (all models)\n7% used\nResets Dec 12 at 4pm (America/Chicago) unexpected\n"
+        claude = "Current week (all models)\n7% used\nResets Dec 12 at 4pm (America/Chicago){}\n"
         self.assertIsNone(native.grok_reading(grok, now=READ_AT))
-        self.assertIsNone(native.claude_reading(claude, now=READ_AT))
+        for extra in (" unexpected", " · unavailable", " · day 5 of 7 extra"):
+            with self.subTest(extra=extra):
+                self.assertIsNone(native.claude_reading(claude.format(extra), now=READ_AT))
 
     @patch.object(native, "output")
     def test_probe_closes_its_pane_without_answering_a_trust_prompt(self, output):

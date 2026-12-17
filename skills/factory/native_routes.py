@@ -144,7 +144,7 @@ def claude_reading(screen, now=None):
     matches = re.findall(
         r"^[ \t]*(Current session|Current week \((?:all models|[A-Za-z]+)\))[ \t]*\n"
         # Claude Code 2.1.345 appends "· day N of 7" after the zone; nothing else may follow it.
-        r"[^\n]*?\b(\d+(?:\.\d+)?)% used[ \t]*\n[ \t]*Resets ([^\n(]+)\(([^)\n]+)\)(?:[ \t]*·[^\n]*)?[ \t]*$",
+        r"[^\n]*?\b(\d+(?:\.\d+)?)% used[ \t]*\n[ \t]*Resets ([^\n(]+)\(([^)\n]+)\)(?:[ \t]*·[ \t]*day \d+ of \d+)?[ \t]*$",
         screen, re.MULTILINE,
     )
     windows = {}
