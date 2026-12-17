@@ -10,8 +10,8 @@ those whose environment holds FACTORY_WORKER=<marker>, those still in the worker
 one JSON object: {"cleanup": "ran" | "failed", "processes": [{"pid", "age", "stopped_by", "command"}],
 "error"?}, where stopped_by is TERM, KILL, or ALIVE for a process that outlived SIGKILL, and an empty
 processes list means nothing was left. Then it deletes the attempt's scratch directory, the worker's TMPDIR, without
-a backup (operator decision, 2026-12-17): only a real directory carrying Factory's scratch marker, and a deletion that
-fails is left for closeout's sweep. Last, it writes the exit file: the status the launcher staged
+a backup (operator decision, 2026-12-17): only a real directory carrying Factory's schema-1 scratch marker. A deletion
+that fails is recorded in <exit-file minus .exit>.scratch-error and left for closeout's sweep. Last, it writes the exit file: the status the launcher staged
 in <exit-file>.staged, or 129 when the launcher died first, as when the window was closed. Exits 0 once every
 survivor is gone, 1 if one outlived SIGKILL, 2 on a usage error. Matches only the exact marker and group,
 never a name or pattern.
@@ -161,17 +161,24 @@ def publish(path, text):
     os.replace(staging, path)
 
 
-def drop_scratch(scratch):
-    """Delete the attempt's scratch directory if it is a real directory marked as Factory scratch."""
+def drop_scratch(scratch, exit_file):
+    """Delete the attempt's scratch directory if it is a real directory carrying Factory's schema-1 scratch marker
+    (closeout.py documents the marker). A failure is written beside the exit file as <exit-file minus .exit>
+    .scratch-error, which closeout archives with the attempt's other files."""
     path = Path(scratch)
     try:
         marker = json.loads((path / ".factory-owner.json").read_text())
     except (OSError, ValueError):
         return
-    if path.is_symlink() or not path.is_dir() or not isinstance(marker, dict) or marker.get("kind") != "scratch":
+    if (path.is_symlink() or not path.is_dir() or not isinstance(marker, dict) or marker.get("schema_version") != 1
+            or marker.get("owner") != "software-factory" or marker.get("kind") != "scratch"):
         return
-    with suppress(OSError):
+    try:
         shutil.rmtree(path)
+    except OSError as exc:
+        with suppress(OSError):
+            Path(str(exit_file).removesuffix(".exit") + ".scratch-error").write_text(
+                f"{path} was not deleted: {exc}; closeout's sweep deletes it once idle\n")
 
 
 def settle(marker, survivors_file, pgid_file, exit_file, scratch=""):
@@ -185,7 +192,7 @@ def settle(marker, survivors_file, pgid_file, exit_file, scratch=""):
                                                 "error": f"{type(failure).__name__}: {failure}"}) + "\n")
     finally:
         if scratch:
-            drop_scratch(scratch)
+            drop_scratch(scratch, exit_file)
         staged = Path(f"{exit_file}.staged")
         try:
             status = staged.read_text()

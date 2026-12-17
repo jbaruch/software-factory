@@ -190,7 +190,7 @@ class ReapTest(unittest.TestCase):
         wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
         scratch = folder / "scratch"
         (scratch / "clone").mkdir(parents=True)
-        (scratch / ".factory-owner.json").write_text(json.dumps({"kind": "scratch"}))
+        (scratch / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory", "kind": "scratch", "task": "t", "created_at": "x"}))
         (scratch / "clone" / ".npmrc").write_text("registry=https://example.invalid\n")
         self.assertEqual(self.watch(folder, "clean-1-1-cccc", wrapper, staged="3\n"), "3\n")
         self.assertFalse(scratch.exists())
@@ -204,22 +204,39 @@ class DropScratchTest(unittest.TestCase):
         unmarked = root / "unmarked"
         unmarked.mkdir()
         (unmarked / "work.txt").write_text("keep\n")
-        reap.drop_scratch(str(unmarked))
+        exit_file = root / "w-1.exit"
+        reap.drop_scratch(str(unmarked), exit_file)
         self.assertTrue((unmarked / "work.txt").exists())
         other = root / "other-kind"
         other.mkdir()
-        (other / ".factory-owner.json").write_text(json.dumps({"kind": "reader"}))
-        reap.drop_scratch(str(other))
+        (other / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory",
+                                                               "kind": "reader"}))
+        reap.drop_scratch(str(other), exit_file)
+        bare = root / "bare-kind"
+        bare.mkdir()
+        (bare / ".factory-owner.json").write_text(json.dumps({"kind": "scratch"}))
+        reap.drop_scratch(str(bare), exit_file)
+        self.assertTrue(bare.exists())
         self.assertTrue(other.exists())
         target = root / "target"
         target.mkdir()
-        (target / ".factory-owner.json").write_text(json.dumps({"kind": "scratch"}))
+        (target / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory", "kind": "scratch", "task": "t", "created_at": "x"}))
         link = root / "link"
         link.symlink_to(target)
-        reap.drop_scratch(str(link))
+        reap.drop_scratch(str(link), exit_file)
         self.assertTrue(target.exists())
-        reap.drop_scratch(str(target))
+        reap.drop_scratch(str(target), exit_file)
         self.assertFalse(target.exists())
+        self.assertFalse((root / "w-1.scratch-error").exists())
+
+    def test_a_scratch_that_will_not_delete_is_recorded_beside_the_exit_file(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        scratch = root / "scratch"
+        scratch.mkdir()
+        (scratch / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory", "kind": "scratch", "task": "t", "created_at": "x"}))
+        with patch.object(reap.shutil, "rmtree", side_effect=PermissionError(13, "Permission denied")):
+            reap.drop_scratch(str(scratch), root / "w-1.exit")
+        self.assertIn("was not deleted", (root / "w-1.scratch-error").read_text())
 
 
 if __name__ == "__main__":

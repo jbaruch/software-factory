@@ -84,7 +84,7 @@ _JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=jev_fixture
 _CASES_DIR = TemporaryDirectory()
 _CASES = patch.object(dispatch, "CASES_DIR", Path(_CASES_DIR.name) / "jev-cases")
 # Never create worker scratch directories in the real host state.
-_SCRATCH = patch.object(dispatch, "SCRATCH", Path(_CASES_DIR.name) / "scratch")
+_SCRATCH = patch.object(sys.modules[dispatch.scratch_dir.__module__], "SCRATCH", Path(_CASES_DIR.name) / "scratch")
 
 
 def setUpModule():

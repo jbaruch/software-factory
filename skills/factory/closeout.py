@@ -8,7 +8,7 @@ Commands, all results on stdout as one JSON object, diagnostics on stderr:
                              Appends `/.factory-input/` once to the repository's shared info/exclude so the notes
                              never reach a commit.
   worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files, and
-                             remove its scratch directory, the worker's TMPDIR, without an archive.
+                             remove any scratch directory reap.py did not delete at exit, without an archive.
   task DIR [--adopt]         Retire a task's Factory files. A linked git worktree keeps everything but its
                              .factory-input and a node_modules link. A standalone clone goes whole only when HEAD and
                              every local branch are held by a branch or pull-request head of its origin, or of the
@@ -27,7 +27,8 @@ usage error.
 
 Every directory Factory creates holds `.factory-owner.json`, schema version 1:
 `{"schema_version", "owner": "software-factory", "kind", "task", "created_at"}`, where kind is `reader`, `scratch`
-or `worker-input`. This module and dispatch.py write it; only this module reads it.
+or `worker-input`. This module and dispatch.py write it. This module reads it, and reap.py reads a scratch marker
+to confirm a directory is Factory scratch before deleting it.
 
 Archives live in BACKUPS/YYYY-MM-DD/, mode 0700: `NAME.tar.gz` beside `NAME.json`, the manifest, schema version 1:
 `{"schema_version", "created_at", "reason", "sources": [absolute paths], "markers": {path: marker}}`. A target is
@@ -46,6 +47,7 @@ from argparse import ArgumentParser
 from datetime import datetime, timedelta, timezone
 import fcntl
 import fnmatch
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -68,7 +70,7 @@ INPUT = ".factory-input"
 # The files one worker attempt leaves in .factory-input: dispatch.py's log, brief, exit status, survivors and process
 # group, and the exit status's staging files from its launcher and reap.py.
 ATTEMPT_FILES = (".log", ".brief", ".exit", ".survivors", ".pgid", ".survivors.tmp", ".exit.tmp", ".exit.watching", ".exit.staged",
-                 ".exit.staged.tmp")
+                 ".exit.staged.tmp", ".scratch-error")
 SCHEMA_VERSION = 1
 # Operator decision, 2026-12-16: archives older than this are deleted by the sweep, which reports each one.
 RETENTION_DAYS = 30
@@ -105,6 +107,13 @@ class Kept(Exception):
 def marker(kind, task):
     return {"schema_version": SCHEMA_VERSION, "owner": "software-factory", "kind": kind, "task": task,
             "created_at": datetime.now(timezone.utc).isoformat()}
+
+
+def scratch_dir(checkout, attempt):
+    """An attempt's scratch directory: one per checkout and attempt. The checkout's name keeps it readable and a hash
+    of its real path keeps two checkouts with the same name apart, so one worker never deletes another's TMPDIR."""
+    real = os.path.realpath(checkout)
+    return SCRATCH / f"{Path(real).name}-{hashlib.sha256(real.encode()).hexdigest()[:8]}" / attempt
 
 
 def mark(directory: Path, kind, task):
@@ -466,7 +475,7 @@ def retire_worker(exit_file: Path, session=None, window=None):
     # match could take another worker's files.
     names = {f"{stem}{suffix}" for suffix in ATTEMPT_FILES}
     files = [path for path in exit_file.parent.iterdir() if path.name in names]
-    scratch = SCRATCH / exit_file.parent.parent.name / stem
+    scratch = scratch_dir(exit_file.parent.parent, stem)
     archived = retire(sorted(files), f"worker closeout of {exit_file}", [scratch] if scratch.is_dir() else [])
     if session and window and (left := close_window(session, window)):
         return archived, left

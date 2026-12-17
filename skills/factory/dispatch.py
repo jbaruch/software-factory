@@ -22,13 +22,13 @@ import time
 
 if __package__:
     from .burndown import note_launch, project, spare_pph, track
-    from .closeout import INPUT, SCRATCH, Kept, mark
+    from .closeout import INPUT, Kept, mark, scratch_dir
     from . import reviewers
     from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
 else:
     from burndown import note_launch, project, spare_pph, track
-    from closeout import INPUT, SCRATCH, Kept, mark
+    from closeout import INPUT, Kept, mark, scratch_dir
     import reviewers
     from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
@@ -619,7 +619,7 @@ def dispatch(batch, session, jev_client=None, history=None):
             log, exit_file, brief_file, survivors = worker_record(worker["cwd"], name)
             brief_file.write_text(brief)
             # closeout.py finds the scratch directory from the exit file by this same layout.
-            scratch = mark(SCRATCH / Path(worker["cwd"]).name / log.stem, "scratch", name)
+            scratch = mark(scratch_dir(worker["cwd"], log.stem), "scratch", name)
         except OSError as exc:
             yield {"id": name, "status": "invalid_input",
                    "reason": f"Cannot write the worker log in {worker['cwd']}: {exc.strerror}"}
