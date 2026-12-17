@@ -363,6 +363,38 @@ class CloseoutTest(unittest.TestCase):
         self.assertTrue(Path(result["archive"]).exists())
         self.assertEqual(result["kept"], "Rex window w may still be open: server unavailable. Close it by hand")
 
+    def test_notes_marks_a_task_worktree_input_for_the_sweep(self):
+        main = self.home / "Projects/app"
+        main.mkdir(parents=True)
+        git("init", "-q", cwd=main)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=main)
+        worktree = self.home / ".worktrees" / "app-fix"
+        git("worktree", "add", "-q", "-b", "fix", str(worktree), cwd=main)
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual((code, result["path"]), (0, str(worktree / ".factory-input")))
+        self.assertEqual((closeout.read_marker(worktree / ".factory-input") or {}).get("kind"), "worker-input")
+        code, result = self.run_main("notes", str(self.home / ".worktrees"))
+        self.assertEqual(code, 1)
+
+    def test_scratch_is_removed_without_a_backup(self):
+        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-1", "scratch", "fix")
+        (scratch / "clone").mkdir()
+        (scratch / "clone" / "big.bin").write_bytes(b"x" * 1000)
+        self.age(scratch)
+        report = closeout.sweep(NOW)
+        self.assertEqual(report["retired"], [{"path": str(scratch), "archive": None}])
+        self.assertFalse(scratch.exists())
+        self.assertFalse(closeout.BACKUPS.exists() and any(closeout.BACKUPS.rglob("*.tar.gz")))
+
+    def test_two_sweeps_expiring_the_same_day_both_finish(self):
+        stale = closeout.BACKUPS / "2026-11-15"
+        stale.mkdir(parents=True)
+        with patch.object(closeout.shutil, "rmtree", wraps=closeout.shutil.rmtree) as rmtree:
+            closeout.expire_backups(NOW)
+            closeout.expire_backups(NOW)
+        self.assertFalse(stale.exists())
+        self.assertTrue(all(call.kwargs.get("ignore_errors") for call in rmtree.call_args_list))
+
     def test_an_unreadable_manifest_is_reported_not_skipped(self):
         archive = Path(self.run_main("task", str(self.reader()))[1]["archive"])
         (archive.parent / "broken.json").write_text("{not json")

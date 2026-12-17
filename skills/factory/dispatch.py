@@ -469,7 +469,8 @@ STOP_BY_PID = ("Stop only processes you started, by the PID you recorded. Never 
 SCRATCH_ONLY = ("Create temporary directories, clones and scratch files only under $FACTORY_SCRATCH, which is also "
                 "$TMPDIR, so plain mktemp -d lands there. Never create anything in the ~/.worktrees root, never clone "
                 "inside a checkout or its .factory-input, and never symlink node_modules into a checkout. Factory "
-                "archives and removes the scratch directory after your result is saved.")
+                "deletes the scratch directory without a backup after your result is saved, so put anything worth "
+                "keeping in your result.")
 
 
 ONE_SUITE = ("Run full test suites and heavy builds only through the host's capacity command, such as "

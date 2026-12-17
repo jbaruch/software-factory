@@ -4,8 +4,9 @@
 Commands, all results on stdout as one JSON object, diagnostics on stderr:
 
   reader-dir TASK            Create a marked reader directory outside ~/.worktrees and print its path.
-  worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files and
-                             scratch directory.
+  notes WORKTREE             Mark a task worktree's .factory-input for the foreman's own notes and print its path.
+  worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files, and
+                             remove its scratch directory, the worker's TMPDIR, without an archive.
   task DIR [--adopt]         Retire a task's Factory files. A linked git worktree keeps everything but its
                              .factory-input and a node_modules link. A standalone clone goes whole only when HEAD and
                              every local branch are held by a branch or pull-request head of its origin, or of the
@@ -14,7 +15,8 @@ Commands, all results on stdout as one JSON object, diagnostics on stderr:
                              from before owner markers, named explicitly by the operator.
   sweep                      Retire every marked directory whose work is done, expire backups past RETENTION_DAYS,
                              and report the rest. Never acts on an unmarked directory.
-  hook                       Session-end hook: start one detached sweep and return at once.
+  hook                       Session-start and session-end hook: start one detached sweep and return at once, so
+                             cleanup runs on its own whenever a session on the host starts or ends.
   backups                    List archives.
   restore ARCHIVE [--to DIR] Unpack an archive to its original paths, or under DIR. Refuses to overwrite.
 
@@ -219,13 +221,15 @@ def remove(path: Path):
         shutil.rmtree(path)
 
 
-def retire(sources, reason):
-    """Check, archive and remove the sources together. Return the archive path."""
-    for source in sources:
+def retire(sources, reason, disposable=()):
+    """Check every path, archive the sources, then remove them and the disposable paths. A worker's scratch directory
+    is disposable: it is the worker's TMPDIR, and its brief puts anything worth keeping in the result. Return the
+    archive path, or None when there was nothing to archive."""
+    for source in [*sources, *disposable]:
         allowed(source.parent if source.is_symlink() else source)
         check(source)
-    target = archive(sources, reason)
-    for source in sources:
+    target = archive(sources, reason) if sources else None
+    for source in [*sources, *disposable]:
         remove(source)
     return target
 
@@ -396,6 +400,15 @@ def task_sources(directory: Path):
     return [directory]
 
 
+def notes(worktree: Path):
+    """Mark a task worktree's .factory-input for the foreman's own notes, so closeout retires them with the task."""
+    worktree = Path(os.path.abspath(worktree))
+    allowed(worktree)
+    if not (worktree / ".git").is_file():
+        raise Kept(f"{worktree} is not a linked git worktree; keep notes in the task's worktree")
+    return mark(worktree / INPUT, "worker-input", worktree.name)
+
+
 def retire_task(directory: Path, adopt=False):
     directory = Path(os.path.abspath(directory))
     allowed(directory)
@@ -417,8 +430,7 @@ def retire_worker(exit_file: Path, session=None, window=None):
     names = {f"{stem}{suffix}" for suffix in ATTEMPT_FILES}
     files = [path for path in exit_file.parent.iterdir() if path.name in names]
     scratch = SCRATCH / exit_file.parent.parent.name / stem
-    sources = [*sorted(files), *([scratch] if scratch.is_dir() else [])]
-    archived = retire(sources, f"worker closeout of {exit_file}")
+    archived = retire(sorted(files), f"worker closeout of {exit_file}", [scratch] if scratch.is_dir() else [])
     if session and window and (left := close_window(session, window)):
         return archived, left
     return archived, None
@@ -461,7 +473,8 @@ def expire_backups(now):
     cutoff = (now - timedelta(days=RETENTION_DAYS)).strftime("%Y-%m-%d")
     for day in sorted(BACKUPS.glob("????-??-??")) if BACKUPS.is_dir() else []:
         if day.name < cutoff:
-            shutil.rmtree(day)
+            # Two sweeps started together may both expire the same day; the second finds it gone.
+            shutil.rmtree(day, ignore_errors=True)
             expired.append(str(day))
     return expired
 
@@ -479,7 +492,11 @@ def sweep(now=None):
                 verdict, why = landed(path)
                 if verdict is not True:
                     raise Kept(f"{path}: {'landing unconfirmed' if verdict is None else 'not landed'}: {why}")
-            report["retired"].append({"path": str(path), "archive": str(retire_task(path))})
+            if kind == "scratch":
+                archived = retire([], f"scratch of {path.name}", [path])
+            else:
+                archived = retire_task(path)
+            report["retired"].append({"path": str(path), "archive": str(archived) if archived else None})
         except Kept as exc:
             report["kept"].append(str(exc))
         except OSError as exc:
@@ -538,6 +555,7 @@ def main(argv=None):
     parser = ArgumentParser(description="Retire Factory's on-disk leftovers: back up first, then remove.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("reader-dir").add_argument("task")
+    commands.add_parser("notes").add_argument("worktree")
     worker = commands.add_parser("worker")
     worker.add_argument("exit_file")
     worker.add_argument("--session", help="the worker's Rex session, to close a window left open")
@@ -559,9 +577,11 @@ def main(argv=None):
                 return 2
             unique = f"{args.task}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-{secrets.token_hex(3)}"
             result = {"path": str(mark(READERS / unique, "reader", args.task))}
+        elif args.command == "notes":
+            result = {"path": str(notes(Path(args.worktree)))}
         elif args.command == "worker":
             archived, left = retire_worker(Path(args.exit_file), args.session, args.window)
-            result = {"archive": str(archived), **({"kept": left} if left else {})}
+            result = {"archive": str(archived) if archived else None, **({"kept": left} if left else {})}
         elif args.command == "task":
             archived = retire_task(Path(args.directory), args.adopt)
             result = {"archive": str(archived) if archived else None}
