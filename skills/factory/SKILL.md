@@ -28,7 +28,7 @@ Process steps in order. Do not skip ahead.
 - Create every worker worktree under `~/.worktrees`, never in a plan, scratch, or temporary directory.
 - Give a reader that needs no repository the directory `python3 -B "$FACTORY_SKILL/closeout.py" reader-dir <task>` prints. Never create directories in the `~/.worktrees` root yourself.
 - Never symlink `node_modules` or another shared directory into a worktree.
-- Keep the foreman's own working notes for a task in the directory `python3 -B "$FACTORY_SKILL/closeout.py" notes <worktree>` prints, the task worktree's `.factory-input/`, which closeout retires with the task. Never keep them under `~/.local/state/software-factory`.
+- Keep the foreman's own working notes for a task in the task worktree's `.factory-input/`, prepared by `python3 -B "$FACTORY_SKILL/closeout.py" notes <worktree>`. It prints `{"path": ...}` and exits 0, or prints `{"kept": <why>}` and exits 1 when it cannot prepare the folder; see the command's docstring. Closeout retires the notes with the task. Never keep them under `~/.local/state/software-factory`.
 - Never lock a task worktree.
 - Write worker input files under `.factory-input/` in the worker's checkout.
 - Tell each worker to stop every process it starts before reporting.

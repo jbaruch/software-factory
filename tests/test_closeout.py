@@ -380,6 +380,45 @@ class CloseoutTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertFalse((worktree / ".factory-input" / ".gitignore").exists())
 
+    def test_notes_refuses_a_folder_that_links_outside(self):
+        main = self.home / "Projects/app"
+        main.mkdir(parents=True)
+        git("init", "-q", cwd=main)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=main)
+        worktree = self.home / ".worktrees" / "app-fix"
+        git("worktree", "add", "-q", "-b", "fix", str(worktree), cwd=main)
+        outside = self.home / "Projects/outside"
+        outside.mkdir()
+        (worktree / ".factory-input").symlink_to(outside)
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual(code, 1)
+        self.assertIn("is a link", result["kept"])
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_notes_on_a_broken_worktree_reports_instead_of_crashing(self):
+        worktree = self.home / ".worktrees" / "stale"
+        worktree.mkdir()
+        (worktree / ".git").write_text("gitdir: /nowhere/.git/worktrees/stale\n")
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual(code, 1)
+        self.assertIn("git metadata could not be read", result["kept"])
+
+    def test_scratch_that_will_not_delete_leaves_the_closeout_retryable(self):
+        folder = self.home / ".worktrees" / "feature" / ".factory-input"
+        folder.mkdir(parents=True)
+        (folder / "fix-1.exit").write_text("0\n")
+        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-1", "scratch", "fix")
+        real = closeout.remove
+        def stuck(path):
+            if path == scratch:
+                raise PermissionError(13, "Permission denied")
+            return real(path)
+        with patch.object(closeout, "remove", side_effect=stuck):
+            code, result = self.run_main("worker", str(folder / "fix-1.exit"))
+        self.assertEqual(code, 1)
+        self.assertIn("could not be deleted (Permission denied)", result["kept"])
+        self.assertTrue((folder / "fix-1.exit").exists())
+
     def test_notes_writes_nothing_through_a_planted_link(self):
         main = self.home / "Projects/app"
         main.mkdir(parents=True)

@@ -104,6 +104,8 @@ def marker(kind, task):
 
 def mark(directory: Path, kind, task):
     """Create a private directory carrying Factory's owner marker. An existing marker is left as it is."""
+    if directory.is_symlink():
+        raise Kept(f"{directory} is a link; Factory never writes into one")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = directory / MARKER
     if target.is_symlink():
@@ -231,7 +233,15 @@ def retire(sources, reason, disposable=()):
         allowed(source.parent if source.is_symlink() else source)
         check(source)
     target = archive(sources, reason) if sources else None
-    for source in [*sources, *disposable]:
+    # Disposable paths go first: if one will not delete, the archived sources, such as a worker's exit file, are
+    # still in place and the closeout can be rerun.
+    for source in disposable:
+        try:
+            remove(source)
+        except OSError as exc:
+            raise Kept(f"{source} could not be deleted ({exc.strerror or exc}); restore its permissions, then rerun "
+                       "the closeout") from None
+    for source in sources:
         remove(source)
     return target
 
@@ -410,7 +420,10 @@ def notes(worktree: Path):
         raise Kept(f"{worktree} is not a linked git worktree; keep notes in the task's worktree")
     # Exclude the folder through the repository's info/exclude before anything is written, as worktree isolation
     # requires, so the notes never reach a commit and nothing is written into the checkout's own files.
-    exclude = Path(git_out(worktree, "rev-parse", "--git-path", "info/exclude").strip())
+    try:
+        exclude = Path(git_out(worktree, "rev-parse", "--git-path", "info/exclude").strip())
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Kept(f"{worktree}'s git metadata could not be read: {git_failure(exc)}") from None
     exclude = exclude if exclude.is_absolute() else worktree / exclude
     entry = f"/{INPUT}/"
     if entry not in (exclude.read_text().splitlines() if exclude.is_file() else []):
