@@ -414,6 +414,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(first.args[0][-6:], [
             "--ephemeral", "--model", "gpt-6-luna", "-c", "model_reasoning_effort=low",
             "Role: QA reader\n\nRead /local/evidence and preserve $() literally.\n\n"
+            "This checkout declares no repository rules.\n\n"
             "Use only the native file-reading tools. Do not use Bash, shell, or Git. "
             "If a required tool is denied, report the blocker and any changes already made.",
         ])
@@ -450,6 +451,20 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(request["state"]["role_instructions"], dispatch.ROLE_BRIEFS["code-review"])
         self.assertEqual(request["state"]["task"], data["workers"][0]["description"])
         self.assertIn("/local/exact.patch", request["state"]["brief"])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_a_worker_whose_rules_cannot_be_installed_is_refused_before_jev(self, rex, opener):
+        with patch.object(dispatch, "ensure_rules",
+                          side_effect=dispatch.RulesUnavailable("acr install exited 1")) as installer:
+            data = batch(2)
+            data["workers"][1]["cwd"] = data["workers"][0]["cwd"] + "/."
+            results = list(dispatch.dispatch(data, "test-session"))
+        self.assertEqual([(r["status"], r["reason"]) for r in results], [("invalid_input", "acr install exited 1")] * 2)
+        installer.assert_called_once()
+        opener.assert_not_called()
+        rex.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
@@ -646,14 +661,16 @@ class DispatchTest(unittest.TestCase):
             with self.subTest(role=role):
                 prompt = dispatch.worker_brief({
                     "role": role, "description": "One specific result.", "access": "write-shell",
-                })
+                }, ["agents.yaml", "tessl.json"])
                 self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\nOne specific result.\n\n"
-                                         f"{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n{dispatch.STOP_BY_PID}")
+                                         "Follow the repository rules installed in this checkout from agents.yaml "
+                                         f"and tessl.json.\n\n{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n{dispatch.STOP_BY_PID}")
 
     def test_shell_reviewer_may_run_checks_but_not_change_state(self):
-        prompt = dispatch.worker_brief({"role": "code-review", "description": "Review the diff.", "access": "read-shell"})
+        prompt = dispatch.worker_brief({"role": "code-review", "description": "Review the diff.", "access": "read-shell"},
+                                       [])
         self.assertTrue(prompt.endswith(
-            "Review the diff.\n\nYou may run shell commands and checks. Do not edit tracked files, commit, push, "
+            "Review the diff.\n\nThis checkout declares no repository rules.\n\nYou may run shell commands and checks. Do not edit tracked files, commit, push, "
             f"or change GitHub state. Report findings only.\n\n{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n"
             f"{dispatch.STOP_BY_PID}"))
         self.assertIn("Never start a second full suite", dispatch.ONE_SUITE)

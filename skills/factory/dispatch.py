@@ -23,12 +23,14 @@ import time
 if __package__:
     from .burndown import note_launch, project, spare_pph, track
     from .closeout import INPUT, Kept, mark, scratch_dir
+    from .rules import RulesUnavailable, ensure as ensure_rules
     from . import reviewers
     from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
 else:
     from burndown import note_launch, project, spare_pph, track
     from closeout import INPUT, Kept, mark, scratch_dir
+    from rules import RulesUnavailable, ensure as ensure_rules
     import reviewers
     from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
@@ -478,12 +480,14 @@ ONE_SUITE = ("Run full test suites and heavy builds only through the host's capa
              "while one of yours is still running.")
 
 
-def worker_brief(worker):
+def worker_brief(worker, rules):
     role = worker.get("role")
     sections = [f"Role: {role}"] if role else []
     if role in ROLE_BRIEFS:
         sections.append(ROLE_BRIEFS[role])
     sections.append(worker.get("brief", worker["description"]))
+    sections.append(f"Follow the repository rules installed in this checkout from {' and '.join(rules)}."
+                    if rules else "This checkout declares no repository rules.")
     if worker["access"] in ("read", "write"):
         tools = "file-reading" if worker["access"] == "read" else "file-reading and file-editing"
         sections.append(
@@ -558,11 +562,24 @@ def dispatch(batch, session, jev_client=None, history=None):
         except SelectorUnavailable as exc:
             problem = str(exc)
     assigned: Counter[str] = Counter()
+    rules_by_checkout: dict[str, list[str] | RulesUnavailable] = {}
     rex_env = {name: value for name, value in os.environ.items() if name != "TYPESAFE_API_KEY"}
     for worker in workers:
         name = worker["id"]
         if error := description_error(worker):
             yield {"id": name, "status": "invalid_input", "reason": error}
+            continue
+        # Before Jev: a worker that cannot get its repository's rules is not launched, so it spends no Jev call.
+        # Each checkout's installers run once per batch; a failure refuses every worker in that checkout.
+        checkout = os.path.realpath(worker["cwd"])
+        if checkout not in rules_by_checkout:
+            try:
+                rules_by_checkout[checkout] = ensure_rules(checkout)
+            except RulesUnavailable as exc:
+                rules_by_checkout[checkout] = exc
+        rules = rules_by_checkout[checkout]
+        if isinstance(rules, RulesUnavailable):
+            yield {"id": name, "status": "invalid_input", "reason": str(rules)}
             continue
         matching = [route for route in worker["routes"] if routes[route]["access"] == worker["access"]]
         if worker.get("public"):
@@ -608,7 +625,7 @@ def dispatch(batch, session, jev_client=None, history=None):
             continue
         choice, spare = pick(fit, routes, pools, datetime.now(timezone.utc), rates, costs, assigned)
         route = routes[choice]
-        brief = worker_brief(worker)
+        brief = worker_brief(worker, rules)
         command = [
             brief if part == "{brief}" else part.replace("{model}", route["model"]).replace(
                 "{thinking}", route["thinking"]

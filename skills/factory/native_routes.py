@@ -349,9 +349,11 @@ def profiles(provider, binary):
     elif provider == "claude":
         # Print mode reads the brief from stdin when no prompt argument is given.
         base = [binary, "-p", *NO_CHROME, "--model", "{model}", "--effort", "{thinking}"]
-        # No inherited settings or MCP servers: their hooks, allowances and connectors would act outside the
-        # file-only tool lists.
-        isolated = [*base, "--strict-mcp-config", "--setting-sources", ""]
+        # Project settings only, so the checkout's CLAUDE.md rules load (an empty source list drops them too,
+        # verified on Claude Code 2026-12-17), with every hook disabled and no MCP servers: hooks and connectors
+        # would act outside the file-only tool lists, which no project allow rule can widen.
+        isolated = [*base, "--strict-mcp-config", "--setting-sources", "project", "--settings",
+                    '{"disableAllHooks": true}']
         yield "read", [*isolated, "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep"]
         yield "write", [*isolated, "--permission-mode", "acceptEdits", "--tools", "Read,Glob,Grep,Edit,Write"]
         # Shell reviewers and writers run like the foreman: no sandbox or approval prompts.
