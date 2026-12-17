@@ -5,6 +5,8 @@ Commands, all results on stdout as one JSON object, diagnostics on stderr:
 
   reader-dir TASK            Create a marked reader directory outside ~/.worktrees and print its path.
   notes WORKTREE             Mark a task worktree's .factory-input for the foreman's own notes and print its path.
+                             Appends `/.factory-input/` once to the repository's shared info/exclude so the notes
+                             never reach a commit.
   worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files, and
                              remove its scratch directory, the worker's TMPDIR, without an archive.
   task DIR [--adopt]         Retire a task's Factory files. A linked git worktree keeps everything but its
@@ -31,7 +33,8 @@ Archives live in BACKUPS/YYYY-MM-DD/, mode 0700: `NAME.tar.gz` beside `NAME.json
 `{"schema_version", "created_at", "reason", "sources": [absolute paths], "markers": {path: marker}}`. A target is
 removed only after its archive reads back with every member. Links are archived and unlinked, never followed.
 
-Nothing is touched outside ~/.worktrees and Factory's state directory, nor anything under iCloud's
+Nothing is touched outside ~/.worktrees and Factory's state directory, except the one `/.factory-input/` line `notes`
+appends to the worktree repository's shared info/exclude, nor anything under iCloud's
 ~/Library/CloudStorage or ~/Library/Mobile Documents. A target holding a file whose name looks like a credential is
 neither archived nor removed: only names are read, and the target is reported for the operator's review. So is a
 nested clone with uncommitted work or commits its origin lacks, and a worktree whose landing is not confirmed.
@@ -106,6 +109,8 @@ def mark(directory: Path, kind, task):
     """Create a private directory carrying Factory's owner marker. An existing marker is left as it is."""
     if directory.is_symlink():
         raise Kept(f"{directory} is a link; Factory never writes into one")
+    if directory.exists() and not directory.is_dir():
+        raise Kept(f"{directory} is a file, not a folder; remove or rename it, then rerun")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = directory / MARKER
     if target.is_symlink():
@@ -418,6 +423,9 @@ def notes(worktree: Path):
     allowed(worktree)
     if not (worktree / ".git").is_file():
         raise Kept(f"{worktree} is not a linked git worktree; keep notes in the task's worktree")
+    folder = worktree / INPUT
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise Kept(f"{folder} is a link or a file, not a folder; remove or rename it, then rerun")
     # Exclude the folder through the repository's info/exclude before anything is written, as worktree isolation
     # requires, so the notes never reach a commit and nothing is written into the checkout's own files.
     try:

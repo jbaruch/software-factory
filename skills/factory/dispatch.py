@@ -22,13 +22,13 @@ import time
 
 if __package__:
     from .burndown import note_launch, project, spare_pph, track
-    from .closeout import INPUT, SCRATCH, mark
+    from .closeout import INPUT, SCRATCH, Kept, mark
     from . import reviewers
     from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
 else:
     from burndown import note_launch, project, spare_pph, track
-    from closeout import INPUT, SCRATCH, mark
+    from closeout import INPUT, SCRATCH, Kept, mark
     import reviewers
     from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
@@ -623,6 +623,10 @@ def dispatch(batch, session, jev_client=None, history=None):
         except OSError as exc:
             yield {"id": name, "status": "invalid_input",
                    "reason": f"Cannot write the worker log in {worker['cwd']}: {exc.strerror}"}
+            continue
+        except Kept as exc:
+            # A linked or non-directory .factory-input or scratch path: refuse this worker, keep the batch going.
+            yield {"id": name, "status": "invalid_input", "reason": str(exc)}
             continue
         launch = ["rex", "window", "new", "-s", session, "-c", worker["cwd"], "--shell=none",
                   "--focus=false", "--json", title, "--",

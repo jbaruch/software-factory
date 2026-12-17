@@ -395,6 +395,20 @@ class CloseoutTest(unittest.TestCase):
         self.assertIn("is a link", result["kept"])
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_notes_refuses_a_committed_file_named_like_the_folder(self):
+        main = self.home / "Projects/app"
+        main.mkdir(parents=True)
+        git("init", "-q", cwd=main)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=main)
+        worktree = self.home / ".worktrees" / "app-fix"
+        git("worktree", "add", "-q", "-b", "fix", str(worktree), cwd=main)
+        (worktree / ".factory-input").write_text("not a folder\n")
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual(code, 1)
+        self.assertIn("is a link or a file", result["kept"])
+        exclude = main / ".git" / "info" / "exclude"
+        self.assertNotIn("/.factory-input/", exclude.read_text() if exclude.exists() else "")
+
     def test_notes_on_a_broken_worktree_reports_instead_of_crashing(self):
         worktree = self.home / ".worktrees" / "stale"
         worktree.mkdir()
