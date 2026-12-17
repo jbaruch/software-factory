@@ -4,8 +4,11 @@
 Commands, all results on stdout as one JSON object, diagnostics on stderr:
 
   reader-dir TASK            Create a marked reader directory outside ~/.worktrees and print its path.
-  worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files and
-                             scratch directory.
+  notes WORKTREE             Mark a task worktree's .factory-input for the foreman's own notes and print its path.
+                             Appends `/.factory-input/` once to the repository's shared info/exclude so the notes
+                             never reach a commit.
+  worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files, and
+                             remove its scratch directory, the worker's TMPDIR, without an archive.
   task DIR [--adopt]         Retire a task's Factory files. A linked git worktree keeps everything but its
                              .factory-input and a node_modules link. A standalone clone goes whole only when HEAD and
                              every local branch are held by a branch or pull-request head of its origin, or of the
@@ -14,7 +17,8 @@ Commands, all results on stdout as one JSON object, diagnostics on stderr:
                              from before owner markers, named explicitly by the operator.
   sweep                      Retire every marked directory whose work is done, expire backups past RETENTION_DAYS,
                              and report the rest. Never acts on an unmarked directory.
-  hook                       Session-end hook: start one detached sweep and return at once.
+  hook                       Session-start and session-end hook: start one detached sweep and return at once, so
+                             cleanup runs on its own whenever a session on the host starts or ends.
   backups                    List archives.
   restore ARCHIVE [--to DIR] Unpack an archive to its original paths, or under DIR. Refuses to overwrite.
 
@@ -29,7 +33,8 @@ Archives live in BACKUPS/YYYY-MM-DD/, mode 0700: `NAME.tar.gz` beside `NAME.json
 `{"schema_version", "created_at", "reason", "sources": [absolute paths], "markers": {path: marker}}`. A target is
 removed only after its archive reads back with every member. Links are archived and unlinked, never followed.
 
-Nothing is touched outside ~/.worktrees and Factory's state directory, nor anything under iCloud's
+Nothing is touched outside ~/.worktrees and Factory's state directory, except the one `/.factory-input/` line `notes`
+appends to the worktree repository's shared info/exclude, nor anything under iCloud's
 ~/Library/CloudStorage or ~/Library/Mobile Documents. A target holding a file whose name looks like a credential is
 neither archived nor removed: only names are read, and the target is reported for the operator's review. So is a
 nested clone with uncommitted work or commits its origin lacks, and a worktree whose landing is not confirmed.
@@ -102,8 +107,14 @@ def marker(kind, task):
 
 def mark(directory: Path, kind, task):
     """Create a private directory carrying Factory's owner marker. An existing marker is left as it is."""
+    if directory.is_symlink():
+        raise Kept(f"{directory} is a link; Factory never writes into one")
+    if directory.exists() and not directory.is_dir():
+        raise Kept(f"{directory} is a file, not a folder; remove or rename it, then rerun")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = directory / MARKER
+    if target.is_symlink():
+        raise Kept(f"{target} is a link; Factory never writes its marker through one")
     if not target.exists():
         target.write_text(json.dumps(marker(kind, task)) + "\n")
     return directory
@@ -219,12 +230,22 @@ def remove(path: Path):
         shutil.rmtree(path)
 
 
-def retire(sources, reason):
-    """Check, archive and remove the sources together. Return the archive path."""
-    for source in sources:
+def retire(sources, reason, disposable=()):
+    """Check every path, archive the sources, then remove them and the disposable paths. A worker's scratch directory
+    is disposable: it is the worker's TMPDIR, and its brief puts anything worth keeping in the result. Return the
+    archive path, or None when there was nothing to archive."""
+    for source in [*sources, *disposable]:
         allowed(source.parent if source.is_symlink() else source)
         check(source)
-    target = archive(sources, reason)
+    target = archive(sources, reason) if sources else None
+    # Disposable paths go first: if one will not delete, the archived sources, such as a worker's exit file, are
+    # still in place and the closeout can be rerun.
+    for source in disposable:
+        try:
+            remove(source)
+        except OSError as exc:
+            raise Kept(f"{source} could not be deleted ({exc.strerror or exc}); restore its permissions, then rerun "
+                       "the closeout") from None
     for source in sources:
         remove(source)
     return target
@@ -396,6 +417,30 @@ def task_sources(directory: Path):
     return [directory]
 
 
+def notes(worktree: Path):
+    """Mark a task worktree's .factory-input for the foreman's own notes, so closeout retires them with the task."""
+    worktree = Path(os.path.abspath(worktree))
+    allowed(worktree)
+    if not (worktree / ".git").is_file():
+        raise Kept(f"{worktree} is not a linked git worktree; keep notes in the task's worktree")
+    folder = worktree / INPUT
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        raise Kept(f"{folder} is a link or a file, not a folder; remove or rename it, then rerun")
+    # Exclude the folder through the repository's info/exclude before anything is written, as worktree isolation
+    # requires, so the notes never reach a commit and nothing is written into the checkout's own files.
+    try:
+        exclude = Path(git_out(worktree, "rev-parse", "--git-path", "info/exclude").strip())
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Kept(f"{worktree}'s git metadata could not be read: {git_failure(exc)}") from None
+    exclude = exclude if exclude.is_absolute() else worktree / exclude
+    entry = f"/{INPUT}/"
+    if entry not in (exclude.read_text().splitlines() if exclude.is_file() else []):
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a") as handle:
+            handle.write(f"{entry}\n")
+    return mark(worktree / INPUT, "worker-input", worktree.name)
+
+
 def retire_task(directory: Path, adopt=False):
     directory = Path(os.path.abspath(directory))
     allowed(directory)
@@ -417,8 +462,7 @@ def retire_worker(exit_file: Path, session=None, window=None):
     names = {f"{stem}{suffix}" for suffix in ATTEMPT_FILES}
     files = [path for path in exit_file.parent.iterdir() if path.name in names]
     scratch = SCRATCH / exit_file.parent.parent.name / stem
-    sources = [*sorted(files), *([scratch] if scratch.is_dir() else [])]
-    archived = retire(sources, f"worker closeout of {exit_file}")
+    archived = retire(sorted(files), f"worker closeout of {exit_file}", [scratch] if scratch.is_dir() else [])
     if session and window and (left := close_window(session, window)):
         return archived, left
     return archived, None
@@ -457,18 +501,30 @@ def unmarked():
 
 
 def expire_backups(now):
-    expired = []
+    """Delete backup days past RETENTION_DAYS. Return (expired, failures); a failure names the day and the cause."""
+    expired, failures = [], []
     cutoff = (now - timedelta(days=RETENTION_DAYS)).strftime("%Y-%m-%d")
     for day in sorted(BACKUPS.glob("????-??-??")) if BACKUPS.is_dir() else []:
         if day.name < cutoff:
-            shutil.rmtree(day)
+            try:
+                shutil.rmtree(day)
+            except FileNotFoundError:
+                # Another sweep started at the same time removed some or all of it; done only if it is gone.
+                if day.exists():
+                    failures.append(f"{day}: expired backup partly deleted by a concurrent sweep; the next sweep "
+                                    "finishes it")
+                    continue
+            except OSError as exc:
+                failures.append(f"{day}: expired backup not deleted ({exc.strerror or exc}); check its permissions")
+                continue
             expired.append(str(day))
-    return expired
+    return expired, failures
 
 
 def sweep(now=None):
     now = now or datetime.now(timezone.utc)
-    report = {"retired": [], "kept": [], "unmarked": unmarked(), "expired_backups": expire_backups(now)}
+    expired, failures = expire_backups(now)
+    report = {"retired": [], "kept": failures, "unmarked": unmarked(), "expired_backups": expired}
     for path, kind in candidates():
         try:
             # A worker may still be writing its log, survivors and exit files; landing says nothing about that.
@@ -479,7 +535,10 @@ def sweep(now=None):
                 verdict, why = landed(path)
                 if verdict is not True:
                     raise Kept(f"{path}: {'landing unconfirmed' if verdict is None else 'not landed'}: {why}")
-            report["retired"].append({"path": str(path), "archive": str(retire_task(path))})
+            # Scratch the foreman never closed out may hold an interrupted worker's only partial work, so the
+            # sweep archives it; only `closeout.py worker`, run after the result is saved, deletes it unarchived.
+            archived = retire([path], f"unclosed scratch of {path.name}") if kind == "scratch" else retire_task(path)
+            report["retired"].append({"path": str(path), "archive": str(archived) if archived else None})
         except Kept as exc:
             report["kept"].append(str(exc))
         except OSError as exc:
@@ -538,6 +597,7 @@ def main(argv=None):
     parser = ArgumentParser(description="Retire Factory's on-disk leftovers: back up first, then remove.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("reader-dir").add_argument("task")
+    commands.add_parser("notes").add_argument("worktree")
     worker = commands.add_parser("worker")
     worker.add_argument("exit_file")
     worker.add_argument("--session", help="the worker's Rex session, to close a window left open")
@@ -559,9 +619,11 @@ def main(argv=None):
                 return 2
             unique = f"{args.task}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-{secrets.token_hex(3)}"
             result = {"path": str(mark(READERS / unique, "reader", args.task))}
+        elif args.command == "notes":
+            result = {"path": str(notes(Path(args.worktree)))}
         elif args.command == "worker":
             archived, left = retire_worker(Path(args.exit_file), args.session, args.window)
-            result = {"archive": str(archived), **({"kept": left} if left else {})}
+            result = {"archive": str(archived) if archived else None, **({"kept": left} if left else {})}
         elif args.command == "task":
             archived = retire_task(Path(args.directory), args.adopt)
             result = {"archive": str(archived) if archived else None}

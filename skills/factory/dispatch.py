@@ -22,13 +22,13 @@ import time
 
 if __package__:
     from .burndown import note_launch, project, spare_pph, track
-    from .closeout import INPUT, SCRATCH, mark
+    from .closeout import INPUT, SCRATCH, Kept, mark
     from . import reviewers
     from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
 else:
     from burndown import note_launch, project, spare_pph, track
-    from closeout import INPUT, SCRATCH, mark
+    from closeout import INPUT, SCRATCH, Kept, mark
     import reviewers
     from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
@@ -469,7 +469,8 @@ STOP_BY_PID = ("Stop only processes you started, by the PID you recorded. Never 
 SCRATCH_ONLY = ("Create temporary directories, clones and scratch files only under $FACTORY_SCRATCH, which is also "
                 "$TMPDIR, so plain mktemp -d lands there. Never create anything in the ~/.worktrees root, never clone "
                 "inside a checkout or its .factory-input, and never symlink node_modules into a checkout. Factory "
-                "archives and removes the scratch directory after your result is saved.")
+                "deletes the scratch directory without a backup after your result is saved, so put anything worth "
+                "keeping in your result.")
 
 
 ONE_SUITE = ("Run full test suites and heavy builds only through the host's capacity command, such as "
@@ -622,6 +623,10 @@ def dispatch(batch, session, jev_client=None, history=None):
         except OSError as exc:
             yield {"id": name, "status": "invalid_input",
                    "reason": f"Cannot write the worker log in {worker['cwd']}: {exc.strerror}"}
+            continue
+        except Kept as exc:
+            # A linked or non-directory .factory-input or scratch path: refuse this worker, keep the batch going.
+            yield {"id": name, "status": "invalid_input", "reason": str(exc)}
             continue
         launch = ["rex", "window", "new", "-s", session, "-c", worker["cwd"], "--shell=none",
                   "--focus=false", "--json", title, "--",

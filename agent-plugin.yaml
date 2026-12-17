@@ -1,6 +1,6 @@
 schemaVersion: 1
 name: jbaruch/software-factory
-version: 1.25.0
+version: 1.26.0
 description: Specialist and model selection with native subscription balancing for Rex agents.
 source:
   repository: https://github.com/jbaruch/software-factory
@@ -9,6 +9,10 @@ artifacts:
     - id: factory
       path: skills/factory
   hooks:
+    - id: factory-session-start
+      event: session-start
+      path: skills/factory/closeout.py
+      args: [hook]
     - id: factory-session-end
       event: session-end
       path: skills/factory/closeout.py

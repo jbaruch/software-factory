@@ -469,6 +469,21 @@ class DispatchTest(unittest.TestCase):
         for instructions in dispatch.ROLE_BRIEFS.values():
             self.assertNotIn(instructions, command[-1])
 
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_a_linked_input_folder_refuses_one_worker_and_the_batch_continues(self, rex, opener):
+        linked = Path(self.enterContext(TemporaryDirectory()))
+        outside = Path(self.enterContext(TemporaryDirectory()))
+        (linked / ".factory-input").symlink_to(outside)
+        workers = batch(2)
+        workers["workers"][0]["cwd"] = str(linked)
+        opener.return_value = answer()
+        refused, launched = dispatch.dispatch(workers, "test-session")
+        self.assertEqual((refused["status"], launched["status"]), ("invalid_input", "pane_opened"))
+        self.assertIn("is a link", refused["reason"])
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_each_attempt_gets_its_own_log_in_a_folder_git_ignores(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         log, exit_file, brief, survivors = dispatch.worker_record(root, "fix-1")

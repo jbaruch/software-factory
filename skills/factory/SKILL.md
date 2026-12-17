@@ -28,6 +28,7 @@ Process steps in order. Do not skip ahead.
 - Create every worker worktree under `~/.worktrees`, never in a plan, scratch, or temporary directory.
 - Give a reader that needs no repository the directory `python3 -B "$FACTORY_SKILL/closeout.py" reader-dir <task>` prints. Never create directories in the `~/.worktrees` root yourself.
 - Never symlink `node_modules` or another shared directory into a worktree.
+- Keep the foreman's own working notes for a task in the task worktree's `.factory-input/`, prepared by `python3 -B "$FACTORY_SKILL/closeout.py" notes <worktree>`. It appends `/.factory-input/` once to the repository's shared `info/exclude`, so the notes never reach a commit, then prints `{"path": ...}` and exits 0, or prints `{"kept": <why>}` and exits 1 when it cannot prepare the folder; see the command's docstring. Closeout retires the notes with the task. Never keep them under `~/.local/state/software-factory`.
 - Never lock a task worktree.
 - Write worker input files under `.factory-input/` in the worker's checkout.
 - Tell each worker to stop every process it starts before reporting.
@@ -66,7 +67,7 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - When the worker's `survivors` JSON does not say `cleanup: ran`, report it. Before removing the worktree, find processes still running from the worker's checkout and stop those by PID.
 - When it lists a process `ALIVE`, confirm that PID still runs the listed command, then stop it.
 - Never use `pkill`, `killall`, or a kill by name or pattern. Stop a process only by its PID.
-- After reading `survivors` and stopping every leftover, run `python3 -B "$FACTORY_SKILL/closeout.py" worker <exit_file> --session <session> --window <window_id>` with the worker's saved Rex references. It archives and removes that attempt's files and scratch directory.
+- After reading `survivors` and stopping every leftover, run `python3 -B "$FACTORY_SKILL/closeout.py" worker <exit_file> --session <session> --window <window_id>` with the worker's saved Rex references. It archives and removes that attempt's files and deletes its scratch directory, the worker's `TMPDIR`, without a backup. Scratch no one closes out is archived by the sweep instead.
 - Remove a reader's worktree with `git worktree remove` once its result is saved and its worker closeout ran.
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.

@@ -10,7 +10,9 @@ def check(root: Path = ROOT) -> None:
     manifest = (root / "agent-plugin.yaml").read_text()
     artifacts = manifest.split("\nartifacts:\n", 1)[-1]
     if artifacts.split() != ["skills:", "-", "id:", "factory", "path:", "skills/factory",
-                             "hooks:", "-", "id:", "factory-session-end", "event:", "session-end",
+                             "hooks:", "-", "id:", "factory-session-start", "event:", "session-start",
+                             "path:", "skills/factory/closeout.py", "args:", "[hook]",
+                             "-", "id:", "factory-session-end", "event:", "session-end",
                              "path:", "skills/factory/closeout.py", "args:", "[hook]"]:
         raise ValueError("The package must declare only the Factory skill and its closeout hook")
 

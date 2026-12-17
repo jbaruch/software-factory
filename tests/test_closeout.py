@@ -363,6 +363,126 @@ class CloseoutTest(unittest.TestCase):
         self.assertTrue(Path(result["archive"]).exists())
         self.assertEqual(result["kept"], "Rex window w may still be open: server unavailable. Close it by hand")
 
+    def test_notes_marks_a_task_worktree_input_for_the_sweep(self):
+        main = self.home / "Projects/app"
+        main.mkdir(parents=True)
+        git("init", "-q", cwd=main)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=main)
+        worktree = self.home / ".worktrees" / "app-fix"
+        git("worktree", "add", "-q", "-b", "fix", str(worktree), cwd=main)
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual((code, result["path"]), (0, str(worktree / ".factory-input")))
+        self.assertEqual((closeout.read_marker(worktree / ".factory-input") or {}).get("kind"), "worker-input")
+        (worktree / ".factory-input" / "plan.md").write_text("notes\n")
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=worktree, capture_output=True, text=True).stdout
+        self.assertEqual(status, "")
+        code, result = self.run_main("notes", str(self.home / ".worktrees"))
+        self.assertEqual(code, 1)
+        self.assertFalse((worktree / ".factory-input" / ".gitignore").exists())
+
+    def test_notes_refuses_a_folder_that_links_outside(self):
+        main = self.home / "Projects/app"
+        main.mkdir(parents=True)
+        git("init", "-q", cwd=main)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=main)
+        worktree = self.home / ".worktrees" / "app-fix"
+        git("worktree", "add", "-q", "-b", "fix", str(worktree), cwd=main)
+        outside = self.home / "Projects/outside"
+        outside.mkdir()
+        (worktree / ".factory-input").symlink_to(outside)
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual(code, 1)
+        self.assertIn("is a link", result["kept"])
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_notes_refuses_a_committed_file_named_like_the_folder(self):
+        main = self.home / "Projects/app"
+        main.mkdir(parents=True)
+        git("init", "-q", cwd=main)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=main)
+        worktree = self.home / ".worktrees" / "app-fix"
+        git("worktree", "add", "-q", "-b", "fix", str(worktree), cwd=main)
+        (worktree / ".factory-input").write_text("not a folder\n")
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual(code, 1)
+        self.assertIn("is a link or a file", result["kept"])
+        exclude = main / ".git" / "info" / "exclude"
+        self.assertNotIn("/.factory-input/", exclude.read_text() if exclude.exists() else "")
+
+    def test_notes_on_a_broken_worktree_reports_instead_of_crashing(self):
+        worktree = self.home / ".worktrees" / "stale"
+        worktree.mkdir()
+        (worktree / ".git").write_text("gitdir: /nowhere/.git/worktrees/stale\n")
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual(code, 1)
+        self.assertIn("git metadata could not be read", result["kept"])
+
+    def test_scratch_that_will_not_delete_leaves_the_closeout_retryable(self):
+        folder = self.home / ".worktrees" / "feature" / ".factory-input"
+        folder.mkdir(parents=True)
+        (folder / "fix-1.exit").write_text("0\n")
+        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-1", "scratch", "fix")
+        real = closeout.remove
+        def stuck(path):
+            if path == scratch:
+                raise PermissionError(13, "Permission denied")
+            return real(path)
+        with patch.object(closeout, "remove", side_effect=stuck):
+            code, result = self.run_main("worker", str(folder / "fix-1.exit"))
+        self.assertEqual(code, 1)
+        self.assertIn("could not be deleted (Permission denied)", result["kept"])
+        self.assertTrue((folder / "fix-1.exit").exists())
+
+    def test_notes_writes_nothing_through_a_planted_link(self):
+        main = self.home / "Projects/app"
+        main.mkdir(parents=True)
+        git("init", "-q", cwd=main)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=main)
+        worktree = self.home / ".worktrees" / "app-fix"
+        git("worktree", "add", "-q", "-b", "fix", str(worktree), cwd=main)
+        victim = self.home / "Projects/app/precious.txt"
+        victim.write_text("unrelated work\n")
+        (worktree / ".factory-input").mkdir()
+        (worktree / ".factory-input" / ".factory-owner.json").symlink_to(victim)
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual(code, 1)
+        self.assertIn("is a link", result["kept"])
+        self.assertEqual(victim.read_text(), "unrelated work\n")
+
+    def test_scratch_no_one_closed_out_is_archived_by_the_sweep(self):
+        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-2", "scratch", "fix")
+        (scratch / "intermediate.txt").write_text("work in progress\n")
+        self.age(scratch)
+        report = closeout.sweep(NOW)
+        archive = report["retired"][0]["archive"]
+        self.assertTrue(archive and Path(archive).exists())
+        self.assertFalse(scratch.exists())
+
+    def test_a_concurrent_sweep_finishing_the_day_still_counts_and_a_half_done_day_does_not(self):
+        stale = closeout.BACKUPS / "2026-11-15"
+        stale.mkdir(parents=True)
+        real = closeout.shutil.rmtree
+        def raced(path, *args, **kwargs):
+            real(path)
+            raise FileNotFoundError(2, "gone")
+        with patch.object(closeout.shutil, "rmtree", side_effect=raced):
+            self.assertEqual(closeout.expire_backups(NOW), ([str(stale)], []))
+        self.assertFalse(stale.exists())
+        stale.mkdir(parents=True)
+        with patch.object(closeout.shutil, "rmtree", side_effect=FileNotFoundError(2, "child gone")):
+            expired, failures = closeout.expire_backups(NOW)
+        self.assertTrue(stale.exists())
+        self.assertEqual((expired, len(failures)), ([], 1))
+
+    def test_an_expired_day_that_will_not_delete_is_reported_not_claimed(self):
+        stale = closeout.BACKUPS / "2026-11-15"
+        stale.mkdir(parents=True)
+        with patch.object(closeout.shutil, "rmtree", side_effect=PermissionError(13, "Permission denied")):
+            report = closeout.sweep(NOW)
+        self.assertEqual(report["expired_backups"], [])
+        self.assertEqual(report["kept"], [f"{stale}: expired backup not deleted (Permission denied); check its "
+                                          "permissions"])
+
     def test_an_unreadable_manifest_is_reported_not_skipped(self):
         archive = Path(self.run_main("task", str(self.reader()))[1]["archive"])
         (archive.parent / "broken.json").write_text("{not json")
