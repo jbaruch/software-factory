@@ -67,7 +67,7 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - When the worker's `survivors` JSON does not say `cleanup: ran`, report it. Before removing the worktree, find processes still running from the worker's checkout and stop those by PID.
 - When it lists a process `ALIVE`, confirm that PID still runs the listed command, then stop it.
 - Never use `pkill`, `killall`, or a kill by name or pattern. Stop a process only by its PID.
-- After reading `survivors` and stopping every leftover, run `python3 -B "$FACTORY_SKILL/closeout.py" worker <exit_file> --session <session> --window <window_id>` with the worker's saved Rex references. It archives and removes that attempt's files and deletes its scratch directory, the worker's `TMPDIR`, without a backup.
+- After reading `survivors` and stopping every leftover, run `python3 -B "$FACTORY_SKILL/closeout.py" worker <exit_file> --session <session> --window <window_id>` with the worker's saved Rex references. It archives and removes that attempt's files and deletes its scratch directory, the worker's `TMPDIR`, without a backup. Scratch no one closes out is archived by the sweep instead.
 - Remove a reader's worktree with `git worktree remove` once its result is saved and its worker closeout ran.
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.

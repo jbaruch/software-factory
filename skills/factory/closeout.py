@@ -406,14 +406,10 @@ def notes(worktree: Path):
     allowed(worktree)
     if not (worktree / ".git").is_file():
         raise Kept(f"{worktree} is not a linked git worktree; keep notes in the task's worktree")
-    return mark(worktree / INPUT, "worker-input", worktree.name)
-
-
-def settled(scratch: Path):
-    """True when the worker that owns a scratch directory wrote its exit file. dispatch.py names scratch
-    <checkout name>/<attempt>, and the checkout is a worktree or a reader directory."""
-    name, attempt = scratch.parent.name, scratch.name
-    return any((root / name / INPUT / f"{attempt}.exit").is_file() for root in (WORKTREES, READERS))
+    folder = mark(worktree / INPUT, "worker-input", worktree.name)
+    # Like dispatch.py's, the folder ignores itself, so notes never reach a commit.
+    (folder / ".gitignore").write_text("*\n")
+    return folder
 
 
 def retire_task(directory: Path, adopt=False):
@@ -484,7 +480,11 @@ def expire_backups(now):
             try:
                 shutil.rmtree(day)
             except FileNotFoundError:
-                pass  # Another sweep started at the same time removed it first.
+                # Another sweep started at the same time removed some or all of it; done only if it is gone.
+                if day.exists():
+                    failures.append(f"{day}: expired backup partly deleted by a concurrent sweep; the next sweep "
+                                    "finishes it")
+                    continue
             except OSError as exc:
                 failures.append(f"{day}: expired backup not deleted ({exc.strerror or exc}); check its permissions")
                 continue
@@ -506,13 +506,9 @@ def sweep(now=None):
                 verdict, why = landed(path)
                 if verdict is not True:
                     raise Kept(f"{path}: {'landing unconfirmed' if verdict is None else 'not landed'}: {why}")
-            if kind == "scratch" and settled(path):
-                archived = retire([], f"scratch of {path.name}", [path])
-            elif kind == "scratch":
-                # No exit file proves the worker finished, so keep its scratch recoverable.
-                archived = retire([path], f"scratch of {path.name}, its worker's exit unproven")
-            else:
-                archived = retire_task(path)
+            # Scratch the foreman never closed out may hold an interrupted worker's only partial work, so the
+            # sweep archives it; only `closeout.py worker`, run after the result is saved, deletes it unarchived.
+            archived = retire([path], f"unclosed scratch of {path.name}") if kind == "scratch" else retire_task(path)
             report["retired"].append({"path": str(path), "archive": str(archived) if archived else None})
         except Kept as exc:
             report["kept"].append(str(exc))

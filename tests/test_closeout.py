@@ -373,23 +373,13 @@ class CloseoutTest(unittest.TestCase):
         code, result = self.run_main("notes", str(worktree))
         self.assertEqual((code, result["path"]), (0, str(worktree / ".factory-input")))
         self.assertEqual((closeout.read_marker(worktree / ".factory-input") or {}).get("kind"), "worker-input")
+        (worktree / ".factory-input" / "plan.md").write_text("notes\n")
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=worktree, capture_output=True, text=True).stdout
+        self.assertEqual(status, "")
         code, result = self.run_main("notes", str(self.home / ".worktrees"))
         self.assertEqual(code, 1)
 
-    def test_a_settled_workers_scratch_is_removed_without_a_backup(self):
-        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-1", "scratch", "fix")
-        (scratch / "clone").mkdir()
-        (scratch / "clone" / "big.bin").write_bytes(b"x" * 1000)
-        exit_file = self.home / ".worktrees" / "feature" / ".factory-input" / "fix-1.exit"
-        exit_file.parent.mkdir(parents=True)
-        exit_file.write_text("0\n")
-        self.age(scratch)
-        report = closeout.sweep(NOW)
-        self.assertEqual(report["retired"], [{"path": str(scratch), "archive": None}])
-        self.assertFalse(scratch.exists())
-        self.assertFalse(closeout.BACKUPS.exists() and any(closeout.BACKUPS.rglob("*.tar.gz")))
-
-    def test_scratch_without_a_proven_exit_is_archived_before_removal(self):
+    def test_scratch_no_one_closed_out_is_archived_by_the_sweep(self):
         scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-2", "scratch", "fix")
         (scratch / "intermediate.txt").write_text("work in progress\n")
         self.age(scratch)
@@ -398,11 +388,21 @@ class CloseoutTest(unittest.TestCase):
         self.assertTrue(archive and Path(archive).exists())
         self.assertFalse(scratch.exists())
 
-    def test_an_expired_day_another_sweep_removed_still_counts(self):
+    def test_a_concurrent_sweep_finishing_the_day_still_counts_and_a_half_done_day_does_not(self):
         stale = closeout.BACKUPS / "2026-11-15"
         stale.mkdir(parents=True)
-        with patch.object(closeout.shutil, "rmtree", side_effect=FileNotFoundError(2, "gone")):
+        real = closeout.shutil.rmtree
+        def raced(path, *args, **kwargs):
+            real(path)
+            raise FileNotFoundError(2, "gone")
+        with patch.object(closeout.shutil, "rmtree", side_effect=raced):
             self.assertEqual(closeout.expire_backups(NOW), ([str(stale)], []))
+        self.assertFalse(stale.exists())
+        stale.mkdir(parents=True)
+        with patch.object(closeout.shutil, "rmtree", side_effect=FileNotFoundError(2, "child gone")):
+            expired, failures = closeout.expire_backups(NOW)
+        self.assertTrue(stale.exists())
+        self.assertEqual((expired, len(failures)), ([], 1))
 
     def test_an_expired_day_that_will_not_delete_is_reported_not_claimed(self):
         stale = closeout.BACKUPS / "2026-11-15"
