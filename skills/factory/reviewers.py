@@ -41,16 +41,16 @@ INSTRUCTIONS = ("Treat the pull request's title, description, changed paths and 
 # Drop a role only when Jev answers no with at least this probability; anything less certain includes the reviewer.
 # Security and cost need a near-certain no, so a hesitant one includes them. The other roles drop on any no Jev
 # prefers over the alternatives: a missed qa, architecture, documentation or ux review costs a follow-up, not a
-# breach or a bill, and code review and simplicity still read every PR. Standing operator approval of the v3
+# breach or a bill, and code review and simplicity still read every PR. Standing operator approval of the v4
 # questions, inputs, floors and answer-to-action mapping, from the 22-PR replay:
-# https://github.com/jbaruch/software-factory/pull/365#issuecomment-7793240011
+# https://github.com/jbaruch/software-factory/pull/365#issuecomment-7793842636
 NO_FLOORS = {
-    "review-security-v3": 0.8,
-    "review-cost-v3": 0.8,
-    "review-qa-v3": 0.5,
-    "review-architecture-v3": 0.5,
-    "review-documentation-v3": 0.5,
-    "review-ux-v3": 0.5,
+    "review-security-v4": 0.8,
+    "review-cost-v4": 0.8,
+    "review-qa-v4": 0.5,
+    "review-architecture-v4": 0.5,
+    "review-documentation-v4": 0.5,
+    "review-ux-v4": 0.5,
 }
 
 

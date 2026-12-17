@@ -71,17 +71,17 @@ ROLE_BRIEFS = {
 # every PR without a question. Every other review role has one yes/no Jev question, asked for every PR from this
 # fixed list, never written per PR. reviewers.py asks them and owns the cutoffs. Change a question's text only with a
 # new question ID and a replay; add a role with its own question.
-REVIEW_BATTERY = "review-battery-v3"
+REVIEW_BATTERY = "review-battery-v4"
 ALWAYS_REVIEW = ("code-review", "simplicity")
 NOT_SURE = ("The evidence cannot tell yes from no. Signals: a terse or missing description over a diff whose effect "
             "depends on code it does not show; behavior that hinges on configuration or callers outside the diff; "
             "a generated or vendored diff too uniform to read. Examples: 'misc fixes' over a large refactor; a "
             "dependency bump without its changelog; a changed configuration value with nothing showing what reads "
-            "it. Excludes a change that clearly fits yes or no, however short: a documentation-only edit is no, a "
-            "new paid API call is yes. The reviewer is included.")
+            "it. Excludes any change that this question's yes or no criterion already decides, however short the "
+            "description. The reviewer is included.")
 # question ID -> (role, the question, the criteria of its yes, no and not_sure answers).
 REVIEW_QUESTIONS = {
-    "review-security-v3": ("security", "Does this pull request need a security reviewer?", {
+    "review-security-v4": ("security", "Does this pull request need a security reviewer?", {
         "yes": "It touches a trust boundary: authentication, authorization, secrets or credentials, input from "
                "untrusted sources such as web pages, email, chat or another process, sandboxing or permissions, "
                "network exposure, personal data, or which dependencies and code are trusted. Examples: an IPC "
@@ -90,7 +90,7 @@ REVIEW_QUESTIONS = {
               "test-only change.",
         "not_sure": NOT_SURE,
     }),
-    "review-cost-v3": ("cost", "Does this pull request need a cost reviewer?", {
+    "review-cost-v4": ("cost", "Does this pull request need a cost reviewer?", {
         "yes": "It can change what the shipped software spends when it runs, in money or subscription quota: model "
                "or paid API calls, how often code runs (new or changed schedules, polling, wake-ups), the same "
                "metered call repeated per item or per pass, retries, fan-out over many items, or storage and "
@@ -99,7 +99,7 @@ REVIEW_QUESTIONS = {
         "no": "It cannot change runtime spend. Examples: build, CI, test-only or documentation-only changes.",
         "not_sure": NOT_SURE,
     }),
-    "review-qa-v3": ("qa", "Does this pull request need a QA reviewer to verify behavior against its acceptance "
+    "review-qa-v4": ("qa", "Does this pull request need a QA reviewer to verify behavior against its acceptance "
                            "criteria?", {
         "yes": "It changes behavior users or other systems observe. Examples: a new feature, changed output, a "
                "migration, a bug fix that should be reproduced.",
@@ -107,7 +107,7 @@ REVIEW_QUESTIONS = {
               "change, a dependency or configuration bump, a refactor covered by tests.",
         "not_sure": NOT_SURE,
     }),
-    "review-architecture-v3": ("architecture", "Does this pull request need an architecture reviewer?", {
+    "review-architecture-v4": ("architecture", "Does this pull request need an architecture reviewer?", {
         "yes": "It adds a component or service, moves a boundary between modules, adds persistent state or a stored "
                "format, adds a dependency, changes how processes or concurrency work, or changes an interface other "
                "code relies on.",
@@ -115,14 +115,14 @@ REVIEW_QUESTIONS = {
               "change, a test-only change.",
         "not_sure": NOT_SURE,
     }),
-    "review-documentation-v3": ("documentation", "Does this pull request need a documentation reviewer?", {
+    "review-documentation-v4": ("documentation", "Does this pull request need a documentation reviewer?", {
         "yes": "It edits instruction text people or agents read (README, skills, rules, references, help text, "
                "prompts), or changes a command, option, interface or behavior that existing documentation "
                "describes.",
         "no": "It changes internal code no documentation describes, or only tests.",
         "not_sure": NOT_SURE,
     }),
-    "review-ux-v3": ("ux", "Does this pull request need a user-experience reviewer?", {
+    "review-ux-v4": ("ux", "Does this pull request need a user-experience reviewer?", {
         "yes": "It changes an interface a person uses directly: web pages and components, CLI output and prompts a "
                "person reads and answers, or notifications and messages sent to people. Examples: a new settings "
                "page, a changed error message in a command, a reminder's wording or timing.",
