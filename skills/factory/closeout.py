@@ -106,6 +106,8 @@ def mark(directory: Path, kind, task):
     """Create a private directory carrying Factory's owner marker. An existing marker is left as it is."""
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = directory / MARKER
+    if target.is_symlink():
+        raise Kept(f"{target} is a link; Factory never writes its marker through one")
     if not target.exists():
         target.write_text(json.dumps(marker(kind, task)) + "\n")
     return directory
@@ -406,10 +408,16 @@ def notes(worktree: Path):
     allowed(worktree)
     if not (worktree / ".git").is_file():
         raise Kept(f"{worktree} is not a linked git worktree; keep notes in the task's worktree")
-    folder = mark(worktree / INPUT, "worker-input", worktree.name)
-    # Like dispatch.py's, the folder ignores itself, so notes never reach a commit.
-    (folder / ".gitignore").write_text("*\n")
-    return folder
+    # Exclude the folder through the repository's info/exclude before anything is written, as worktree isolation
+    # requires, so the notes never reach a commit and nothing is written into the checkout's own files.
+    exclude = Path(git_out(worktree, "rev-parse", "--git-path", "info/exclude").strip())
+    exclude = exclude if exclude.is_absolute() else worktree / exclude
+    entry = f"/{INPUT}/"
+    if entry not in (exclude.read_text().splitlines() if exclude.is_file() else []):
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a") as handle:
+            handle.write(f"{entry}\n")
+    return mark(worktree / INPUT, "worker-input", worktree.name)
 
 
 def retire_task(directory: Path, adopt=False):

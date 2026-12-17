@@ -378,6 +378,23 @@ class CloseoutTest(unittest.TestCase):
         self.assertEqual(status, "")
         code, result = self.run_main("notes", str(self.home / ".worktrees"))
         self.assertEqual(code, 1)
+        self.assertFalse((worktree / ".factory-input" / ".gitignore").exists())
+
+    def test_notes_writes_nothing_through_a_planted_link(self):
+        main = self.home / "Projects/app"
+        main.mkdir(parents=True)
+        git("init", "-q", cwd=main)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=main)
+        worktree = self.home / ".worktrees" / "app-fix"
+        git("worktree", "add", "-q", "-b", "fix", str(worktree), cwd=main)
+        victim = self.home / "Projects/app/precious.txt"
+        victim.write_text("unrelated work\n")
+        (worktree / ".factory-input").mkdir()
+        (worktree / ".factory-input" / ".factory-owner.json").symlink_to(victim)
+        code, result = self.run_main("notes", str(worktree))
+        self.assertEqual(code, 1)
+        self.assertIn("is a link", result["kept"])
+        self.assertEqual(victim.read_text(), "unrelated work\n")
 
     def test_scratch_no_one_closed_out_is_archived_by_the_sweep(self):
         scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-2", "scratch", "fix")
