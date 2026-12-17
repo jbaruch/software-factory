@@ -66,8 +66,10 @@ class BudgetsTest(unittest.TestCase):
         self.path.write_bytes(b'{"schema_version": 1, "currency": "\xff"}')
         with self.assertRaisesRegex(budgets.BudgetError, "Save .* as UTF-8 text"):
             budgets.load(self.path)
+        # A zone directory such as "America" raises IsADirectoryError where tzdata is installed.
         self.write({**VALID, **provider(monthly=1, timezone="America")})
-        with self.assertRaisesRegex(budgets.BudgetError, "timezone as an IANA zone"):
+        with patch.object(budgets, "ZoneInfo", side_effect=IsADirectoryError(21, "Is a directory")), \
+             self.assertRaisesRegex(budgets.BudgetError, "timezone as an IANA zone"):
             budgets.load(self.path)
 
     def test_the_command_line_validates_for_other_readers(self):
