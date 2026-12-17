@@ -376,24 +376,42 @@ class CloseoutTest(unittest.TestCase):
         code, result = self.run_main("notes", str(self.home / ".worktrees"))
         self.assertEqual(code, 1)
 
-    def test_scratch_is_removed_without_a_backup(self):
+    def test_a_settled_workers_scratch_is_removed_without_a_backup(self):
         scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-1", "scratch", "fix")
         (scratch / "clone").mkdir()
         (scratch / "clone" / "big.bin").write_bytes(b"x" * 1000)
+        exit_file = self.home / ".worktrees" / "feature" / ".factory-input" / "fix-1.exit"
+        exit_file.parent.mkdir(parents=True)
+        exit_file.write_text("0\n")
         self.age(scratch)
         report = closeout.sweep(NOW)
         self.assertEqual(report["retired"], [{"path": str(scratch), "archive": None}])
         self.assertFalse(scratch.exists())
         self.assertFalse(closeout.BACKUPS.exists() and any(closeout.BACKUPS.rglob("*.tar.gz")))
 
-    def test_two_sweeps_expiring_the_same_day_both_finish(self):
+    def test_scratch_without_a_proven_exit_is_archived_before_removal(self):
+        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-2", "scratch", "fix")
+        (scratch / "intermediate.txt").write_text("work in progress\n")
+        self.age(scratch)
+        report = closeout.sweep(NOW)
+        archive = report["retired"][0]["archive"]
+        self.assertTrue(archive and Path(archive).exists())
+        self.assertFalse(scratch.exists())
+
+    def test_an_expired_day_another_sweep_removed_still_counts(self):
         stale = closeout.BACKUPS / "2026-11-15"
         stale.mkdir(parents=True)
-        with patch.object(closeout.shutil, "rmtree", wraps=closeout.shutil.rmtree) as rmtree:
-            closeout.expire_backups(NOW)
-            closeout.expire_backups(NOW)
-        self.assertFalse(stale.exists())
-        self.assertTrue(all(call.kwargs.get("ignore_errors") for call in rmtree.call_args_list))
+        with patch.object(closeout.shutil, "rmtree", side_effect=FileNotFoundError(2, "gone")):
+            self.assertEqual(closeout.expire_backups(NOW), ([str(stale)], []))
+
+    def test_an_expired_day_that_will_not_delete_is_reported_not_claimed(self):
+        stale = closeout.BACKUPS / "2026-11-15"
+        stale.mkdir(parents=True)
+        with patch.object(closeout.shutil, "rmtree", side_effect=PermissionError(13, "Permission denied")):
+            report = closeout.sweep(NOW)
+        self.assertEqual(report["expired_backups"], [])
+        self.assertEqual(report["kept"], [f"{stale}: expired backup not deleted (Permission denied); check its "
+                                          "permissions"])
 
     def test_an_unreadable_manifest_is_reported_not_skipped(self):
         archive = Path(self.run_main("task", str(self.reader()))[1]["archive"])

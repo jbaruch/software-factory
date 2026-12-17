@@ -409,6 +409,13 @@ def notes(worktree: Path):
     return mark(worktree / INPUT, "worker-input", worktree.name)
 
 
+def settled(scratch: Path):
+    """True when the worker that owns a scratch directory wrote its exit file. dispatch.py names scratch
+    <checkout name>/<attempt>, and the checkout is a worktree or a reader directory."""
+    name, attempt = scratch.parent.name, scratch.name
+    return any((root / name / INPUT / f"{attempt}.exit").is_file() for root in (WORKTREES, READERS))
+
+
 def retire_task(directory: Path, adopt=False):
     directory = Path(os.path.abspath(directory))
     allowed(directory)
@@ -469,19 +476,26 @@ def unmarked():
 
 
 def expire_backups(now):
-    expired = []
+    """Delete backup days past RETENTION_DAYS. Return (expired, failures); a failure names the day and the cause."""
+    expired, failures = [], []
     cutoff = (now - timedelta(days=RETENTION_DAYS)).strftime("%Y-%m-%d")
     for day in sorted(BACKUPS.glob("????-??-??")) if BACKUPS.is_dir() else []:
         if day.name < cutoff:
-            # Two sweeps started together may both expire the same day; the second finds it gone.
-            shutil.rmtree(day, ignore_errors=True)
+            try:
+                shutil.rmtree(day)
+            except FileNotFoundError:
+                pass  # Another sweep started at the same time removed it first.
+            except OSError as exc:
+                failures.append(f"{day}: expired backup not deleted ({exc.strerror or exc}); check its permissions")
+                continue
             expired.append(str(day))
-    return expired
+    return expired, failures
 
 
 def sweep(now=None):
     now = now or datetime.now(timezone.utc)
-    report = {"retired": [], "kept": [], "unmarked": unmarked(), "expired_backups": expire_backups(now)}
+    expired, failures = expire_backups(now)
+    report = {"retired": [], "kept": failures, "unmarked": unmarked(), "expired_backups": expired}
     for path, kind in candidates():
         try:
             # A worker may still be writing its log, survivors and exit files; landing says nothing about that.
@@ -492,8 +506,11 @@ def sweep(now=None):
                 verdict, why = landed(path)
                 if verdict is not True:
                     raise Kept(f"{path}: {'landing unconfirmed' if verdict is None else 'not landed'}: {why}")
-            if kind == "scratch":
+            if kind == "scratch" and settled(path):
                 archived = retire([], f"scratch of {path.name}", [path])
+            elif kind == "scratch":
+                # No exit file proves the worker finished, so keep its scratch recoverable.
+                archived = retire([path], f"scratch of {path.name}, its worker's exit unproven")
             else:
                 archived = retire_task(path)
             report["retired"].append({"path": str(path), "archive": str(archived) if archived else None})
