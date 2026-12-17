@@ -456,9 +456,11 @@ class DispatchTest(unittest.TestCase):
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_a_worker_whose_rules_cannot_be_installed_is_refused_before_jev(self, rex, opener):
-        with patch.object(dispatch, "ensure_rules", side_effect=dispatch.RulesUnavailable("acr install exited 1")):
-            result, = dispatch.dispatch(batch(), "test-session")
-        self.assertEqual((result["status"], result["reason"]), ("invalid_input", "acr install exited 1"))
+        with patch.object(dispatch, "ensure_rules",
+                          side_effect=dispatch.RulesUnavailable("acr install exited 1")) as installer:
+            results = list(dispatch.dispatch(batch(2), "test-session"))
+        self.assertEqual([(r["status"], r["reason"]) for r in results], [("invalid_input", "acr install exited 1")] * 2)
+        installer.assert_called_once()
         opener.assert_not_called()
         rex.assert_not_called()
 

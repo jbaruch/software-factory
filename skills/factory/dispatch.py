@@ -562,7 +562,7 @@ def dispatch(batch, session, jev_client=None, history=None):
         except SelectorUnavailable as exc:
             problem = str(exc)
     assigned: Counter[str] = Counter()
-    rules_by_checkout: dict[str, list[str]] = {}
+    rules_by_checkout: dict[str, list[str] | RulesUnavailable] = {}
     rex_env = {name: value for name, value in os.environ.items() if name != "TYPESAFE_API_KEY"}
     for worker in workers:
         name = worker["id"]
@@ -570,13 +570,15 @@ def dispatch(batch, session, jev_client=None, history=None):
             yield {"id": name, "status": "invalid_input", "reason": error}
             continue
         # Before Jev: a worker that cannot get its repository's rules is not launched, so it spends no Jev call.
-        # Each checkout's installers run once per batch.
-        try:
-            if worker["cwd"] not in rules_by_checkout:
+        # Each checkout's installers run once per batch; a failure refuses every worker in that checkout.
+        if worker["cwd"] not in rules_by_checkout:
+            try:
                 rules_by_checkout[worker["cwd"]] = ensure_rules(worker["cwd"])
-            rules = rules_by_checkout[worker["cwd"]]
-        except RulesUnavailable as exc:
-            yield {"id": name, "status": "invalid_input", "reason": str(exc)}
+            except RulesUnavailable as exc:
+                rules_by_checkout[worker["cwd"]] = exc
+        rules = rules_by_checkout[worker["cwd"]]
+        if isinstance(rules, RulesUnavailable):
+            yield {"id": name, "status": "invalid_input", "reason": str(rules)}
             continue
         matching = [route for route in worker["routes"] if routes[route]["access"] == worker["access"]]
         if worker.get("public"):
