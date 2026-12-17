@@ -58,7 +58,8 @@ def amount(value):
 def zone(name):
     try:
         ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError, TypeError):
+    except (ZoneInfoNotFoundError, ValueError, TypeError, OSError):
+        # A zone directory such as "America" is not a zone; reading it raises an OSError.
         return False
     return True
 
@@ -113,13 +114,15 @@ def validate(data):
 def load(path=PATH):
     """The validated budgets, or {} when the file does not exist."""
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        raw = Path(path).read_bytes()
     except FileNotFoundError:
         return {}
     except OSError as exc:
         raise BudgetError(f"Make {path} readable ({exc.strerror})") from None
     try:
-        data = json.loads(text)
+        data = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise BudgetError(f"Save {path} as UTF-8 text") from None
     except ValueError as exc:
         raise BudgetError(f"Repair the JSON in {path}: {exc}") from None
     return validate(data)

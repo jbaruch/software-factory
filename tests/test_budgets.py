@@ -63,6 +63,12 @@ class BudgetsTest(unittest.TestCase):
         self.write("{not json")
         with self.assertRaisesRegex(budgets.BudgetError, "Repair the JSON"):
             budgets.load(self.path)
+        self.path.write_bytes(b'{"schema_version": 1, "currency": "\xff"}')
+        with self.assertRaisesRegex(budgets.BudgetError, "Save .* as UTF-8 text"):
+            budgets.load(self.path)
+        self.write({**VALID, **provider(monthly=1, timezone="America")})
+        with self.assertRaisesRegex(budgets.BudgetError, "timezone as an IANA zone"):
+            budgets.load(self.path)
 
     def test_the_command_line_validates_for_other_readers(self):
         self.write(VALID)
