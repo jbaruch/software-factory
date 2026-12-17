@@ -38,6 +38,8 @@ appends to the worktree repository's shared info/exclude, nor anything under iCl
 ~/Library/CloudStorage or ~/Library/Mobile Documents. A target holding a file whose name looks like a credential is
 neither archived nor removed: only names are read, and the target is reported for the operator's review. So is a
 nested clone with uncommitted work or commits its origin lacks, and a worktree whose landing is not confirmed.
+Worker scratch is the exception: it is a worker's TMPDIR, deleted without a backup or these checks, by reap.py as
+the worker exits and by the sweep for any it missed (operator decision, 2026-12-17).
 """
 
 from argparse import ArgumentParser
@@ -236,6 +238,9 @@ def retire(sources, reason, disposable=()):
     archive path, or None when there was nothing to archive."""
     for source in [*sources, *disposable]:
         allowed(source.parent if source.is_symlink() else source)
+    # Scratch is deleted without the review exceptions (operator decision, 2026-12-17): its credential-named files
+    # and clones are a worker's temporary copies, so only real evidence is checked.
+    for source in sources:
         check(source)
     target = archive(sources, reason) if sources else None
     # Disposable paths go first: if one will not delete, the archived sources, such as a worker's exit file, are
@@ -535,9 +540,8 @@ def sweep(now=None):
                 verdict, why = landed(path)
                 if verdict is not True:
                     raise Kept(f"{path}: {'landing unconfirmed' if verdict is None else 'not landed'}: {why}")
-            # Scratch the foreman never closed out may hold an interrupted worker's only partial work, so the
-            # sweep archives it; only `closeout.py worker`, run after the result is saved, deletes it unarchived.
-            archived = retire([path], f"unclosed scratch of {path.name}") if kind == "scratch" else retire_task(path)
+            # reap.py deletes each attempt's scratch as its worker exits; this removes what that missed.
+            archived = retire([], f"scratch of {path.name}", [path]) if kind == "scratch" else retire_task(path)
             report["retired"].append({"path": str(path), "archive": str(archived) if archived else None})
         except Kept as exc:
             report["kept"].append(str(exc))

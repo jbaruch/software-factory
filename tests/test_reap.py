@@ -66,6 +66,7 @@ class ReapTest(unittest.TestCase):
 
     def test_usage_error_needs_every_argument(self):
         self.assertEqual(reap.main(["reap.py", "1", "marker"]), 2)
+        self.assertEqual(reap.main(["reap.py", "1", "marker", "s", "g", "e"]), 2)
 
     def watch(self, folder, marker, wrapper, staged=None):
         """Run the watcher as the launcher does and wait for it to publish the exit file."""
@@ -73,7 +74,8 @@ class ReapTest(unittest.TestCase):
         if staged is not None:
             Path(f"{exit_file}.staged").write_text(staged)
         watcher = subprocess.Popen([sys.executable, "-I", str(Path(reap.__file__)), str(wrapper.pid), marker,
-                                    str(folder / "survivors"), str(folder / "w.pgid"), str(exit_file)])
+                                    str(folder / "survivors"), str(folder / "w.pgid"), str(exit_file),
+                                    str(folder / "scratch")])
         self.addCleanup(watcher.kill)
         wrapper.wait()
         self.assertEqual(watcher.wait(timeout=30), 0)
@@ -186,9 +188,38 @@ class ReapTest(unittest.TestCase):
     def test_watcher_publishes_the_staged_status_after_reaping(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         wrapper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.5)"])
+        scratch = folder / "scratch"
+        (scratch / "clone").mkdir(parents=True)
+        (scratch / ".factory-owner.json").write_text(json.dumps({"kind": "scratch"}))
+        (scratch / "clone" / ".npmrc").write_text("registry=https://example.invalid\n")
         self.assertEqual(self.watch(folder, "clean-1-1-cccc", wrapper, staged="3\n"), "3\n")
+        self.assertFalse(scratch.exists())
         self.assertFalse(Path(f"{folder / 'w.exit'}.staged").exists())
         self.assertEqual(json.loads((folder / "survivors").read_text()), {"cleanup": "ran", "processes": []})
+
+
+class DropScratchTest(unittest.TestCase):
+    def test_only_a_real_marked_scratch_directory_is_deleted(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        unmarked = root / "unmarked"
+        unmarked.mkdir()
+        (unmarked / "work.txt").write_text("keep\n")
+        reap.drop_scratch(str(unmarked))
+        self.assertTrue((unmarked / "work.txt").exists())
+        other = root / "other-kind"
+        other.mkdir()
+        (other / ".factory-owner.json").write_text(json.dumps({"kind": "reader"}))
+        reap.drop_scratch(str(other))
+        self.assertTrue(other.exists())
+        target = root / "target"
+        target.mkdir()
+        (target / ".factory-owner.json").write_text(json.dumps({"kind": "scratch"}))
+        link = root / "link"
+        link.symlink_to(target)
+        reap.drop_scratch(str(link))
+        self.assertTrue(target.exists())
+        reap.drop_scratch(str(target))
+        self.assertFalse(target.exists())
 
 
 if __name__ == "__main__":

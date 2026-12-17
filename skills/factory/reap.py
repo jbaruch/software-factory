@@ -1,6 +1,6 @@
 """Stop every process a finished Factory worker left behind, and record what was stopped.
 
-argv: <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file>. The worker's launcher starts this
+argv: <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file> <scratch-dir>. The worker's launcher starts this
 watcher first. It leaves the launcher's terminal session at once, so closing the worker's window cannot stop
 it, then waits for the launcher to exit for any reason. It then finds this user's processes that belong to the
 worker:
@@ -9,7 +9,9 @@ those whose environment holds FACTORY_WORKER=<marker>, those still in the worker
 /bin binaries, so the group catches those. Sends SIGTERM, waits, then SIGKILLs any still running. Writes the survivors file as
 one JSON object: {"cleanup": "ran" | "failed", "processes": [{"pid", "age", "stopped_by", "command"}],
 "error"?}, where stopped_by is TERM, KILL, or ALIVE for a process that outlived SIGKILL, and an empty
-processes list means nothing was left. Last, it writes the exit file: the status the launcher staged
+processes list means nothing was left. Then it deletes the attempt's scratch directory, the worker's TMPDIR, without
+a backup (operator decision, 2026-12-17): only a real directory carrying Factory's scratch marker, and a deletion that
+fails is left for closeout's sweep. Last, it writes the exit file: the status the launcher staged
 in <exit-file>.staged, or 129 when the launcher died first, as when the window was closed. Exits 0 once every
 survivor is gone, 1 if one outlived SIGKILL, 2 on a usage error. Matches only the exact marker and group,
 never a name or pattern.
@@ -19,6 +21,7 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -158,8 +161,21 @@ def publish(path, text):
     os.replace(staging, path)
 
 
-def settle(marker, survivors_file, pgid_file, exit_file):
-    """Stop what the worker left, then publish its exit status even if stopping failed."""
+def drop_scratch(scratch):
+    """Delete the attempt's scratch directory if it is a real directory marked as Factory scratch."""
+    path = Path(scratch)
+    try:
+        marker = json.loads((path / ".factory-owner.json").read_text())
+    except (OSError, ValueError):
+        return
+    if path.is_symlink() or not path.is_dir() or not isinstance(marker, dict) or marker.get("kind") != "scratch":
+        return
+    with suppress(OSError):
+        shutil.rmtree(path)
+
+
+def settle(marker, survivors_file, pgid_file, exit_file, scratch=""):
+    """Stop what the worker left, drop its scratch, then publish its exit status even if either failed."""
     code = 1
     try:
         code = reap(marker, survivors_file, pgid_file)
@@ -168,6 +184,8 @@ def settle(marker, survivors_file, pgid_file, exit_file):
             publish(survivors_file, json.dumps({"cleanup": "failed", "processes": [],
                                                 "error": f"{type(failure).__name__}: {failure}"}) + "\n")
     finally:
+        if scratch:
+            drop_scratch(scratch)
         staged = Path(f"{exit_file}.staged")
         try:
             status = staged.read_text()
@@ -185,19 +203,20 @@ def settle(marker, survivors_file, pgid_file, exit_file):
     return code
 
 
-def watch(wrapper, marker, survivors_file, pgid_file, exit_file):
+def watch(wrapper, marker, survivors_file, pgid_file, exit_file, scratch=""):
     """Detach from the window, tell the launcher it is safe to start, then settle once the launcher exits."""
     os.setsid()
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     Path(f"{exit_file}.watching").touch()
     while alive(wrapper):
         time.sleep(0.2)
-    return settle(marker, survivors_file, pgid_file, exit_file)
+    return settle(marker, survivors_file, pgid_file, exit_file, scratch)
 
 
 def main(argv):
-    if len(argv) != 6 or not argv[1].isdigit() or not argv[2]:
-        print("usage: reap.py <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file>", file=sys.stderr)
+    if len(argv) != 7 or not argv[1].isdigit() or not argv[2]:
+        print("usage: reap.py <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file> <scratch-dir>",
+              file=sys.stderr)
         return 2
     return watch(int(argv[1]), *argv[2:])
 

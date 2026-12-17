@@ -449,13 +449,19 @@ class CloseoutTest(unittest.TestCase):
         self.assertIn("is a link", result["kept"])
         self.assertEqual(victim.read_text(), "unrelated work\n")
 
-    def test_scratch_no_one_closed_out_is_archived_by_the_sweep(self):
+    def test_idle_scratch_reap_missed_is_deleted_without_backup_or_review_exceptions(self):
         scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-2", "scratch", "fix")
-        (scratch / "intermediate.txt").write_text("work in progress\n")
+        (scratch / "check").mkdir()
+        (scratch / "check" / ".npmrc").write_text("registry=https://example.invalid\n")
+        origin = self.home / "origin"
+        origin.mkdir()
+        git("init", "-q", cwd=origin)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=origin)
+        git("clone", "-q", str(origin), str(scratch / "clone"), cwd=self.home)
+        (scratch / "clone" / "edit.txt").write_text("uncommitted\n")
         self.age(scratch)
         report = closeout.sweep(NOW)
-        archive = report["retired"][0]["archive"]
-        self.assertTrue(archive and Path(archive).exists())
+        self.assertEqual(report["retired"], [{"path": str(scratch), "archive": None}])
         self.assertFalse(scratch.exists())
 
     def test_a_concurrent_sweep_finishing_the_day_still_counts_and_a_half_done_day_does_not(self):
