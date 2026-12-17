@@ -143,8 +143,8 @@ class ReviewersTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     def test_blocked_commits_decide_whether_to_fix_verify_or_redesign(self):
         self.network.return_value = answers()
-        for blocked, rounds, step in (([], 0, "fix"), (["c1"], 1, "verify"), (["c1", "c1", "c2"], 2, "redesign"),
-                                      (["c1", "c2", "c3"], 3, "redesign")):
+        for blocked, rounds, step in (([], 0, "fix"), (["c1"], 1, "fix"), (["c1", "c1", "c2"], 2, "verify"),
+                                      (["c1", "c2", "c3"], 3, "redesign"), (["c1", "c2", "c3", "c4"], 4, "redesign")):
             with self.subTest(blocked=blocked), patch.object(sys.modules[__name__], "BLOCKED", blocked):
                 result = self.plan()
                 self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
