@@ -75,6 +75,14 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - Treat an exit, including `0`, as a result to collect, not acceptance.
 - Verify the expected result with repository checks.
 - When a writer's PR is ready for review, submit `{"review": {"repo": "<owner/name>", "pr": <number>}}` to the selector the same way as workers. Launch one reviewer for each role in `required` on the returned `head`; you may add reviewers, never drop one. Ask again after a push that changes the diff. When the answer has `split`, the PR is too large to review as one change: launch no reviewer, send it back to its writer to split into PRs that each ship one change, and review those.
+- The review answer's `blocked_rounds` counts the PR's commits a review already blocked, and `next` says what to do if the review of `head` blocks too:
+  - `fix`: the writer fixes it.
+  - `verify`: before another fix, launch `verifier` on `head`. Its brief holds only the original requirement and the PR's stated problem, never a review. If it disagrees with the blocking review, that is a disagreement.
+  - `redesign`: no further fix. Launch `architecture` with the original goal and the blocking findings to diagnose why the PR is not converging, overengineering first, and return a simpler plan or a supported reason the goal cannot be met. A writer implements the plan.
+  - `judge`: a redesign was blocked too. Launch `judge` with the original goal, every redesign and the blocking findings. It orders another redesign, justifying why it will converge, or brings in the operator.
+- Send every disagreement to `judge` with the requirement and both positions: a writer disputing a finding, a verifier against a review, or an architect who finds the goal cannot be met. The judge does not investigate: it rules on the brief's evidence or rules not enough data with the questions to answer. Then launch `investigator` with those questions, and a new `judge` with the evidence it returns. Allow two investigator rounds per disagreement; the third judge's brief says no investigation remains, so it rules or brings the operator the open question, both positions and all the evidence. A ruling that a finding is unsupported goes on the PR with its evidence for the reviewer's next review; it never overrides a review gate. Only a judge brings a decision to the operator.
+- When you ask the operator to decide, give the options, the deadline, an estimate of their time, and which work proceeds without the answer.
+- After compaction or a foreman handover, check each open decision against its source and the current commit before acting on it.
 - Count a writer result done only after every required reviewer, launched through the selector, reports on its exact commit.
 - A diff-only PR bot is not independent review.
 
