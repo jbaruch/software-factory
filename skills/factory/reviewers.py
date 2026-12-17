@@ -9,8 +9,10 @@ reviewed at all: it goes back to its writer to be split.
 
 The foreman submits `{"review": {"repo": "owner/name", "pr": 123}}` to dispatch.py, which owns the Jev client and
 the TypeSafe credential. Output, one JSON object: `{"repo", "pr", "head", "battery", "required", "always", "roles":
-{role: {"question", "answer", "p_no", "floor", "required"}}, "reason"?, "split"?}`. `head` is the commit every piece
-of evidence was read at: the diff is read by commit, never as the PR's moving tip. Ask again after a push.
+{role: {"question", "answer", "p_no", "floor", "required"}}, "blocked_rounds", "next", "reason"?, "split"?}`. `head`
+is the commit every piece of evidence was read at: the diff is read by commit, never as the PR's moving tip. Ask
+again after a push. `blocked_rounds` counts the PR's commits that a review blocked with CHANGES_REQUESTED, and `next`
+says what follows a block: `fix`, `verify` (a blind verifier first) or `redesign` (no further fix; architecture).
 
 Review calls are not recorded: a PR's title, description, paths and diff come from its author and can carry a
 committed credential. A change to a battery question is replayed on recent merged PRs read again from GitHub at their
@@ -71,6 +73,13 @@ class TooLarge(Exception):
         self.commit = commit
 
 
+# Operator decisions, 2026-12-17, restoring #66, which the 2026-12-02 runtime rewrite dropped: a PR blocked on
+# VERIFY_AT commits gets a blind verifier before another fix, and one blocked on REDESIGN_AT or more gets no further
+# fix: architecture diagnoses why it is not converging, overengineering first. Three was the old cap on fix rounds.
+VERIFY_AT = 2
+REDESIGN_AT = 3
+
+
 def gh(*args, diff=False):
     try:
         return subprocess.run(["gh", *args], capture_output=True, text=True, check=True, timeout=120).stdout
@@ -99,6 +108,15 @@ def pull_request(repo, number):
                           for item in view["files"]],
         "diff": diff,
     }, view["headRefOid"]
+
+
+def escalation(repo, number):
+    """Count the PR's commits a review blocked, across every page of its reviews, and name the step after a block."""
+    blocked = gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews", "--jq",
+                 '.[] | select(.state == "CHANGES_REQUESTED") | .commit_id')
+    rounds = len(set(blocked.split()))
+    step = "redesign" if rounds >= REDESIGN_AT else "verify" if rounds == VERIFY_AT else "fix"
+    return {"blocked_rounds": rounds, "next": step}
 
 
 def head(repo, number):
@@ -149,7 +167,8 @@ def plan(request, client, choose_battery):
                 "battery": REVIEW_BATTERY, "required": [], "split": True, "reason": SPLIT}
     required = [*ALWAYS_REVIEW, *(role for role, item in roles.items() if item["required"])]
     result = {"repo": request["repo"], "pr": request["pr"], "head": commit, "battery": REVIEW_BATTERY,
-              "required": required, "always": list(ALWAYS_REVIEW), "roles": roles}
+              "required": required, "always": list(ALWAYS_REVIEW), "roles": roles,
+              **escalation(request["repo"], request["pr"])}
     if reason:
         result["reason"] = reason
     return result
@@ -160,4 +179,5 @@ def outage(request, reason):
     validate(request)
     roles, why = everyone(f"{reason}; every reviewer is required.")
     return {**request, "head": head(request["repo"], request["pr"]), "battery": REVIEW_BATTERY,
-            "required": [*ALWAYS_REVIEW, *roles], "always": list(ALWAYS_REVIEW), "roles": roles, "reason": why}
+            "required": [*ALWAYS_REVIEW, *roles], "always": list(ALWAYS_REVIEW), "roles": roles,
+            **escalation(request["repo"], request["pr"]), "reason": why}
