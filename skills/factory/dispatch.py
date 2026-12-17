@@ -562,6 +562,7 @@ def dispatch(batch, session, jev_client=None, history=None):
         except SelectorUnavailable as exc:
             problem = str(exc)
     assigned: Counter[str] = Counter()
+    rules_by_checkout: dict[str, list[str]] = {}
     rex_env = {name: value for name, value in os.environ.items() if name != "TYPESAFE_API_KEY"}
     for worker in workers:
         name = worker["id"]
@@ -569,8 +570,11 @@ def dispatch(batch, session, jev_client=None, history=None):
             yield {"id": name, "status": "invalid_input", "reason": error}
             continue
         # Before Jev: a worker that cannot get its repository's rules is not launched, so it spends no Jev call.
+        # Each checkout's installers run once per batch.
         try:
-            rules = ensure_rules(worker["cwd"])
+            if worker["cwd"] not in rules_by_checkout:
+                rules_by_checkout[worker["cwd"]] = ensure_rules(worker["cwd"])
+            rules = rules_by_checkout[worker["cwd"]]
         except RulesUnavailable as exc:
             yield {"id": name, "status": "invalid_input", "reason": str(exc)}
             continue
