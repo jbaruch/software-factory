@@ -35,10 +35,99 @@ ROLE_BRIEFS = {
         "Assess the named trust boundary, authorization, privacy or sensitive data flow on the exact candidate. "
         "Return supported findings with conditions and consequences. Keep the brief's authorization boundary."
     ),
+    "simplicity": (
+        "Review the exact revision for KISS and YAGNI. Name machinery without a current caller or observed failure, "
+        "abstractions with one caller, options, flags, fallbacks or settings nobody needs, and the smaller design "
+        "that meets the same requirement. Cite the code for each finding. A PR too large to review in one pass is a "
+        "finding: name the independent changes it should be split into. "
+        "Weigh every safeguard against the failure it prevents: how likely it is in this system's real use, and "
+        "what it costs when it happens. A guard against a failure no normal workflow reaches, or one that is cheap "
+        "to notice and recover from, is a finding even when the failure is possible in theory. Examples: locking "
+        "against a race between two cleanups that never run at once, retries and fallbacks for a local call that "
+        "does not fail, validation of input only the same program writes. Name the scenario, why it is improbable "
+        "or harmless, and what to delete. Keep guards for observed failures, data loss, security and money. "
+        "Check test value too, as jbaruch/agentic-context-registry #407 and #408 did: for every test the change adds "
+        "or touches, ask which bug would get through if the test were deleted that no other test catches. A test "
+        "with no such bug is a finding: it repeats a check another test or a production entry point already makes, "
+        "or it only tests its own fixture. Name the surviving coverage for each, in a table of test, covering check "
+        "and verdict. Also flag test cost out of proportion to the bug it catches, such as an expensive fixture "
+        "rebuilt per test, a whole-module build or a huge archive to reach one branch. Do not implement fixes."
+    ),
+    "ux": (
+        "Review what people see and do in the exact revision: pages, CLI output, messages, notifications and prompts. "
+        "Check each state the change touches, including empty, error and loading. Name confusing or broken "
+        "interactions with their evidence. Do not implement fixes."
+    ),
     "cost": (
         "Assess the recurring operating cost the named change adds or removes when the shipped software runs: "
         "compute, storage, transfer, paid APIs and model calls, licenses and managed services. Price it from current "
         "published rates or billing data at the stated load, name each source, and mark estimates. Identify unbounded "
         "or use-scaled spend and the smallest bounded remedy. Do not count the cost of building it."
     ),
+}
+
+
+# The review battery: which specialists review a pull request (operator decision, 2026-12-16). The ALWAYS roles review
+# every PR without a question. Every other review role has one yes/no Jev question, asked for every PR from this
+# fixed list, never written per PR. reviewers.py asks them and owns the cutoffs. Change a question's text only with a
+# new question ID and a replay; add a role with its own question.
+REVIEW_BATTERY = "review-battery-v4"
+ALWAYS_REVIEW = ("code-review", "simplicity")
+NOT_SURE = ("The evidence cannot tell yes from no. Signals: a terse or missing description over a diff whose effect "
+            "depends on code it does not show; behavior that hinges on configuration or callers outside the diff; "
+            "a generated or vendored diff too uniform to read. Examples: 'misc fixes' over a large refactor; a "
+            "dependency bump without its changelog; a changed configuration value with nothing showing what reads "
+            "it. Excludes any change that this question's yes or no criterion already decides, however short the "
+            "description. The reviewer is included.")
+# question ID -> (role, the question, the criteria of its yes, no and not_sure answers).
+REVIEW_QUESTIONS = {
+    "review-security-v4": ("security", "Does this pull request need a security reviewer?", {
+        "yes": "It touches a trust boundary: authentication, authorization, secrets or credentials, input from "
+               "untrusted sources such as web pages, email, chat or another process, sandboxing or permissions, "
+               "network exposure, personal data, or which dependencies and code are trusted. Examples: an IPC "
+               "handler that parses agent output, a token store, a new webhook, a session that reads the web.",
+        "no": "It moves no trust boundary. Examples: a documentation-only change, a refactor inside trusted code, a "
+              "test-only change.",
+        "not_sure": NOT_SURE,
+    }),
+    "review-cost-v4": ("cost", "Does this pull request need a cost reviewer?", {
+        "yes": "It can change what the shipped software spends when it runs, in money or subscription quota: model "
+               "or paid API calls, how often code runs (new or changed schedules, polling, wake-ups), the same "
+               "metered call repeated per item or per pass, retries, fan-out over many items, or storage and "
+               "transfer that grow with use. Examples: a job that wakes a model every 30 minutes, fetching the same "
+               "post on every pass, widening a loop over inboxes.",
+        "no": "It cannot change runtime spend. Examples: build, CI, test-only or documentation-only changes.",
+        "not_sure": NOT_SURE,
+    }),
+    "review-qa-v4": ("qa", "Does this pull request need a QA reviewer to verify behavior against its acceptance "
+                           "criteria?", {
+        "yes": "It changes behavior users or other systems observe. Examples: a new feature, changed output, a "
+               "migration, a bug fix that should be reproduced.",
+        "no": "It changes no observable behavior, or the existing tests fully pin it. Examples: a documentation-only "
+              "change, a dependency or configuration bump, a refactor covered by tests.",
+        "not_sure": NOT_SURE,
+    }),
+    "review-architecture-v4": ("architecture", "Does this pull request need an architecture reviewer?", {
+        "yes": "It adds a component or service, moves a boundary between modules, adds persistent state or a stored "
+               "format, adds a dependency, changes how processes or concurrency work, or changes an interface other "
+               "code relies on.",
+        "no": "It edits within one module and keeps its interface. Examples: a bug fix inside a function, a wording "
+              "change, a test-only change.",
+        "not_sure": NOT_SURE,
+    }),
+    "review-documentation-v4": ("documentation", "Does this pull request need a documentation reviewer?", {
+        "yes": "It edits instruction text people or agents read (README, skills, rules, references, help text, "
+               "prompts), or changes a command, option, interface or behavior that existing documentation "
+               "describes.",
+        "no": "It changes internal code no documentation describes, or only tests.",
+        "not_sure": NOT_SURE,
+    }),
+    "review-ux-v4": ("ux", "Does this pull request need a user-experience reviewer?", {
+        "yes": "It changes an interface a person uses directly: web pages and components, CLI output and prompts a "
+               "person reads and answers, or notifications and messages sent to people. Examples: a new settings "
+               "page, a changed error message in a command, a reminder's wording or timing.",
+        "no": "Nothing a person sees directly changes. Examples: agent prompts and model instructions, logs, "
+              "messages between programs, backend logic, tests, documentation.",
+        "not_sure": NOT_SURE,
+    }),
 }

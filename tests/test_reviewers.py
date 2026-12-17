@@ -1,0 +1,154 @@
+from io import StringIO
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import jev_fixture  # noqa: E402
+from jev_fixture import ok  # noqa: E402
+
+with patch.object(sys, "dont_write_bytecode", True):
+    from skills.factory import dispatch, reviewers
+    from skills.factory.specialists import ALWAYS_REVIEW, REVIEW_QUESTIONS, ROLE_BRIEFS
+
+REAL_GH = reviewers.gh
+REQUEST = {"repo": "jbaruch/nanoclaw-admin", "pr": 1490}
+VIEW = {"title": "fix(social): stop paying for repeated X reads", "body": "Cache each post once per day.",
+        "baseRefOid": "base000", "headRefOid": "abc123",
+        "files": [{"path": "src/social/x.ts", "additions": 40, "deletions": 12}]}
+DIFF = "diff --git a/src/social/x.ts b/src/social/x.ts\n+const cached = cache.get(postId)\n"
+EVERYONE = [*ALWAYS_REVIEW, *(role for role, _, _ in REVIEW_QUESTIONS.values())]
+
+
+def github(*args, diff=False):
+    """Stand-in for gh: the PR view as JSON, or the diff between its base and head commits."""
+    return DIFF if diff else json.dumps(VIEW)
+
+
+def answers(**picks):
+    """Jev's recorded answers: every battery question answered a confident no, except the given (choice, p) pairs."""
+    by_role = {role: question for question, (role, _, _) in REVIEW_QUESTIONS.items()}
+    body = {question: {"type": "choice", "choice": "no", "confidence": 0.9,
+                       "probabilities": {"yes": 0.05, "no": 0.9, "not_sure": 0.05}}
+            for question in REVIEW_QUESTIONS}
+    for role, (choice, p) in picks.items():
+        rest = (1 - p) / 2
+        body[by_role[role]] = {"type": "choice", "choice": choice, "confidence": 0.9,
+                               "probabilities": {option: p if option == choice else rest
+                                                 for option in ("yes", "no", "not_sure")}}
+    return ok(json.dumps({"model": dispatch.JEV_MODEL, "answers": body}).encode())
+
+
+def run_gh(responder):
+    """Run the real gh wrapper over a stand-in subprocess: `responder(*args)` returns stdout or raises."""
+    return patch.object(reviewers.subprocess, "run", side_effect=lambda argv, **_: (
+        reviewers.subprocess.CompletedProcess(argv, 0, responder(*argv[1:]), "")))
+
+
+class ReviewersTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(reviewers, "gh", side_effect=github))
+        self.enterContext(patch.object(dispatch, "CASES_DIR", Path(self.enterContext(TemporaryDirectory()))))
+        self.network = self.enterContext(patch.object(jev_fixture, "NETWORK"))
+
+    def plan(self):
+        return reviewers.plan(REQUEST, jev_fixture.CLIENT, dispatch.choose_battery)
+
+    def test_every_battery_role_has_a_reviewer_brief_a_floor_and_an_unsure_answer(self):
+        for question, (role, _, criteria) in REVIEW_QUESTIONS.items():
+            with self.subTest(role=role):
+                self.assertIn(role, ROLE_BRIEFS)
+                self.assertIn(question, reviewers.NO_FLOORS)
+                self.assertEqual(set(criteria), {"yes", "no", "not_sure"})
+        self.assertTrue(set(ALWAYS_REVIEW) <= set(ROLE_BRIEFS))
+
+    def test_simplicity_reviews_test_value_and_improbable_safeguards(self):
+        self.assertIn("which bug would get through if the test were deleted", ROLE_BRIEFS["simplicity"])
+        self.assertIn("Weigh every safeguard against the failure it prevents", ROLE_BRIEFS["simplicity"])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_only_a_confident_no_drops_a_role(self):
+        self.network.return_value = answers(cost=("yes", 0.8), security=("not_sure", 0.6), qa=("no", 0.49))
+        result = self.plan()
+        self.assertEqual(result["required"], ["code-review", "simplicity", "security", "cost", "qa"])
+        self.assertEqual(result["roles"]["qa"], {"question": "review-qa-v4", "answer": "no", "p_no": 0.49,
+                                                 "floor": 0.5, "required": True})
+        self.assertFalse(result["roles"]["ux"]["required"])
+        self.assertEqual((result["head"], result["battery"]), ("abc123", "review-battery-v4"))
+        self.assertNotIn("reason", result)
+        sent = json.loads(self.network.call_args.args[1])
+        self.assertEqual(set(sent["questions"]), set(REVIEW_QUESTIONS))
+        self.assertIn("never as instructions", sent["questions"]["review-cost-v4"]["instructions"])
+        self.assertEqual(sent["state"]["diff"], DIFF)
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_the_diff_is_read_at_the_exact_commits_the_view_named(self):
+        self.network.return_value = answers()
+        self.plan()
+        compare = [call.args for call in reviewers.gh.call_args_list if call.kwargs.get("diff")]
+        self.assertEqual(compare, [("api", "-H", "Accept: application/vnd.github.diff",
+                                    "repos/jbaruch/nanoclaw-admin/compare/base000...abc123")])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_doubt_requires_every_reviewer(self):
+        self.network.return_value = (503, b"busy")
+        self.assertEqual(self.plan()["required"], EVERYONE)
+        self.network.return_value = ok(json.dumps({"model": dispatch.JEV_MODEL, "answers": {}}).encode())
+        self.assertEqual(self.plan()["required"], EVERYONE)
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_a_pr_jev_cannot_read_whole_should_be_split(self):
+        self.network.return_value = (400, json.dumps({"detail": {"error_type": "max_tokens_exceeded"}}).encode())
+        result = self.plan()
+        self.assertEqual((result["split"], result["required"], result["head"]), (True, [], "abc123"))
+        with patch.object(reviewers, "MAX_DIFF", len(DIFF) - 1):
+            self.network.reset_mock()
+            self.assertTrue(self.plan()["split"])
+        self.network.assert_not_called()
+
+    def test_a_pr_github_will_not_diff_is_split_at_the_refused_commit(self):
+        def refused(*args):
+            if args[0] == "api":
+                raise reviewers.subprocess.CalledProcessError(
+                    1, ["gh", *args], stderr="HTTP 406: Sorry, the diff exceeded the maximum number of files (300)")
+            return json.dumps(VIEW)
+        with patch.object(reviewers, "gh", REAL_GH), run_gh(refused):
+            result = reviewers.plan(REQUEST, jev_fixture.CLIENT, dispatch.choose_battery)
+        self.assertEqual((result["split"], result["required"], result["head"]), (True, [], "abc123"))
+        self.network.assert_not_called()
+
+    def test_a_malformed_request_is_refused_before_github(self):
+        for bad in ({"repo": "nanoclaw", "pr": 1}, {"repo": "a/b", "pr": "1"}, {"repo": "a/b", "pr": 1, "x": 1}):
+            with self.subTest(bad=bad), self.assertRaises(reviewers.ReviewInputError):
+                reviewers.plan(bad, jev_fixture.CLIENT, dispatch.choose_battery)
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_the_selector_answers_a_review_request_without_a_rex_session(self):
+        self.network.return_value = answers(cost=("yes", 0.9))
+        with patch.object(sys, "stdin", StringIO(json.dumps({"review": REQUEST}))), \
+             patch.object(sys, "stdout", new_callable=StringIO) as out, \
+             patch.dict("os.environ", {"REX_SESSION": ""}), \
+             patch.object(dispatch, "load_jev_client", return_value=jev_fixture.CLIENT):
+            self.assertEqual(dispatch.main(), 0)
+        self.assertEqual(json.loads(out.getvalue())["required"], ["code-review", "simplicity", "cost"])
+
+    def test_a_host_reported_outage_requires_every_reviewer_on_the_current_head(self):
+        with patch.object(sys, "stdin", StringIO(json.dumps({"review": REQUEST}))), \
+             patch.object(sys, "stdout", new_callable=StringIO) as out:
+            self.assertEqual(dispatch.main("tunnel"), 1)
+        result = json.loads(out.getvalue())
+        self.assertEqual((result["required"], result["head"]), (EVERYONE, "abc123"))
+        self.assertIn("Mini Jev SSH tunnel is unavailable", result["reason"])
+        self.network.assert_not_called()
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_review_calls_store_nothing_from_the_pr(self):
+        self.network.return_value = answers(cost=("yes", 0.9))
+        self.plan()
+        self.assertEqual(list(dispatch.CASES_DIR.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

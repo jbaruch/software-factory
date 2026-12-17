@@ -23,11 +23,13 @@ import time
 if __package__:
     from .burndown import note_launch, project, spare_pph, track
     from .closeout import INPUT, SCRATCH, mark
+    from . import reviewers
     from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
 else:
     from burndown import note_launch, project, spare_pph, track
     from closeout import INPUT, SCRATCH, mark
+    import reviewers
     from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
 
@@ -311,8 +313,9 @@ def load_jev_client(pinned=None):
 
 # Replay cases for question changes (#350), owned by this module. Each question ID has one JSON Lines file. Schema version 1
 # lines are {"schema_version", "id", "recorded_at", "model", "question_id", "question", "state", "answer"}; coding-policy's
-# jev-replay.py reads their "id" and "state". They hold only what Jev received and answered, the bounded brief included,
-# never a checkout or credential. Each file keeps its newest CASE_LIMIT cases, a few weeks of dispatch.
+# jev-replay.py reads their "id" and "state". They hold only what Jev received and answered, the bounded brief
+# included, never a checkout or credential. Each file keeps its newest CASE_LIMIT cases, a few weeks of dispatch.
+# Review battery calls are not recorded; see reviewers.py.
 CASES_DIR = Path.home() / ".local/state/software-factory/jev-cases"
 CASE_SCHEMA_VERSION = 1
 CASE_LIMIT = 500
@@ -343,6 +346,39 @@ def record_cases(state, questions, answers):
                 staged.replace(path)
     except OSError as exc:
         print(f"Factory did not record this Jev call for replay: {exc}", file=sys.stderr)
+
+
+def choose_battery(client, state, questions):
+    """Ask the battery's choice questions in one call; raise reviewers.Unavailable on no answer. Nothing is recorded:
+    the state is the PR author's text (see reviewers.py)."""
+    try:
+        answers = client.ask(state, questions, model=JEV_MODEL, timeout=reviewers.REVIEW_TIMEOUT_SECONDS)
+    except client.JevUnavailable as exc:
+        if "max_tokens_exceeded" in str(exc):
+            raise reviewers.TooLarge() from None
+        raise reviewers.Unavailable(f"Jev unavailable: {exc}") from None
+    except ValueError:
+        raise reviewers.Unavailable("The installed Jev client refused the request. Update coding-policy's jev "
+                                    "skill") from None
+    return answers
+
+
+def review(request, jev_unavailable, jev_client):
+    """Print the reviewers a PR needs. Exit 0 on Jev's answer, 1 when doubt required every reviewer."""
+    if jev_unavailable is not None:
+        print(json.dumps(reviewers.outage(request, JEV_UNAVAILABLE[jev_unavailable])))
+        return 1
+    key = os.environ.get("TYPESAFE_API_KEY", "")
+    try:
+        if not key.strip() or "\r" in key or "\n" in key:
+            raise SelectorUnavailable("Supply TYPESAFE_API_KEY through the host secret store")
+        client = load_jev_client(jev_client)
+    except SelectorUnavailable as exc:
+        print(json.dumps(reviewers.outage(request, str(exc))))
+        return 1
+    result = reviewers.plan(request, client, choose_battery)
+    print(json.dumps(result))
+    return 1 if "reason" in result else 0  # split or every reviewer: the foreman acts on the reason
 
 
 def chosen_answer(answer):
@@ -676,6 +712,10 @@ def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> i
     result_code = 0
     try:
         request = json.load(sys.stdin)
+        if isinstance(request, dict) and "review" in request:
+            if set(request) != {"review"}:
+                raise ValueError("Send a review request on its own")
+            return review(request["review"], jev_unavailable, jev_client)
         session = os.environ.get("REX_SESSION")
         if not session:
             print("Run from the foreman's Rex session on the worker host", file=sys.stderr)
@@ -702,6 +742,9 @@ def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> i
                 result_code = 2
             elif item["status"] != "pane_opened":
                 result_code = max(result_code, 1)
+    except reviewers.ReviewInputError as exc:
+        print(f"{exc}.", file=sys.stderr)
+        return 2
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         diagnostic = str(exc) if type(exc) is ValueError else "Repair the batch JSON"
         print(f"{diagnostic}. See the Factory model-selection reference.", file=sys.stderr)

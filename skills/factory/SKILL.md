@@ -71,7 +71,8 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - Notify the next owner only for a real handoff.
 - Treat an exit, including `0`, as a result to collect, not acceptance.
 - Verify the expected result with repository checks.
-- Count a writer result done only after an independent reviewer launched through the selector reports on its exact commit.
+- When a writer's PR is ready for review, submit `{"review": {"repo": "<owner/name>", "pr": <number>}}` to the selector the same way as workers. Launch one reviewer for each role in `required` on the returned `head`; you may add reviewers, never drop one. Ask again after a push that changes the diff. When the answer has `split`, the PR is too large to review as one change: launch no reviewer, send it back to its writer to split into PRs that each ship one change, and review those.
+- Count a writer result done only after every required reviewer, launched through the selector, reports on its exact commit.
 - A diff-only PR bot is not independent review.
 
 - A `write-shell` writer runs without a sandbox or approval prompts, like the foreman. Have it run the required checks, host-capacity command, `gh` and Git steps itself.

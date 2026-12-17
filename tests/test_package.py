@@ -20,7 +20,7 @@ class PackageTest(unittest.TestCase):
             (root / "agent-plugin.yaml").write_bytes((ROOT / "agent-plugin.yaml").read_bytes())
             for path in (skill / "SKILL.md", reference, skill / "budgets.py", skill / "burndown.py", skill / "closeout.py", skill / "dispatch.py",
                          skill / "native_routes.py",
-                         skill / "specialists.py", skill / "references/specialists.md",
+                         skill / "reviewers.py", skill / "specialists.py", skill / "references/specialists.md",
                          skill / "references/model-ledger.md", skill / "reap.py"):
                 path.write_bytes((ROOT / path.relative_to(root)).read_bytes())
             check(root)
