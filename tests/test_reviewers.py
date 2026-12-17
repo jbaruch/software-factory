@@ -144,7 +144,8 @@ class ReviewersTest(unittest.TestCase):
     def test_blocked_commits_decide_whether_to_fix_verify_or_redesign(self):
         self.network.return_value = answers()
         for blocked, rounds, step in (([], 0, "fix"), (["c1"], 1, "fix"), (["c1", "c1", "c2"], 2, "verify"),
-                                      (["c1", "c2", "c3"], 3, "redesign"), (["c1", "c2", "c3", "c4"], 4, "redesign"),
+                                      (["c1", "c2", "c3"], 3, "redesign"), (["c1", "c2", "c3", "c4"], 4, "judge"),
+                                      (["c1", "c2", "c3", "c4", "c5"], 5, "judge"),
                                       (["c1", "abc123"], 2, "fix"), (["c1", "c2", "abc123"], 3, "verify")):
             with self.subTest(blocked=blocked), patch.object(sys.modules[__name__], "BLOCKED", blocked):
                 result = self.plan()
