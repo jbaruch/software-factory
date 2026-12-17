@@ -469,6 +469,23 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_a_judge_gets_the_top_tier_and_thinking_without_asking_jev(self, rex, opener):
+        data = batch()
+        data["workers"][0]["role"] = "judge"
+        data["routes"]["top"] = {**data["routes"]["small"], "model": "gpt-6.3-astra", "thinking": "xhigh"}
+        data["routes"]["strong"] = {**data["routes"]["small"], "model": "gpt-6.2-astra", "thinking": "xhigh"}
+        data["workers"][0]["routes"] += ["top", "strong"]
+
+        result, = dispatch.dispatch(data, "test-session")
+
+        opener.assert_not_called()
+        self.assertEqual((result["status"], result["route"]), ("pane_opened", "top"))
+        self.assertEqual((result["needs"]["model_tier"], result["needs"]["thinking"]), ("tier-5", "xhigh"))
+        self.assertIn("Do not investigate", rex.call_args.args[0][-1])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_unnamed_role_asks_only_for_a_route_and_adds_no_role_brief(self, rex, opener):
         fixture = batch()
         del fixture["workers"][0]["role"]

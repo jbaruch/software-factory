@@ -54,6 +54,9 @@ THINKING_QUESTION = "worker-thinking-tier-v1"
 # An answer whose own probability is below this goes to the foreman. In the 284-case replay it sent 20 (7%) of the
 # most split answers there, such as a 0.37 tier-5 rating of a two-line fix (operator-approved floor, 2026-12-16).
 MIN_PROBABILITY = 0.4
+# Roles whose needs are fixed, not asked (operator decision, 2026-12-17): a judge rules on a disagreement that
+# already went through the review rounds, so it always gets the top model tier and the deepest thinking.
+FIXED_NEEDS = {"judge": ("tier-5", "xhigh")}
 HISTORY = Path.home() / ".local/state/software-factory/quota-history-v1.sqlite3"
 # Points of a window one launch is assumed to spend while the history has too few launches to measure it
 # (operator-approved fallback, 2026-12-16). Real costs replace it once a pool has three launches in six hours.
@@ -412,8 +415,12 @@ def jev_brief(worker):
 
 
 def ask_tiers(client, worker):
-    """Ask Jev the model and thinking tiers the task needs. It sees the task, never quota or providers."""
+    """Ask Jev the model and thinking tiers the task needs. It sees the task, never quota or providers. A role in
+    FIXED_NEEDS is not asked."""
     role = worker.get("role")
+    if role in FIXED_NEEDS:
+        model, thinking = FIXED_NEEDS[role]
+        return (model, 1.0), (thinking, 1.0)
     state = {"role": role, "role_instructions": ROLE_BRIEFS.get(role), "task": worker["description"],
              "brief": jev_brief(worker), "access": worker["access"], "public": worker.get("public", False)}
     questions = {

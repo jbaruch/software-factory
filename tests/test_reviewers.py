@@ -22,8 +22,14 @@ DIFF = "diff --git a/src/social/x.ts b/src/social/x.ts\n+const cached = cache.ge
 EVERYONE = [*ALWAYS_REVIEW, *(role for role, _, _ in REVIEW_QUESTIONS.values())]
 
 
+BLOCKED = []
+
+
 def github(*args, diff=False):
-    """Stand-in for gh: the PR view as JSON, or the diff between its base and head commits."""
+    """Stand-in for gh: the PR view as JSON, the diff between its base and head commits, or the commit of each
+    blocking review in BLOCKED."""
+    if "--paginate" in args:
+        return "".join(f"{commit}\n" for commit in BLOCKED)
     return DIFF if diff else json.dumps(VIEW)
 
 
@@ -134,12 +140,28 @@ class ReviewersTest(unittest.TestCase):
             self.assertEqual(dispatch.main(), 0)
         self.assertEqual(json.loads(out.getvalue())["required"], ["code-review", "simplicity", "cost"])
 
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_blocked_commits_decide_whether_to_fix_verify_or_redesign(self):
+        self.network.return_value = answers()
+        for blocked, rounds, step in (([], 0, "fix"), (["c1"], 1, "fix"), (["c1", "c1", "c2"], 2, "verify"),
+                                      (["c1", "c2", "c3"], 3, "redesign"), (["c1", "c2", "c3", "c4"], 4, "redesign")):
+            with self.subTest(blocked=blocked), patch.object(sys.modules[__name__], "BLOCKED", blocked):
+                result = self.plan()
+                self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
+
+    def test_blocked_rounds_read_every_page_of_reviews(self):
+        calls = []
+        with patch.object(reviewers, "gh", side_effect=lambda *args, **kw: calls.append(args) or ""):
+            reviewers.escalation("o/r", 7)
+        self.assertEqual(calls[0][:3], ("api", "--paginate", "repos/o/r/pulls/7/reviews"))
+
     def test_a_host_reported_outage_requires_every_reviewer_on_the_current_head(self):
         with patch.object(sys, "stdin", StringIO(json.dumps({"review": REQUEST}))), \
              patch.object(sys, "stdout", new_callable=StringIO) as out:
             self.assertEqual(dispatch.main("tunnel"), 1)
         result = json.loads(out.getvalue())
         self.assertEqual((result["required"], result["head"]), (EVERYONE, "abc123"))
+        self.assertEqual((result["blocked_rounds"], result["next"]), (0, "fix"))
         self.assertIn("Mini Jev SSH tunnel is unavailable", result["reason"])
         self.network.assert_not_called()
 
