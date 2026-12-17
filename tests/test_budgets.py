@@ -10,8 +10,9 @@ with patch.object(sys, "dont_write_bytecode", True):
     from skills.factory import budgets
 
 VALID = {"schema_version": 1, "currency": "USD",
-         "providers": {"x-api": {"monthly": 100, "reset_day": 15, "timezone": "America/Chicago"},
-                       "typesafe": {"monthly": 20, "per_request": 0.002}, "github-actions": {"monthly": 0},
+         "providers": {"x-api": {"monthly": 100, "reset_day": 15, "timezone": "America/Chicago", "enforced": True},
+                       "typesafe": {"monthly": 20, "per_request": 0.002, "enforced": False},
+                       "github-actions": {"monthly": 0},
                        "gcp": {"monthly": 12.5}},
          "quota": {"claude": {"window": "weekly", "percent": 60}}}
 
@@ -49,6 +50,8 @@ class BudgetsTest(unittest.TestCase):
             (provider(monthly=1, reset_day=32), "reset_day as a day of the month from 1 to 31"),
             (provider(monthly=1, timezone="Mars/Olympus"), "timezone as an IANA zone"),
             (provider(monthly=1, per_request=-0.1), "per_request as a number of USD at least 0"),
+            (provider(monthly=1, enforced="yes"), "providers.x-api.enforced as true or false"),
+            (provider(monthly=1, enforced=1), "providers.x-api.enforced as true or false"),
             (provider(monthly=1, budget=5), "Remove the unknown keys ['budget'] from providers.x-api"),
             ({"monthly": {"x-api": 1}}, "Remove the unknown keys ['monthly']"),
             ({"quota": {"claude": {"window": "daily", "percent": 50}}}, "quota.claude as"),

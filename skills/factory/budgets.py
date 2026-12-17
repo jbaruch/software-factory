@@ -9,7 +9,7 @@ the file by hand. Schema version 1, one JSON object:
       "schema_version": 1,
       "currency": "USD",
       "providers": {
-        "x-api": {"monthly": 100, "reset_day": 15, "timezone": "America/Chicago"},
+        "x-api": {"monthly": 100, "reset_day": 15, "timezone": "America/Chicago", "enforced": true},
         "typesafe": {"monthly": 20, "per_request": 0.002},
         "github-actions": {"monthly": 0}
       },
@@ -24,6 +24,10 @@ the file by hand. Schema version 1, one JSON object:
   - `timezone` (optional, default UTC): the IANA zone in which the period resets.
   - `per_request` (optional): the estimated cost of one request, for providers measured by request count rather
     than by a bill, such as typesafe, google-maps, openai and tomtom.
+  - `enforced` (optional boolean, default false): true when the provider itself stops spending at `monthly`, as with
+    a hard limit set in its console or a free tier that refuses requests past its quota; false or absent when nothing
+    stops it and only the readers watch the budget. Readers draw capped and uncapped budgets differently and alert on
+    uncapped overspend.
 - `quota` (optional): provider -> the share of one subscription window (`session`, `weekly` or `monthly`) the
   shipped software may use, a `percent` from 0 to 100. Included quota is not billed per call, so money cannot bound it.
 - Provider keys are lowercase words joined by hyphens. In use: x-api, gcp, xai, typesafe, github-actions,
@@ -70,7 +74,7 @@ def provider_budget(provider, budget, currency):
         raise BudgetError(f"Name the provider {provider!r} in lowercase words joined by hyphens")
     if not isinstance(budget, dict):
         raise BudgetError(f"Give {where} as an object with at least monthly")
-    unknown = set(budget) - {"monthly", "reset_day", "timezone", "per_request"}
+    unknown = set(budget) - {"monthly", "reset_day", "timezone", "per_request", "enforced"}
     if unknown:
         raise BudgetError(f"Remove the unknown keys {sorted(unknown)} from {where}")
     if not amount(budget.get("monthly")):
@@ -81,6 +85,8 @@ def provider_budget(provider, budget, currency):
         raise BudgetError(f"Give {where}.timezone as an IANA zone, such as America/Chicago")
     if "per_request" in budget and not amount(budget["per_request"]):
         raise BudgetError(f"Give {where}.per_request as a number of {currency} at least 0")
+    if "enforced" in budget and type(budget["enforced"]) is not bool:
+        raise BudgetError(f"Give {where}.enforced as true or false")
 
 
 def validate(data):
