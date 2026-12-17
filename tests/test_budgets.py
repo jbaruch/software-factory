@@ -1,0 +1,87 @@
+from io import StringIO
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+with patch.object(sys, "dont_write_bytecode", True):
+    from skills.factory import budgets
+
+VALID = {"schema_version": 1, "currency": "USD",
+         "providers": {"x-api": {"monthly": 100, "reset_day": 15, "timezone": "America/Chicago"},
+                       "typesafe": {"monthly": 20, "per_request": 0.002}, "github-actions": {"monthly": 0},
+                       "gcp": {"monthly": 12.5}},
+         "quota": {"claude": {"window": "weekly", "percent": 60}}}
+
+
+def provider(**budget):
+    return {"providers": {**VALID["providers"], "x-api": budget}}
+
+
+class BudgetsTest(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "budgets.json"
+
+    def write(self, data):
+        self.path.write_text(json.dumps(data) if not isinstance(data, str) else data)
+
+    def test_a_valid_file_reads_back_unchanged(self):
+        self.write(VALID)
+        self.assertEqual(budgets.load(self.path), VALID)
+        self.write({k: v for k, v in VALID.items() if k != "quota"})
+        self.assertNotIn("quota", budgets.load(self.path))
+
+    def test_no_file_means_no_budgets(self):
+        self.assertEqual(budgets.load(self.path), {})
+
+    def test_each_malformed_shape_is_refused_with_what_to_fix(self):
+        for change, message in (
+            ({"schema_version": 2}, "Set schema_version to 1"),
+            ({"currency": "usd"}, "three-letter ISO 4217"),
+            ({"providers": [100]}, "providers as an object"),
+            ({"providers": {"X API": {"monthly": 1}}}, "lowercase words joined by hyphens"),
+            ({"providers": {"x-api": 100}}, "providers.x-api as an object"),
+            (provider(monthly=-1), "providers.x-api.monthly as a number of USD at least 0"),
+            (provider(monthly="100"), "providers.x-api.monthly as a number"),
+            (provider(monthly=1, reset_day=0), "reset_day as a day of the month from 1 to 31"),
+            (provider(monthly=1, reset_day=32), "reset_day as a day of the month from 1 to 31"),
+            (provider(monthly=1, timezone="Mars/Olympus"), "timezone as an IANA zone"),
+            (provider(monthly=1, per_request=-0.1), "per_request as a number of USD at least 0"),
+            (provider(monthly=1, budget=5), "Remove the unknown keys ['budget'] from providers.x-api"),
+            ({"monthly": {"x-api": 1}}, "Remove the unknown keys ['monthly']"),
+            ({"quota": {"claude": {"window": "daily", "percent": 50}}}, "quota.claude as"),
+            ({"quota": {"claude": {"window": "weekly", "percent": 101}}}, "quota.claude as"),
+            ({"quota": []}, "quota as an object"),
+            ({"budget": 1}, "Remove the unknown keys ['budget']"),
+        ):
+            with self.subTest(change=change):
+                self.write({**VALID, **change})
+                with self.assertRaisesRegex(budgets.BudgetError, message.replace("[", r"\[").replace("]", r"\]")):
+                    budgets.load(self.path)
+        self.write("{not json")
+        with self.assertRaisesRegex(budgets.BudgetError, "Repair the JSON"):
+            budgets.load(self.path)
+        self.path.write_bytes(b'{"schema_version": 1, "currency": "\xff"}')
+        with self.assertRaisesRegex(budgets.BudgetError, "Save .* as UTF-8 text"):
+            budgets.load(self.path)
+        # A zone directory such as "America" raises IsADirectoryError where tzdata is installed.
+        self.write({**VALID, **provider(monthly=1, timezone="America")})
+        with patch.object(budgets, "ZoneInfo", side_effect=IsADirectoryError(21, "Is a directory")), \
+             self.assertRaisesRegex(budgets.BudgetError, "timezone as an IANA zone"):
+            budgets.load(self.path)
+
+    def test_the_command_line_validates_for_other_readers(self):
+        self.write(VALID)
+        with patch.object(sys, "stdout", new_callable=StringIO) as out:
+            self.assertEqual(budgets.main([str(self.path)]), 0)
+        self.assertEqual(json.loads(out.getvalue()), VALID)
+        self.write({**VALID, "currency": "dollars"})
+        with patch.object(sys, "stderr", new_callable=StringIO) as err:
+            self.assertEqual(budgets.main([str(self.path)]), 1)
+        self.assertIn("ISO 4217", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
