@@ -571,12 +571,13 @@ def dispatch(batch, session, jev_client=None, history=None):
             continue
         # Before Jev: a worker that cannot get its repository's rules is not launched, so it spends no Jev call.
         # Each checkout's installers run once per batch; a failure refuses every worker in that checkout.
-        if worker["cwd"] not in rules_by_checkout:
+        checkout = os.path.realpath(worker["cwd"])
+        if checkout not in rules_by_checkout:
             try:
-                rules_by_checkout[worker["cwd"]] = ensure_rules(worker["cwd"])
+                rules_by_checkout[checkout] = ensure_rules(checkout)
             except RulesUnavailable as exc:
-                rules_by_checkout[worker["cwd"]] = exc
-        rules = rules_by_checkout[worker["cwd"]]
+                rules_by_checkout[checkout] = exc
+        rules = rules_by_checkout[checkout]
         if isinstance(rules, RulesUnavailable):
             yield {"id": name, "status": "invalid_input", "reason": str(rules)}
             continue
