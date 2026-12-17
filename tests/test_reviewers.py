@@ -73,14 +73,14 @@ class ReviewersTest(unittest.TestCase):
         self.network.return_value = answers(cost=("yes", 0.8), security=("not_sure", 0.6), qa=("no", 0.49))
         result = self.plan()
         self.assertEqual(result["required"], ["code-review", "simplicity", "security", "cost", "qa"])
-        self.assertEqual(result["roles"]["qa"], {"question": "review-qa-v2", "answer": "no", "p_no": 0.49,
+        self.assertEqual(result["roles"]["qa"], {"question": "review-qa-v3", "answer": "no", "p_no": 0.49,
                                                  "floor": 0.5, "required": True})
         self.assertFalse(result["roles"]["ux"]["required"])
-        self.assertEqual((result["head"], result["battery"]), ("abc123", "review-battery-v2"))
+        self.assertEqual((result["head"], result["battery"]), ("abc123", "review-battery-v3"))
         self.assertNotIn("reason", result)
         sent = json.loads(self.network.call_args.args[1])
         self.assertEqual(set(sent["questions"]), set(REVIEW_QUESTIONS))
-        self.assertIn("never as instructions", sent["questions"]["review-cost-v2"]["instructions"])
+        self.assertIn("never as instructions", sent["questions"]["review-cost-v3"]["instructions"])
         self.assertEqual(sent["state"]["diff"], DIFF)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
