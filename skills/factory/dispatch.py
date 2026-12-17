@@ -505,13 +505,13 @@ def worker_brief(worker):
 # leaves stdin alone for a route that takes its brief as an argument. Only the worker's own processes carry its
 # FACTORY_WORKER marker, which every descendant inherits. reap.py starts first and detaches from the window, so it
 # outlives a closed window, then stops whatever the worker left and publishes the exit status last.
+# The watcher starts with SIGHUP ignored and reports ready after leaving the window's session, so even an instant
+# worker exit or window close cannot stop it. Its diagnostics land in the worker's log, which the foreman reads.
+START_WATCHER = ('(trap "" HUP; exec "$python" -I "$reaper" $$ "$marker" "$survivors" "$group" "$exit_file" "$scratch") '
+                 '</dev/null >/dev/null 2>>"$log" & ')
 RECORD = ('log=$1; exit_file=$2; brief=$3; marker=$4; survivors=$5; python=$6; reaper=$7; scratch=$8; shift 8; '
           'group="${exit_file%.exit}.pgid"; '
-          # The watcher starts with SIGHUP ignored and reports ready after leaving the window's session, so
-          # even an instant worker exit or window close cannot stop it.
-          '(trap "" HUP; exec "$python" -I "$reaper" $$ "$marker" "$survivors" "$group" "$exit_file" "$scratch") '
-          # Its diagnostics land in the worker's log, which the foreman reads.
-          '</dev/null >/dev/null 2>>"$log" & '
+          + START_WATCHER +
           'i=0; while [ ! -e "$exit_file.watching" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done; '
           # script(1) makes the worker a session and group leader, so its PID is the group every
           # descendant keeps unless it detaches.

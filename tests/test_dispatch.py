@@ -503,34 +503,20 @@ class DispatchTest(unittest.TestCase):
                              {"state": "terminal", "exit_code": 3})
         rex.assert_not_called()
 
-    @unittest.skipUnless(sys.platform == "darwin", "the recorder uses macOS script(1)")
     def test_the_watchers_diagnostics_reach_the_worker_log(self):
+        # Runs the launcher's exact watcher-start fragment with plain sh, so it runs on every CI platform.
         root = Path(self.enterContext(TemporaryDirectory()))
-        log, exit_file = root / "w.log", root / "w.exit"
-        # A stand-in watcher: report ready, wait for the launcher to exit, then print a diagnostic as reap.py does
-        # when the survivors file cannot record a cleanup failure.
+        log = root / "w.log"
+        log.write_text("worker-output\n")
         watcher = root / "watcher.py"
-        watcher.write_text(
-            "import os, pathlib, sys, time\n"
-            "wrapper, exit_file = int(sys.argv[1]), sys.argv[5]\n"
-            "pathlib.Path(exit_file + '.watching').touch()\n"
-            "while True:\n"
-            "    try:\n"
-            "        os.kill(wrapper, 0)\n"
-            "    except OSError:\n"
-            "        break\n"
-            "    time.sleep(0.05)\n"
-            "print('Factory cleanup failed: watcher-diagnostic', file=sys.stderr)\n"
-            "pathlib.Path(exit_file).write_text(pathlib.Path(exit_file + '.staged').read_text())\n")
-        done = subprocess.run(["/bin/sh", "-c", dispatch.RECORD, "factory-worker", str(log), str(exit_file), "",
-                               "w-4-abcd", str(root / "w.survivors"), sys.executable, str(watcher), str(root),
-                               "/bin/sh", "-c", "echo worker-output; exit 0"],
+        watcher.write_text("import sys\nprint('Factory cleanup failed: watcher-diagnostic', file=sys.stderr)\n")
+        done = subprocess.run(["/bin/sh", "-c", 'log=$1; python=$2; reaper=$3; marker=m; survivors=s; group=g; '
+                               'exit_file=e; scratch=x; ' + dispatch.START_WATCHER + 'wait',
+                               "watch", str(log), sys.executable, str(watcher)],
                               stdin=subprocess.DEVNULL, capture_output=True, check=False)
         self.assertEqual(done.returncode, 0)
-        self.assertEqual(self.published(exit_file), "0\n")
-        text = log.read_text()
-        self.assertIn("worker-output", text)
-        self.assertIn("Factory cleanup failed: watcher-diagnostic", text)
+        self.assertEqual(log.read_text(), "worker-output\nFactory cleanup failed: watcher-diagnostic\n")
+        self.assertIn(dispatch.START_WATCHER, dispatch.RECORD)
 
     @unittest.skipUnless(sys.platform == "darwin", "the recorder uses macOS script(1)")
     def test_launcher_publishes_its_own_status_when_no_watcher_starts(self):
