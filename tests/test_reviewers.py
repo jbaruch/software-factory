@@ -144,7 +144,8 @@ class ReviewersTest(unittest.TestCase):
     def test_blocked_commits_decide_whether_to_fix_verify_or_redesign(self):
         self.network.return_value = answers()
         for blocked, rounds, step in (([], 0, "fix"), (["c1"], 1, "fix"), (["c1", "c1", "c2"], 2, "verify"),
-                                      (["c1", "c2", "c3"], 3, "redesign"), (["c1", "c2", "c3", "c4"], 4, "redesign")):
+                                      (["c1", "c2", "c3"], 3, "redesign"), (["c1", "c2", "c3", "c4"], 4, "redesign"),
+                                      (["c1", "abc123"], 2, "fix"), (["c1", "c2", "abc123"], 3, "verify")):
             with self.subTest(blocked=blocked), patch.object(sys.modules[__name__], "BLOCKED", blocked):
                 result = self.plan()
                 self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
@@ -159,7 +160,7 @@ class ReviewersTest(unittest.TestCase):
     def test_blocked_rounds_read_every_page_of_reviews(self):
         calls = []
         with patch.object(reviewers, "gh", side_effect=lambda *args, **kw: calls.append(args) or ""):
-            reviewers.escalation("o/r", 7)
+            reviewers.escalation("o/r", 7, "abc123")
         self.assertEqual(calls[0][:3], ("api", "--paginate", "repos/o/r/pulls/7/reviews"))
 
     def test_a_host_reported_outage_requires_every_reviewer_on_the_current_head(self):
