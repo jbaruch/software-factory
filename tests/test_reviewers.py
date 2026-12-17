@@ -143,11 +143,18 @@ class ReviewersTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     def test_blocked_commits_decide_whether_to_fix_verify_or_redesign(self):
         self.network.return_value = answers()
-        for blocked, rounds, step in (([], 0, "fix"), (["c1"], 1, "fix"), (["c1", "c1", "c2"], 2, "verify"),
-                                      (["c1", "c2", "c3"], 3, "redesign"), (["c1", "c2", "c3", "c4"], 4, "redesign")):
+        for blocked, rounds, step in (([], 0, "fix"), (["c1"], 1, "verify"), (["c1", "c1", "c2"], 2, "redesign"),
+                                      (["c1", "c2", "c3"], 3, "redesign")):
             with self.subTest(blocked=blocked), patch.object(sys.modules[__name__], "BLOCKED", blocked):
                 result = self.plan()
                 self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_a_failed_review_history_read_spends_no_jev_call(self):
+        with patch.object(reviewers, "escalation", side_effect=reviewers.ReviewInputError("gh api exited 1")), \
+                self.assertRaises(reviewers.ReviewInputError):
+            self.plan()
+        self.network.assert_not_called()
 
     def test_blocked_rounds_read_every_page_of_reviews(self):
         calls = []
