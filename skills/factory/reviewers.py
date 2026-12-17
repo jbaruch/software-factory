@@ -12,8 +12,9 @@ the TypeSafe credential. Output, one JSON object: `{"repo", "pr", "head", "batte
 {role: {"question", "answer", "p_no", "floor", "required"}}, "blocked_rounds", "next", "reason"?}`. `head` is the
 commit every piece of evidence was read at: the diff is read by commit, never as the PR's moving tip. Ask again after a
 push. `blocked_rounds` counts the PR's commits that a review has already blocked with CHANGES_REQUESTED, and `next`
-says what to do if the review of `head` blocks too: `fix`, `verify` (a blind verifier first) or `redesign` (no further
-fix; architecture). A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
+says what to do if the review of `head` blocks too: `fix`, `verify` (a blind verifier first), `redesign` (no further
+fix; architecture) or `judge` (a redesign was blocked too: the judge orders another redesign or brings in the
+operator). A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
 [], "split": true, "reason"}`, with no escalation: it goes back to be split.
 
 Review calls are not recorded: a PR's title, description, paths and diff come from its author and can carry a
@@ -79,7 +80,9 @@ class TooLarge(Exception):
 # VERIFY_AT commits gets a blind verifier before another fix, and one blocked on REDESIGN_AT or more gets no further
 # fix: architecture diagnoses why it is not converging, overengineering first. Calibrated on 240 recent PRs in four
 # repos: the chance of another block was 62% after one block and 58% after two, so two is a normal fix cycle; it
-# rose to 69% after three and stayed near 80% from four on, where a PR is in a loop.
+# rose to 69% after three and stayed near 80% from four on, where a PR is in a loop. Every block after the redesign
+# goes to a judge, which continues autonomously by default and must justify another redesign over the operator: no
+# fixed cap (operator decision, 2026-12-17).
 VERIFY_AT = 3
 REDESIGN_AT = 4
 
@@ -121,7 +124,8 @@ def escalation(repo, number, head):
                  '.[] | select(.state == "CHANGES_REQUESTED") | .commit_id')
     commits = set(blocked.split())
     rounds = len(commits | {head})
-    step = "redesign" if rounds >= REDESIGN_AT else "verify" if rounds == VERIFY_AT else "fix"
+    step = ("judge" if rounds > REDESIGN_AT else "redesign" if rounds == REDESIGN_AT
+            else "verify" if rounds == VERIFY_AT else "fix")
     return {"blocked_rounds": len(commits), "next": step}
 
 
