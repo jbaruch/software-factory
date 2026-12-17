@@ -3,13 +3,13 @@
 Every reader uses this one file and nobody keeps a copy (operator ruling, 2026-12-16): Factory's cost reviewer, the
 health board's Spend page, and NanoClaw's /limits, which mounts ~/.config/budgets read-only into its VM. The
 directory holds only this file, so mounting it exposes nothing else. Factory owns the format; the operator writes
-the file by hand. Schema version 1, one JSON object:
+the file by hand. Schema version 2, one JSON object:
 
     {
-      "schema_version": 1,
+      "schema_version": 2,
       "currency": "USD",
       "providers": {
-        "x-api": {"monthly": 100, "reset_day": 15, "timezone": "America/Chicago"},
+        "x-api": {"monthly": 100, "reset_day": 15, "timezone": "America/Chicago", "enforced": true},
         "typesafe": {"monthly": 20, "per_request": 0.002},
         "github-actions": {"monthly": 0}
       },
@@ -24,14 +24,21 @@ the file by hand. Schema version 1, one JSON object:
   - `timezone` (optional, default UTC): the IANA zone in which the period resets.
   - `per_request` (optional): the estimated cost of one request, for providers measured by request count rather
     than by a bill, such as typesafe, google-maps, openai and tomtom.
+  - `enforced` (optional boolean, default false; version 2): true when the provider itself stops spending at
+    `monthly`, as with a hard limit set in its console or a free tier that refuses requests past its quota; false or
+    absent when nothing stops it and only the readers watch the budget. Readers draw capped and uncapped budgets
+    differently and alert on uncapped overspend.
 - `quota` (optional): provider -> the share of one subscription window (`session`, `weekly` or `monthly`) the
   shipped software may use, a `percent` from 0 to 100. Included quota is not billed per call, so money cannot bound it.
 - Provider keys are lowercase words joined by hyphens. In use: x-api, gcp, xai, typesafe, github-actions,
   github-copilot, google-maps, openai, tomtom. A provider with no entry has no budget.
 - The file holds no secrets. Keep it at mode 0600 because it reveals spending, owned by the user whose readers mount it.
 
-`load()` returns the validated object. A missing file means no budgets. A malformed file or a version other than 1
-raises BudgetError naming what to fix, never an empty result. Command line: `budgets.py [PATH]` prints the
+Versions: 1 is the same shape without `enforced`, and stays valid. To move a file to 2, add `enforced` where it applies
+and set `schema_version` to 2; there is nothing else to convert. Every reader must accept 2 before a file says 2.
+
+`load()` returns the validated object. A missing file means no budgets. A malformed file or a version other than 1 or
+2 raises BudgetError naming what to fix, never an empty result. Command line: `budgets.py [PATH]` prints the
 validated JSON; exit 0 when valid or absent (prints `{}`), 1 when malformed.
 """
 
@@ -42,7 +49,7 @@ import sys
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 PATH = Path.home() / ".config/budgets/budgets.json"
-SCHEMA_VERSION = 1
+SCHEMA_VERSIONS = (1, 2)
 WINDOWS = ("session", "weekly", "monthly")
 PROVIDER = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -64,13 +71,15 @@ def zone(name):
     return True
 
 
-def provider_budget(provider, budget, currency):
+def provider_budget(provider, budget, currency, version):
     where = f"providers.{provider}"
     if not PROVIDER.fullmatch(provider):
         raise BudgetError(f"Name the provider {provider!r} in lowercase words joined by hyphens")
     if not isinstance(budget, dict):
         raise BudgetError(f"Give {where} as an object with at least monthly")
-    unknown = set(budget) - {"monthly", "reset_day", "timezone", "per_request"}
+    if "enforced" in budget and version < 2:
+        raise BudgetError(f"Set schema_version to 2 to use {where}.enforced")
+    unknown = set(budget) - {"monthly", "reset_day", "timezone", "per_request", "enforced"}
     if unknown:
         raise BudgetError(f"Remove the unknown keys {sorted(unknown)} from {where}")
     if not amount(budget.get("monthly")):
@@ -81,14 +90,17 @@ def provider_budget(provider, budget, currency):
         raise BudgetError(f"Give {where}.timezone as an IANA zone, such as America/Chicago")
     if "per_request" in budget and not amount(budget["per_request"]):
         raise BudgetError(f"Give {where}.per_request as a number of {currency} at least 0")
+    if "enforced" in budget and type(budget["enforced"]) is not bool:
+        raise BudgetError(f"Give {where}.enforced as true or false")
 
 
 def validate(data):
-    """Return the budgets object if it follows schema version 1; raise BudgetError naming the first problem."""
+    """Return the budgets object if it follows schema version 1 or 2; raise BudgetError naming the first problem."""
     if not isinstance(data, dict):
         raise BudgetError("Make budgets.json one JSON object")
-    if data.get("schema_version") != SCHEMA_VERSION:
-        raise BudgetError(f"Set schema_version to {SCHEMA_VERSION}; this reader accepts no other version")
+    version = data.get("schema_version")
+    if type(version) is not int or version not in SCHEMA_VERSIONS:
+        raise BudgetError("Set schema_version to 1 or 2; this reader accepts no other version")
     unknown = set(data) - {"schema_version", "currency", "providers", "quota"}
     if unknown:
         raise BudgetError(f"Remove the unknown keys {sorted(unknown)}")
@@ -98,7 +110,7 @@ def validate(data):
     if not isinstance(providers, dict):
         raise BudgetError("Give providers as an object of provider -> budget")
     for provider, budget in providers.items():
-        provider_budget(provider, budget, data["currency"])
+        provider_budget(provider, budget, data["currency"], version)
     quota = data.get("quota", {})
     if not isinstance(quota, dict):
         raise BudgetError("Give quota as an object of provider -> {window, percent}")
