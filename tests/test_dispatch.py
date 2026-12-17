@@ -84,7 +84,7 @@ _JEV_LOADER = patch.object(dispatch, "load_jev_client", return_value=jev_fixture
 _CASES_DIR = TemporaryDirectory()
 _CASES = patch.object(dispatch, "CASES_DIR", Path(_CASES_DIR.name) / "jev-cases")
 # Never create worker scratch directories in the real host state.
-_SCRATCH = patch.object(dispatch, "SCRATCH", Path(_CASES_DIR.name) / "scratch")
+_SCRATCH = patch.object(sys.modules[dispatch.scratch_dir.__module__], "SCRATCH", Path(_CASES_DIR.name) / "scratch")
 
 
 def setUpModule():
@@ -502,6 +502,21 @@ class DispatchTest(unittest.TestCase):
             self.assertEqual(dispatch.observe_worker("session", "block", exit_file),
                              {"state": "terminal", "exit_code": 3})
         rex.assert_not_called()
+
+    def test_the_watchers_diagnostics_reach_the_worker_log(self):
+        # Runs the launcher's exact watcher-start fragment with plain sh, so it runs on every CI platform.
+        root = Path(self.enterContext(TemporaryDirectory()))
+        log = root / "w.log"
+        log.write_text("worker-output\n")
+        watcher = root / "watcher.py"
+        watcher.write_text("import sys\nprint('Factory cleanup failed: watcher-diagnostic', file=sys.stderr)\n")
+        done = subprocess.run(["/bin/sh", "-c", 'log=$1; python=$2; reaper=$3; marker=m; survivors=s; group=g; '
+                               'exit_file=e; scratch=x; ' + dispatch.START_WATCHER + 'wait',
+                               "watch", str(log), sys.executable, str(watcher)],
+                              stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(log.read_text(), "worker-output\nFactory cleanup failed: watcher-diagnostic\n")
+        self.assertIn(dispatch.START_WATCHER, dispatch.RECORD)
 
     @unittest.skipUnless(sys.platform == "darwin", "the recorder uses macOS script(1)")
     def test_launcher_publishes_its_own_status_when_no_watcher_starts(self):

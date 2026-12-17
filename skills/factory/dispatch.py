@@ -22,13 +22,13 @@ import time
 
 if __package__:
     from .burndown import note_launch, project, spare_pph, track
-    from .closeout import INPUT, SCRATCH, Kept, mark
+    from .closeout import INPUT, Kept, mark, scratch_dir
     from . import reviewers
     from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
 else:
     from burndown import note_launch, project, spare_pph, track
-    from closeout import INPUT, SCRATCH, Kept, mark
+    from closeout import INPUT, Kept, mark, scratch_dir
     import reviewers
     from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
@@ -469,8 +469,8 @@ STOP_BY_PID = ("Stop only processes you started, by the PID you recorded. Never 
 SCRATCH_ONLY = ("Create temporary directories, clones and scratch files only under $FACTORY_SCRATCH, which is also "
                 "$TMPDIR, so plain mktemp -d lands there. Never create anything in the ~/.worktrees root, never clone "
                 "inside a checkout or its .factory-input, and never symlink node_modules into a checkout. Factory "
-                "deletes the scratch directory without a backup after your result is saved, so put anything worth "
-                "keeping in your result.")
+                "deletes the scratch directory without a backup as soon as you exit, so keep anything worth keeping "
+                "in the checkout or your result.")
 
 
 ONE_SUITE = ("Run full test suites and heavy builds only through the host's capacity command, such as "
@@ -505,12 +505,13 @@ def worker_brief(worker):
 # leaves stdin alone for a route that takes its brief as an argument. Only the worker's own processes carry its
 # FACTORY_WORKER marker, which every descendant inherits. reap.py starts first and detaches from the window, so it
 # outlives a closed window, then stops whatever the worker left and publishes the exit status last.
+# The watcher starts with SIGHUP ignored and reports ready after leaving the window's session, so even an instant
+# worker exit or window close cannot stop it. Its diagnostics land in the worker's log, which the foreman reads.
+START_WATCHER = ('(trap "" HUP; exec "$python" -I "$reaper" $$ "$marker" "$survivors" "$group" "$exit_file" "$scratch") '
+                 '</dev/null >/dev/null 2>>"$log" & ')
 RECORD = ('log=$1; exit_file=$2; brief=$3; marker=$4; survivors=$5; python=$6; reaper=$7; scratch=$8; shift 8; '
           'group="${exit_file%.exit}.pgid"; '
-          # The watcher starts with SIGHUP ignored and reports ready after leaving the window's session, so
-          # even an instant worker exit or window close cannot stop it.
-          '(trap "" HUP; exec "$python" -I "$reaper" $$ "$marker" "$survivors" "$group" "$exit_file") '
-          '</dev/null >/dev/null 2>&1 & '
+          + START_WATCHER +
           'i=0; while [ ! -e "$exit_file.watching" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done; '
           # script(1) makes the worker a session and group leader, so its PID is the group every
           # descendant keeps unless it detaches.
@@ -619,7 +620,7 @@ def dispatch(batch, session, jev_client=None, history=None):
             log, exit_file, brief_file, survivors = worker_record(worker["cwd"], name)
             brief_file.write_text(brief)
             # closeout.py finds the scratch directory from the exit file by this same layout.
-            scratch = mark(SCRATCH / Path(worker["cwd"]).name / log.stem, "scratch", name)
+            scratch = mark(scratch_dir(worker["cwd"], log.stem), "scratch", name)
         except OSError as exc:
             yield {"id": name, "status": "invalid_input",
                    "reason": f"Cannot write the worker log in {worker['cwd']}: {exc.strerror}"}

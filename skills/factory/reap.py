@@ -1,6 +1,6 @@
 """Stop every process a finished Factory worker left behind, and record what was stopped.
 
-argv: <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file>. The worker's launcher starts this
+argv: <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file> <scratch-dir>. The worker's launcher starts this
 watcher first. It leaves the launcher's terminal session at once, so closing the worker's window cannot stop
 it, then waits for the launcher to exit for any reason. It then finds this user's processes that belong to the
 worker:
@@ -9,7 +9,10 @@ those whose environment holds FACTORY_WORKER=<marker>, those still in the worker
 /bin binaries, so the group catches those. Sends SIGTERM, waits, then SIGKILLs any still running. Writes the survivors file as
 one JSON object: {"cleanup": "ran" | "failed", "processes": [{"pid", "age", "stopped_by", "command"}],
 "error"?}, where stopped_by is TERM, KILL, or ALIVE for a process that outlived SIGKILL, and an empty
-processes list means nothing was left. Last, it writes the exit file: the status the launcher staged
+processes list means nothing was left. Then it deletes the attempt's scratch directory, the worker's TMPDIR, without
+a backup (operator decision, 2026-12-17): only a real directory carrying Factory's schema-1 scratch marker. A deletion
+that fails turns the survivors file to {"cleanup": "failed", "error": ...} with the reason, and the watcher exits 1;
+if even that cannot be written, the reason goes to stderr, which the launcher appends to the worker's log. Last, it writes the exit file: the status the launcher staged
 in <exit-file>.staged, or 129 when the launcher died first, as when the window was closed. Exits 0 once every
 survivor is gone, 1 if one outlived SIGKILL, 2 on a usage error. Matches only the exact marker and group,
 never a name or pattern.
@@ -19,6 +22,7 @@ from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -158,8 +162,39 @@ def publish(path, text):
     os.replace(staging, path)
 
 
-def settle(marker, survivors_file, pgid_file, exit_file):
-    """Stop what the worker left, then publish its exit status even if stopping failed."""
+def drop_scratch(scratch):
+    """Delete the attempt's scratch directory if it is a real directory carrying Factory's schema-1 scratch marker
+    (closeout.py documents the marker). Return why it could not be deleted, or None."""
+    path = Path(scratch)
+    try:
+        marker = json.loads((path / ".factory-owner.json").read_text())
+    except (OSError, ValueError):
+        return
+    if (path.is_symlink() or not path.is_dir() or not isinstance(marker, dict) or marker.get("schema_version") != 1
+            or marker.get("owner") != "software-factory" or marker.get("kind") != "scratch"):
+        return
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        return f"scratch {path} was not deleted ({exc}); closeout.py worker removes it"
+    return None
+
+
+def report_scratch(survivors_file, problem):
+    """Fold a scratch failure into the survivors file the foreman reads: cleanup failed, with the reason."""
+    try:
+        record = json.loads(Path(survivors_file).read_text())
+    except (OSError, ValueError):
+        record = {"processes": []}
+    if not isinstance(record, dict):
+        record = {"processes": []}
+    record["cleanup"] = "failed"
+    record["error"] = "; ".join(part for part in (record.get("error"), problem) if part)
+    publish(survivors_file, json.dumps(record) + "\n")
+
+
+def settle(marker, survivors_file, pgid_file, exit_file, scratch=""):
+    """Stop what the worker left, drop its scratch, then publish its exit status even if either failed."""
     code = 1
     try:
         code = reap(marker, survivors_file, pgid_file)
@@ -168,6 +203,14 @@ def settle(marker, survivors_file, pgid_file, exit_file):
             publish(survivors_file, json.dumps({"cleanup": "failed", "processes": [],
                                                 "error": f"{type(failure).__name__}: {failure}"}) + "\n")
     finally:
+        if scratch and (problem := drop_scratch(scratch)):
+            code = 1
+            try:
+                report_scratch(survivors_file, problem)
+            except OSError as exc:
+                # The launcher sends this stderr to the worker's log, which the foreman reads.
+                print(f"Factory cleanup failed: {problem}; the survivors file could not record it ({exc})",
+                      file=sys.stderr)
         staged = Path(f"{exit_file}.staged")
         try:
             status = staged.read_text()
@@ -185,19 +228,20 @@ def settle(marker, survivors_file, pgid_file, exit_file):
     return code
 
 
-def watch(wrapper, marker, survivors_file, pgid_file, exit_file):
+def watch(wrapper, marker, survivors_file, pgid_file, exit_file, scratch=""):
     """Detach from the window, tell the launcher it is safe to start, then settle once the launcher exits."""
     os.setsid()
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     Path(f"{exit_file}.watching").touch()
     while alive(wrapper):
         time.sleep(0.2)
-    return settle(marker, survivors_file, pgid_file, exit_file)
+    return settle(marker, survivors_file, pgid_file, exit_file, scratch)
 
 
 def main(argv):
-    if len(argv) != 6 or not argv[1].isdigit() or not argv[2]:
-        print("usage: reap.py <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file>", file=sys.stderr)
+    if len(argv) != 7 or not argv[1].isdigit() or not argv[2]:
+        print("usage: reap.py <wrapper-pid> <marker> <survivors-file> <pgid-file> <exit-file> <scratch-dir>",
+              file=sys.stderr)
         return 2
     return watch(int(argv[1]), *argv[2:])
 

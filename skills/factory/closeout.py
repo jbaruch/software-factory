@@ -8,7 +8,7 @@ Commands, all results on stdout as one JSON object, diagnostics on stderr:
                              Appends `/.factory-input/` once to the repository's shared info/exclude so the notes
                              never reach a commit.
   worker EXIT_FILE           After the foreman saved a worker's result: archive and remove that attempt's files, and
-                             remove its scratch directory, the worker's TMPDIR, without an archive.
+                             remove any scratch directory reap.py did not delete at exit, without an archive.
   task DIR [--adopt]         Retire a task's Factory files. A linked git worktree keeps everything but its
                              .factory-input and a node_modules link. A standalone clone goes whole only when HEAD and
                              every local branch are held by a branch or pull-request head of its origin, or of the
@@ -27,7 +27,8 @@ usage error.
 
 Every directory Factory creates holds `.factory-owner.json`, schema version 1:
 `{"schema_version", "owner": "software-factory", "kind", "task", "created_at"}`, where kind is `reader`, `scratch`
-or `worker-input`. This module and dispatch.py write it; only this module reads it.
+or `worker-input`. This module and dispatch.py write it. This module reads it, and reap.py reads a scratch marker
+to confirm a directory is Factory scratch before deleting it.
 
 Archives live in BACKUPS/YYYY-MM-DD/, mode 0700: `NAME.tar.gz` beside `NAME.json`, the manifest, schema version 1:
 `{"schema_version", "created_at", "reason", "sources": [absolute paths], "markers": {path: marker}}`. A target is
@@ -38,12 +39,15 @@ appends to the worktree repository's shared info/exclude, nor anything under iCl
 ~/Library/CloudStorage or ~/Library/Mobile Documents. A target holding a file whose name looks like a credential is
 neither archived nor removed: only names are read, and the target is reported for the operator's review. So is a
 nested clone with uncommitted work or commits its origin lacks, and a worktree whose landing is not confirmed.
+Worker scratch is the exception: it is a worker's TMPDIR, deleted without a backup or these checks, by reap.py as
+the worker exits and by the sweep for any it missed (operator decision, 2026-12-17).
 """
 
 from argparse import ArgumentParser
 from datetime import datetime, timedelta, timezone
 import fcntl
 import fnmatch
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -103,6 +107,13 @@ class Kept(Exception):
 def marker(kind, task):
     return {"schema_version": SCHEMA_VERSION, "owner": "software-factory", "kind": kind, "task": task,
             "created_at": datetime.now(timezone.utc).isoformat()}
+
+
+def scratch_dir(checkout, attempt):
+    """An attempt's scratch directory: one per checkout and attempt. The checkout's name keeps it readable and a hash
+    of its real path keeps two checkouts with the same name apart, so one worker never deletes another's TMPDIR."""
+    real = os.path.realpath(checkout)
+    return SCRATCH / f"{Path(real).name}-{hashlib.sha256(real.encode()).hexdigest()[:8]}" / attempt
 
 
 def mark(directory: Path, kind, task):
@@ -236,6 +247,9 @@ def retire(sources, reason, disposable=()):
     archive path, or None when there was nothing to archive."""
     for source in [*sources, *disposable]:
         allowed(source.parent if source.is_symlink() else source)
+    # Scratch is deleted without the review exceptions (operator decision, 2026-12-17): its credential-named files
+    # and clones are a worker's temporary copies, so only real evidence is checked.
+    for source in sources:
         check(source)
     target = archive(sources, reason) if sources else None
     # Disposable paths go first: if one will not delete, the archived sources, such as a worker's exit file, are
@@ -461,7 +475,7 @@ def retire_worker(exit_file: Path, session=None, window=None):
     # match could take another worker's files.
     names = {f"{stem}{suffix}" for suffix in ATTEMPT_FILES}
     files = [path for path in exit_file.parent.iterdir() if path.name in names]
-    scratch = SCRATCH / exit_file.parent.parent.name / stem
+    scratch = scratch_dir(exit_file.parent.parent, stem)
     archived = retire(sorted(files), f"worker closeout of {exit_file}", [scratch] if scratch.is_dir() else [])
     if session and window and (left := close_window(session, window)):
         return archived, left
@@ -535,9 +549,8 @@ def sweep(now=None):
                 verdict, why = landed(path)
                 if verdict is not True:
                     raise Kept(f"{path}: {'landing unconfirmed' if verdict is None else 'not landed'}: {why}")
-            # Scratch the foreman never closed out may hold an interrupted worker's only partial work, so the
-            # sweep archives it; only `closeout.py worker`, run after the result is saved, deletes it unarchived.
-            archived = retire([path], f"unclosed scratch of {path.name}") if kind == "scratch" else retire_task(path)
+            # reap.py deletes each attempt's scratch as its worker exits; this removes what that missed.
+            archived = retire([], f"scratch of {path.name}", [path]) if kind == "scratch" else retire_task(path)
             report["retired"].append({"path": str(path), "archive": str(archived) if archived else None})
         except Kept as exc:
             report["kept"].append(str(exc))

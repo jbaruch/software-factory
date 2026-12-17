@@ -329,7 +329,7 @@ class CloseoutTest(unittest.TestCase):
             (folder / f"fix-1.{suffix}").write_text(suffix)
         (folder / "fix-2.log").write_text("another attempt")
         (folder / "fix-1.x-1.log").write_text("worker fix-1.x, whose ID starts the same")
-        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-1", "scratch", "fix")
+        scratch = closeout.mark(closeout.scratch_dir(checkout, "fix-1"), "scratch", "fix")
         (scratch / "clone-notes.txt").write_text("tmp")
 
         code, result = self.run_main("worker", str(folder / "fix-1.exit"))
@@ -421,7 +421,7 @@ class CloseoutTest(unittest.TestCase):
         folder = self.home / ".worktrees" / "feature" / ".factory-input"
         folder.mkdir(parents=True)
         (folder / "fix-1.exit").write_text("0\n")
-        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-1", "scratch", "fix")
+        scratch = closeout.mark(closeout.scratch_dir(folder.parent, "fix-1"), "scratch", "fix")
         real = closeout.remove
         def stuck(path):
             if path == scratch:
@@ -449,13 +449,26 @@ class CloseoutTest(unittest.TestCase):
         self.assertIn("is a link", result["kept"])
         self.assertEqual(victim.read_text(), "unrelated work\n")
 
-    def test_scratch_no_one_closed_out_is_archived_by_the_sweep(self):
+    def test_two_checkouts_with_the_same_name_get_separate_scratch(self):
+        first, second = self.home / ".worktrees" / "fix-2", self.home / "readers" / "fix-2"
+        first.mkdir(parents=True)
+        second.mkdir(parents=True)
+        self.assertNotEqual(closeout.scratch_dir(first, "verify-1"), closeout.scratch_dir(second, "verify-1"))
+        self.assertTrue(closeout.scratch_dir(first, "verify-1").parent.name.startswith("fix-2-"))
+
+    def test_idle_scratch_reap_missed_is_deleted_without_backup_or_review_exceptions(self):
         scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-2", "scratch", "fix")
-        (scratch / "intermediate.txt").write_text("work in progress\n")
+        (scratch / "check").mkdir()
+        (scratch / "check" / ".npmrc").write_text("registry=https://example.invalid\n")
+        origin = self.home / "origin"
+        origin.mkdir()
+        git("init", "-q", cwd=origin)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=origin)
+        git("clone", "-q", str(origin), str(scratch / "clone"), cwd=self.home)
+        (scratch / "clone" / "edit.txt").write_text("uncommitted\n")
         self.age(scratch)
         report = closeout.sweep(NOW)
-        archive = report["retired"][0]["archive"]
-        self.assertTrue(archive and Path(archive).exists())
+        self.assertEqual(report["retired"], [{"path": str(scratch), "archive": None}])
         self.assertFalse(scratch.exists())
 
     def test_a_concurrent_sweep_finishing_the_day_still_counts_and_a_half_done_day_does_not(self):
