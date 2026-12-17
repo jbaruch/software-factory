@@ -75,7 +75,7 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - Treat an exit, including `0`, as a result to collect, not acceptance.
 - Verify the expected result with repository checks.
 - When a writer's PR is ready for review, submit `{"review": {"repo": "<owner/name>", "pr": <number>}}` to the selector the same way as workers. Launch one reviewer for each role in `required` on the returned `head`; you may add reviewers, never drop one. Ask again after a push that changes the diff. When the answer has `split`, the PR is too large to review as one change: launch no reviewer, send it back to its writer to split into PRs that each ship one change, and review those.
-- The review answer's `blocked_rounds` counts the PR's commits a review blocked, and `next` says what follows a block:
+- The review answer's `blocked_rounds` counts the PR's commits a review already blocked, and `next` says what to do if the review of `head` blocks too:
   - `fix`: the writer fixes it.
   - `verify`: before another fix, launch `verifier` on `head`. Its brief holds only the original requirement and the PR's stated problem, never a review. If it disagrees with the blocking review, that is a disagreement.
   - `redesign`: no further fix. Launch `architecture` with the original goal and the blocking findings to diagnose why the PR is not converging, overengineering first, and return a simpler plan or a supported reason the goal cannot be met. A writer implements the plan.

@@ -9,10 +9,12 @@ reviewed at all: it goes back to its writer to be split.
 
 The foreman submits `{"review": {"repo": "owner/name", "pr": 123}}` to dispatch.py, which owns the Jev client and
 the TypeSafe credential. Output, one JSON object: `{"repo", "pr", "head", "battery", "required", "always", "roles":
-{role: {"question", "answer", "p_no", "floor", "required"}}, "blocked_rounds", "next", "reason"?, "split"?}`. `head`
-is the commit every piece of evidence was read at: the diff is read by commit, never as the PR's moving tip. Ask
-again after a push. `blocked_rounds` counts the PR's commits that a review blocked with CHANGES_REQUESTED, and `next`
-says what follows a block: `fix`, `verify` (a blind verifier first) or `redesign` (no further fix; architecture).
+{role: {"question", "answer", "p_no", "floor", "required"}}, "blocked_rounds", "next", "reason"?}`. `head` is the
+commit every piece of evidence was read at: the diff is read by commit, never as the PR's moving tip. Ask again after a
+push. `blocked_rounds` counts the PR's commits that a review has already blocked with CHANGES_REQUESTED, and `next`
+says what to do if the review of `head` blocks too: `fix`, `verify` (a blind verifier first) or `redesign` (no further
+fix; architecture). A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
+[], "split": true, "reason"}`, with no escalation: it goes back to be split.
 
 Review calls are not recorded: a PR's title, description, paths and diff come from its author and can carry a
 committed credential. A change to a battery question is replayed on recent merged PRs read again from GitHub at their
@@ -115,7 +117,8 @@ def escalation(repo, number):
     blocked = gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews", "--jq",
                  '.[] | select(.state == "CHANGES_REQUESTED") | .commit_id')
     rounds = len(set(blocked.split()))
-    step = "redesign" if rounds >= REDESIGN_AT else "verify" if rounds == VERIFY_AT else "fix"
+    # The step for a block of the head under review, which would be the PR's next blocked commit.
+    step = "redesign" if rounds + 1 >= REDESIGN_AT else "verify" if rounds + 1 == VERIFY_AT else "fix"
     return {"blocked_rounds": rounds, "next": step}
 
 
@@ -131,8 +134,6 @@ def everyone(reason):
 
 def decide(client, state, choose_battery):
     """Ask the battery. Return (roles, reason); reason is set when doubt put every role in."""
-    if len(state["diff"]) > MAX_DIFF:
-        raise TooLarge()
     questions = {question: {"type": "choice", "instructions": INSTRUCTIONS.format(question=text),
                             "criteria": criteria}
                  for question, (_, text, criteria) in REVIEW_QUESTIONS.items()}
@@ -160,6 +161,10 @@ def plan(request, client, choose_battery):
     commit = None
     try:
         state, commit = pull_request(request["repo"], request["pr"])
+        if len(state["diff"]) > MAX_DIFF:
+            raise TooLarge()
+        # Read every GitHub input before Jev, so a failed read never discards a paid answer.
+        steps = escalation(request["repo"], request["pr"])
         roles, reason = decide(client, state, choose_battery)
     except TooLarge as exc:
         # The exact commit whose diff was too large: GitHub refused it by commit, or Jev refused it after reading it.
@@ -167,8 +172,7 @@ def plan(request, client, choose_battery):
                 "battery": REVIEW_BATTERY, "required": [], "split": True, "reason": SPLIT}
     required = [*ALWAYS_REVIEW, *(role for role, item in roles.items() if item["required"])]
     result = {"repo": request["repo"], "pr": request["pr"], "head": commit, "battery": REVIEW_BATTERY,
-              "required": required, "always": list(ALWAYS_REVIEW), "roles": roles,
-              **escalation(request["repo"], request["pr"])}
+              "required": required, "always": list(ALWAYS_REVIEW), "roles": roles, **steps}
     if reason:
         result["reason"] = reason
     return result

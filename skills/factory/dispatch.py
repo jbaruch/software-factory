@@ -607,7 +607,13 @@ def dispatch(batch, session, jev_client=None, history=None):
             yield {"id": name, "status": "not_sure", "reason": reason, "eligible_routes": eligible}
             continue
         role, reason, needs = worker.get("role"), problem, None
-        if problem is None and len(jev_brief(worker)) > MAX_BRIEF:
+        if role in FIXED_NEEDS:
+            # Jev is not asked, so neither its availability nor its brief limit applies.
+            reason = None
+            (model_need, model_p), (thinking_need, thinking_p) = ask_tiers(client, worker)
+            needs = {"model_tier": model_need, "thinking": thinking_need,
+                     "probabilities": {"model_tier": model_p, "thinking": thinking_p}}
+        elif problem is None and len(jev_brief(worker)) > MAX_BRIEF:
             reason = f"The brief is longer than the {MAX_BRIEF} characters Jev reads. Choose the route by hand."
         elif problem is None:
             try:
