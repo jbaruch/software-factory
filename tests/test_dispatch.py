@@ -483,14 +483,16 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual((result["needs"]["model_tier"], result["needs"]["thinking"]), ("tier-5", "xhigh"))
         self.assertIn("Do not investigate", rex.call_args.args[0][-1])
 
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
-    def test_a_judge_is_routed_without_a_jev_key_and_past_jevs_brief_limit(self, rex):
+    def test_a_judge_is_routed_past_jevs_brief_limit(self, rex, opener):
         data = batch()
         data["workers"][0].update(role="judge", brief="evidence " * dispatch.MAX_BRIEF)
         data["routes"]["top"] = {**data["routes"]["small"], "model": "gpt-6.3-astra", "thinking": "xhigh"}
         data["workers"][0]["routes"] += ["top"]
-        with patch.dict("os.environ", {"TYPESAFE_API_KEY": ""}):
-            result, = dispatch.dispatch(data, "test-session")
+        result, = dispatch.dispatch(data, "test-session")
+        opener.assert_not_called()
         self.assertEqual((result["status"], result["route"]), ("pane_opened", "top"))
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})

@@ -114,14 +114,15 @@ def pull_request(repo, number):
     }, view["headRefOid"]
 
 
-def escalation(repo, number):
-    """Count the PR's commits a review blocked, across every page of its reviews, and name the step after a block."""
+def escalation(repo, number, head):
+    """Count the PR's commits a review blocked, across every page of its reviews, and name the step if `head` is
+    blocked too. Asking again about a head that is already blocked gives the same answer."""
     blocked = gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews", "--jq",
                  '.[] | select(.state == "CHANGES_REQUESTED") | .commit_id')
-    rounds = len(set(blocked.split()))
-    # The step for a block of the head under review, which would be the PR's next blocked commit.
-    step = "redesign" if rounds + 1 >= REDESIGN_AT else "verify" if rounds + 1 == VERIFY_AT else "fix"
-    return {"blocked_rounds": rounds, "next": step}
+    commits = set(blocked.split())
+    rounds = len(commits | {head})
+    step = "redesign" if rounds >= REDESIGN_AT else "verify" if rounds == VERIFY_AT else "fix"
+    return {"blocked_rounds": len(commits), "next": step}
 
 
 def head(repo, number):
@@ -166,7 +167,7 @@ def plan(request, client, choose_battery):
         if len(state["diff"]) > MAX_DIFF:
             raise TooLarge()
         # Read every GitHub input before Jev, so a failed read never discards a paid answer.
-        steps = escalation(request["repo"], request["pr"])
+        steps = escalation(request["repo"], request["pr"], commit)
         roles, reason = decide(client, state, choose_battery)
     except TooLarge as exc:
         # The exact commit whose diff was too large: GitHub refused it by commit, or Jev refused it after reading it.
@@ -184,6 +185,7 @@ def outage(request, reason):
     """The plan when Jev cannot be asked at all: every reviewer, on the PR's current head."""
     validate(request)
     roles, why = everyone(f"{reason}; every reviewer is required.")
-    return {**request, "head": head(request["repo"], request["pr"]), "battery": REVIEW_BATTERY,
+    commit = head(request["repo"], request["pr"])
+    return {**request, "head": commit, "battery": REVIEW_BATTERY,
             "required": [*ALWAYS_REVIEW, *roles], "always": list(ALWAYS_REVIEW), "roles": roles,
-            **escalation(request["repo"], request["pr"]), "reason": why}
+            **escalation(request["repo"], request["pr"], commit), "reason": why}
