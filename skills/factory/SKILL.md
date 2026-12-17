@@ -56,6 +56,8 @@ On Mini, run disposable builds and checks through `/usr/local/libexec/mini-job r
 
 For work that needs a warm cache, use a repo-owned cache and record its owner and cleanup method in the task. Do not leave unowned cache directories in `/private/tmp`.
 
+Before launching a worker, the selector installs the rules its checkout declares in `agents.yaml` (ACR) or `tessl.json` (Tessl) when they are missing, as they are in every new worktree, and the brief names them. It refuses a worker whose rules cannot be installed with `invalid_input` and the reason; install them in that checkout and resubmit. See `skills/factory/rules.py`. Claude file-only workers load the checkout's project settings and `CLAUDE.md` with every hook disabled.
+
 Use native runs that exit after reporting. The selector saves each worker's output to its `log` and its exit status to its `exit_file`, and the worker's window closes when it exits. Keep one background `rex wait` per worker while taking ready work. Reuse its handle.
 
 - Find owned worker panes from their saved Rex references, not their labels.

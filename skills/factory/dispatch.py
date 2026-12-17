@@ -23,12 +23,14 @@ import time
 if __package__:
     from .burndown import note_launch, project, spare_pph, track
     from .closeout import INPUT, Kept, mark, scratch_dir
+    from .rules import RulesUnavailable, ensure as ensure_rules
     from . import reviewers
     from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
 else:
     from burndown import note_launch, project, spare_pph, track
     from closeout import INPUT, Kept, mark, scratch_dir
+    from rules import RulesUnavailable, ensure as ensure_rules
     import reviewers
     from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
@@ -478,12 +480,14 @@ ONE_SUITE = ("Run full test suites and heavy builds only through the host's capa
              "while one of yours is still running.")
 
 
-def worker_brief(worker):
+def worker_brief(worker, rules):
     role = worker.get("role")
     sections = [f"Role: {role}"] if role else []
     if role in ROLE_BRIEFS:
         sections.append(ROLE_BRIEFS[role])
     sections.append(worker.get("brief", worker["description"]))
+    sections.append(f"Follow the repository rules installed in this checkout from {' and '.join(rules)}."
+                    if rules else "This checkout declares no repository rules.")
     if worker["access"] in ("read", "write"):
         tools = "file-reading" if worker["access"] == "read" else "file-reading and file-editing"
         sections.append(
@@ -564,6 +568,12 @@ def dispatch(batch, session, jev_client=None, history=None):
         if error := description_error(worker):
             yield {"id": name, "status": "invalid_input", "reason": error}
             continue
+        # Before Jev: a worker that cannot get its repository's rules is not launched, so it spends no Jev call.
+        try:
+            rules = ensure_rules(worker["cwd"])
+        except RulesUnavailable as exc:
+            yield {"id": name, "status": "invalid_input", "reason": str(exc)}
+            continue
         matching = [route for route in worker["routes"] if routes[route]["access"] == worker["access"]]
         if worker.get("public"):
             matching = [route for route in matching
@@ -608,7 +618,7 @@ def dispatch(batch, session, jev_client=None, history=None):
             continue
         choice, spare = pick(fit, routes, pools, datetime.now(timezone.utc), rates, costs, assigned)
         route = routes[choice]
-        brief = worker_brief(worker)
+        brief = worker_brief(worker, rules)
         command = [
             brief if part == "{brief}" else part.replace("{model}", route["model"]).replace(
                 "{thinking}", route["thinking"]

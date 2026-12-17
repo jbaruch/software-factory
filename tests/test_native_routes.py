@@ -160,7 +160,7 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(grok[grok.index("--permission-mode") + 1], "bypassPermissions")
         self.assertEqual(grok[grok.index("--sandbox") + 1], "disabled")
 
-    def test_claude_file_profiles_load_no_inherited_settings_or_mcp(self):
+    def test_claude_file_profiles_load_project_rules_without_hooks_or_mcp(self):
         profiles = dict(native.profiles("claude", "claude"))
         self.assertIn("Read,Glob,Grep", profiles["read"])
         self.assertIn("Read,Glob,Grep,Edit,Write", profiles["write"])
@@ -168,7 +168,8 @@ class NativeRouteTest(unittest.TestCase):
             command = profiles[access]
             self.assertIn("--strict-mcp-config", command)
             self.assertNotIn("--mcp-config", command)
-            self.assertEqual(command[command.index("--setting-sources") + 1], "")
+            self.assertEqual(command[command.index("--setting-sources") + 1], "project")
+            self.assertEqual(json.loads(command[command.index("--settings") + 1]), {"disableAllHooks": True})
 
     def test_grok_reader_denies_mcp_tools(self):
         read = dict(native.profiles("grok", "grok"))["read"]
