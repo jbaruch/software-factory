@@ -204,18 +204,17 @@ class DropScratchTest(unittest.TestCase):
         unmarked = root / "unmarked"
         unmarked.mkdir()
         (unmarked / "work.txt").write_text("keep\n")
-        exit_file = root / "w-1.exit"
-        reap.drop_scratch(str(unmarked), exit_file)
+        reap.drop_scratch(str(unmarked))
         self.assertTrue((unmarked / "work.txt").exists())
         other = root / "other-kind"
         other.mkdir()
         (other / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory",
                                                                "kind": "reader"}))
-        reap.drop_scratch(str(other), exit_file)
+        reap.drop_scratch(str(other))
         bare = root / "bare-kind"
         bare.mkdir()
         (bare / ".factory-owner.json").write_text(json.dumps({"kind": "scratch"}))
-        reap.drop_scratch(str(bare), exit_file)
+        reap.drop_scratch(str(bare))
         self.assertTrue(bare.exists())
         self.assertTrue(other.exists())
         target = root / "target"
@@ -223,20 +222,28 @@ class DropScratchTest(unittest.TestCase):
         (target / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory", "kind": "scratch", "task": "t", "created_at": "x"}))
         link = root / "link"
         link.symlink_to(target)
-        reap.drop_scratch(str(link), exit_file)
+        reap.drop_scratch(str(link))
         self.assertTrue(target.exists())
-        reap.drop_scratch(str(target), exit_file)
+        self.assertIsNone(reap.drop_scratch(str(target)))
         self.assertFalse(target.exists())
-        self.assertFalse((root / "w-1.scratch-error").exists())
 
-    def test_a_scratch_that_will_not_delete_is_recorded_beside_the_exit_file(self):
+    def test_a_scratch_that_will_not_delete_fails_the_cleanup_the_foreman_reads(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         scratch = root / "scratch"
         scratch.mkdir()
-        (scratch / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory", "kind": "scratch", "task": "t", "created_at": "x"}))
-        with patch.object(reap.shutil, "rmtree", side_effect=PermissionError(13, "Permission denied")):
-            reap.drop_scratch(str(scratch), root / "w-1.exit")
-        self.assertIn("was not deleted", (root / "w-1.scratch-error").read_text())
+        (scratch / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory",
+                                                                 "kind": "scratch"}))
+        survivors, exit_file = root / "survivors", root / "w.exit"
+        Path(f"{exit_file}.staged").write_text("0\n")
+        with patch.object(reap, "reap", return_value=0), \
+             patch.object(reap.shutil, "rmtree", side_effect=PermissionError(13, "Permission denied")):
+            survivors.write_text(json.dumps({"cleanup": "ran", "processes": []}))
+            self.assertEqual(reap.settle("m-1-1-aaaa", survivors, None, exit_file, str(scratch)), 1)
+        record = json.loads(survivors.read_text())
+        self.assertEqual(record["cleanup"], "failed")
+        self.assertIn("was not deleted", record["error"])
+        self.assertIn("closeout.py worker removes it", record["error"])
+        self.assertEqual(exit_file.read_text(), "0\n")
 
 
 if __name__ == "__main__":

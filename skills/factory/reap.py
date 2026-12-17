@@ -11,7 +11,7 @@ one JSON object: {"cleanup": "ran" | "failed", "processes": [{"pid", "age", "sto
 "error"?}, where stopped_by is TERM, KILL, or ALIVE for a process that outlived SIGKILL, and an empty
 processes list means nothing was left. Then it deletes the attempt's scratch directory, the worker's TMPDIR, without
 a backup (operator decision, 2026-12-17): only a real directory carrying Factory's schema-1 scratch marker. A deletion
-that fails is recorded in <exit-file minus .exit>.scratch-error and left for closeout's sweep. Last, it writes the exit file: the status the launcher staged
+that fails turns the survivors file to {"cleanup": "failed", "error": ...} with the reason, and the watcher exits 1. Last, it writes the exit file: the status the launcher staged
 in <exit-file>.staged, or 129 when the launcher died first, as when the window was closed. Exits 0 once every
 survivor is gone, 1 if one outlived SIGKILL, 2 on a usage error. Matches only the exact marker and group,
 never a name or pattern.
@@ -161,10 +161,9 @@ def publish(path, text):
     os.replace(staging, path)
 
 
-def drop_scratch(scratch, exit_file):
+def drop_scratch(scratch):
     """Delete the attempt's scratch directory if it is a real directory carrying Factory's schema-1 scratch marker
-    (closeout.py documents the marker). A failure is written beside the exit file as <exit-file minus .exit>
-    .scratch-error, which closeout archives with the attempt's other files."""
+    (closeout.py documents the marker). Return why it could not be deleted, or None."""
     path = Path(scratch)
     try:
         marker = json.loads((path / ".factory-owner.json").read_text())
@@ -176,9 +175,21 @@ def drop_scratch(scratch, exit_file):
     try:
         shutil.rmtree(path)
     except OSError as exc:
-        with suppress(OSError):
-            Path(str(exit_file).removesuffix(".exit") + ".scratch-error").write_text(
-                f"{path} was not deleted: {exc}; closeout's sweep deletes it once idle\n")
+        return f"scratch {path} was not deleted ({exc}); closeout.py worker removes it"
+    return None
+
+
+def report_scratch(survivors_file, problem):
+    """Fold a scratch failure into the survivors file the foreman reads: cleanup failed, with the reason."""
+    try:
+        record = json.loads(Path(survivors_file).read_text())
+    except (OSError, ValueError):
+        record = {"processes": []}
+    if not isinstance(record, dict):
+        record = {"processes": []}
+    record["cleanup"] = "failed"
+    record["error"] = "; ".join(part for part in (record.get("error"), problem) if part)
+    publish(survivors_file, json.dumps(record) + "\n")
 
 
 def settle(marker, survivors_file, pgid_file, exit_file, scratch=""):
@@ -191,8 +202,10 @@ def settle(marker, survivors_file, pgid_file, exit_file, scratch=""):
             publish(survivors_file, json.dumps({"cleanup": "failed", "processes": [],
                                                 "error": f"{type(failure).__name__}: {failure}"}) + "\n")
     finally:
-        if scratch:
-            drop_scratch(scratch, exit_file)
+        if scratch and (problem := drop_scratch(scratch)):
+            code = 1
+            with suppress(OSError):
+                report_scratch(survivors_file, problem)
         staged = Path(f"{exit_file}.staged")
         try:
             status = staged.read_text()

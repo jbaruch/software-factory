@@ -70,7 +70,7 @@ INPUT = ".factory-input"
 # The files one worker attempt leaves in .factory-input: dispatch.py's log, brief, exit status, survivors and process
 # group, and the exit status's staging files from its launcher and reap.py.
 ATTEMPT_FILES = (".log", ".brief", ".exit", ".survivors", ".pgid", ".survivors.tmp", ".exit.tmp", ".exit.watching", ".exit.staged",
-                 ".exit.staged.tmp", ".scratch-error")
+                 ".exit.staged.tmp")
 SCHEMA_VERSION = 1
 # Operator decision, 2026-12-16: archives older than this are deleted by the sweep, which reports each one.
 RETENTION_DAYS = 30
