@@ -9,7 +9,7 @@ from unittest.mock import patch
 with patch.object(sys, "dont_write_bytecode", True):
     from skills.factory import budgets
 
-VALID = {"schema_version": 1, "currency": "USD",
+VALID = {"schema_version": 2, "currency": "USD",
          "providers": {"x-api": {"monthly": 100, "reset_day": 15, "timezone": "America/Chicago", "enforced": True},
                        "typesafe": {"monthly": 20, "per_request": 0.002, "enforced": False},
                        "github-actions": {"monthly": 0},
@@ -34,12 +34,21 @@ class BudgetsTest(unittest.TestCase):
         self.write({k: v for k, v in VALID.items() if k != "quota"})
         self.assertNotIn("quota", budgets.load(self.path))
 
+    def test_a_version_1_file_without_enforced_stays_valid(self):
+        old = {**VALID, "schema_version": 1,
+               "providers": {name: {k: v for k, v in budget.items() if k != "enforced"}
+                             for name, budget in VALID["providers"].items()}}
+        self.write(old)
+        self.assertEqual(budgets.load(self.path), old)
+
     def test_no_file_means_no_budgets(self):
         self.assertEqual(budgets.load(self.path), {})
 
     def test_each_malformed_shape_is_refused_with_what_to_fix(self):
         for change, message in (
-            ({"schema_version": 2}, "Set schema_version to 1"),
+            ({"schema_version": 3}, "Set schema_version to 1 or 2"),
+            ({"schema_version": True}, "Set schema_version to 1 or 2"),
+            ({"schema_version": 1}, "Set schema_version to 2 to use providers.x-api.enforced"),
             ({"currency": "usd"}, "three-letter ISO 4217"),
             ({"providers": [100]}, "providers as an object"),
             ({"providers": {"X API": {"monthly": 1}}}, "lowercase words joined by hyphens"),
