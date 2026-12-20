@@ -190,6 +190,16 @@ class NativeRouteTest(unittest.TestCase):
             self.assertEqual(command[command.index("--setting-sources") + 1], "project")
             self.assertEqual(json.loads(command[command.index("--settings") + 1]), {"disableAllHooks": True})
 
+    def test_an_unusable_quota_folder_makes_every_provider_unavailable_with_the_reason(self):
+        with TemporaryDirectory() as home:
+            blocker = Path(home, "quota")
+            blocker.write_text("a file where the folder should be\n")
+            with patch.object(native, "QUOTA_WORKSPACE", blocker):
+                subscriptions, routes, unavailable = native.discover("test", {"read"}, {"PATH": "/bin"})
+        self.assertEqual((subscriptions, routes), ({}, {}))
+        self.assertEqual(set(unavailable), set(native.PROVIDERS))
+        self.assertIn("cannot create the quota folder", unavailable["grok"])
+
     def test_grok_reader_denies_mcp_tools(self):
         read = dict(native.profiles("grok", "grok"))["read"]
         self.assertEqual(read[read.index("--deny") + 1], "mcp__*")

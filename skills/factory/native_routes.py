@@ -394,8 +394,15 @@ def profiles(provider, binary):
         yield "write-shell", unconfined
 
 
+PROVIDERS = ("codex", "claude", "grok", "agy")
+
+
 def discover(session, accesses, env):
-    QUOTA_WORKSPACE.mkdir(parents=True, exist_ok=True)
+    try:
+        QUOTA_WORKSPACE.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        reason = f"cannot create the quota folder {QUOTA_WORKSPACE} ({exc.strerror}); make it a writable directory"
+        return {}, {}, {provider: reason for provider in PROVIDERS}
     cwd = str(QUOTA_WORKSPACE)
     subscriptions, routes, unavailable = {}, {}, {}
 
@@ -426,7 +433,7 @@ def discover(session, accesses, env):
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         for provider, pools, options, error in executor.map(
-            lambda pair: probe(*pair), (("codex", codex), ("claude", claude), ("grok", grok), ("agy", agy)),
+            lambda pair: probe(*pair), zip(PROVIDERS, (codex, claude, grok, agy)),
         ):
             subscriptions.update(pools)
             routes.update(options)
