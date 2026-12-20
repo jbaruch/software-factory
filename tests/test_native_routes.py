@@ -25,6 +25,21 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(reading["Current week (Fable)"]["remaining_pct"], 100)
         self.assertEqual([item["period_hours"] for item in reading.values()], [5, 168, 168])
 
+    def test_claude_code_2_1_345_day_of_window_note_is_read(self):
+        # The /usage panel from jbaruch/software-factory#375.
+        reading = native.claude_reading(
+            "  Current week (all models)\n"
+            "  ███████████████████████████████████┃██████▌        85% used\n"
+            "  Resets Dec 12 at 4pm (America/Chicago) · day 5 of 7\n\n"
+            "  Current week (Fable)\n"
+            "  █████                              ┃               10% used\n"
+            "  Resets Dec 12 at 4pm (America/Chicago)\n",
+            now=READ_AT,
+        )
+        assert reading is not None
+        self.assertEqual(reading["Current week (all models)"]["remaining_pct"], 15)
+        self.assertEqual(reading["Current week (Fable)"]["remaining_pct"], 90)
+
     def test_a_reset_further_than_one_period_away_is_unavailable(self):
         now = datetime(2024, 12, 7, 16, tzinfo=CST)
         pools = {"grok": {"windows": [native.window("weekly", 50, "2024-12-14T16:01:00-06:00", 168)]}}
@@ -62,9 +77,11 @@ class NativeRouteTest(unittest.TestCase):
 
     def test_native_reset_rejects_extra_content_on_the_same_row(self):
         grok = "Weekly limit (SuperGrok)\n21%\nResets: December 9, 10:40 unexpected\n"
-        claude = "Current week (all models)\n7% used\nResets Dec 12 at 4pm (America/Chicago) unexpected\n"
+        claude = "Current week (all models)\n7% used\nResets Dec 12 at 4pm (America/Chicago){}\n"
         self.assertIsNone(native.grok_reading(grok, now=READ_AT))
-        self.assertIsNone(native.claude_reading(claude, now=READ_AT))
+        for extra in (" unexpected", " · unavailable", " · day 5 of 7 extra"):
+            with self.subTest(extra=extra):
+                self.assertIsNone(native.claude_reading(claude.format(extra), now=READ_AT))
 
     @patch.object(native, "output")
     def test_probe_closes_its_pane_without_answering_a_trust_prompt(self, output):
