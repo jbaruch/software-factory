@@ -66,6 +66,11 @@ def pool(label, windows):
     return {"snapshot": label, "windows": windows}
 
 
+# Quota belongs to the account, not to a checkout, so every native quota view opens in this one Factory folder,
+# whatever checkout the foreman is in. The operator trusts it once in each CLI that asks (#375).
+QUOTA_WORKSPACE = Path.home() / ".local/state/software-factory/claude-usage-workspace"
+
+
 def usage_panel(binary, provider, cwd, env, session, read, flags=()):
     new = json.loads(output(
         ["rex", "window", "new", "-s", session, "-c", cwd, "--shell=none", "--focus=false",
@@ -80,7 +85,8 @@ def usage_panel(binary, provider, cwd, env, session, read, flags=()):
         while time.monotonic() < deadline:
             screen = output(["rex", "capture", *target, "--trim", "--unwrap"], cwd, env)
             if "Do you trust the contents" in screen or "Yes, I trust this folder" in screen:
-                raise Unavailable(f"{cwd} is not trusted; set FACTORY_PROBE_CWD to a trusted checkout for native quota")
+                raise Unavailable(f"{cwd} is not trusted; run {provider} there once and trust the folder to read its "
+                                  "native quota")
             if entered:
                 reading = read(screen)
                 if reading:
@@ -388,8 +394,16 @@ def profiles(provider, binary):
         yield "write-shell", unconfined
 
 
+PROVIDERS = ("codex", "claude", "grok", "agy")
+
+
 def discover(session, accesses, env):
-    cwd = str(Path(env.get("FACTORY_PROBE_CWD", os.getcwd())).resolve())
+    try:
+        QUOTA_WORKSPACE.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        reason = f"cannot create the quota folder {QUOTA_WORKSPACE} ({exc.strerror}); make it a writable directory"
+        return {}, {}, {provider: reason for provider in PROVIDERS}
+    cwd = str(QUOTA_WORKSPACE)
     subscriptions, routes, unavailable = {}, {}, {}
 
     def probe(provider, collect):
@@ -419,7 +433,7 @@ def discover(session, accesses, env):
 
     with ThreadPoolExecutor(max_workers=4) as executor:
         for provider, pools, options, error in executor.map(
-            lambda pair: probe(*pair), (("codex", codex), ("claude", claude), ("grok", grok), ("agy", agy)),
+            lambda pair: probe(*pair), zip(PROVIDERS, (codex, claude, grok, agy)),
         ):
             subscriptions.update(pools)
             routes.update(options)
