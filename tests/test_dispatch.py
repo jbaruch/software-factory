@@ -469,6 +469,48 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_a_judge_gets_the_top_tier_and_thinking_without_asking_jev(self, rex, opener):
+        data = batch()
+        data["workers"][0]["role"] = "judge"
+        data["routes"]["top"] = {**data["routes"]["small"], "model": "gpt-6.3-astra", "thinking": "xhigh"}
+        data["routes"]["strong"] = {**data["routes"]["small"], "model": "gpt-6.2-astra", "thinking": "xhigh"}
+        data["workers"][0]["routes"] += ["top", "strong"]
+
+        result, = dispatch.dispatch(data, "test-session")
+
+        opener.assert_not_called()
+        self.assertEqual((result["status"], result["route"]), ("pane_opened", "top"))
+        self.assertEqual((result["needs"]["model_tier"], result["needs"]["thinking"]), ("tier-5", "xhigh"))
+        self.assertIn("Do not investigate", rex.call_args.args[0][-1])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_a_judges_quota_counts_its_own_launch(self, rex, opener):
+        data = batch()
+        data["workers"][0]["role"] = "judge"
+        data["routes"]["top"] = {**data["routes"]["small"], "model": "gpt-6.3-astra", "thinking": "xhigh"}
+        data["workers"][0]["routes"] += ["top"]
+        for cost, line in ((0, dispatch.QUOTA_SPARE), (10_000, dispatch.QUOTA_SHORT)):
+            with self.subTest(cost=cost), patch.object(dispatch, "LAUNCH_POINTS", cost):
+                dispatch.dispatch(data, "test-session").__next__()
+                self.assertIn(line, rex.call_args.args[0][-1])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_a_judge_is_routed_past_jevs_brief_limit(self, rex, opener):
+        data = batch()
+        data["workers"][0].update(role="judge", brief="evidence " * dispatch.MAX_BRIEF)
+        data["routes"]["top"] = {**data["routes"]["small"], "model": "gpt-6.3-astra", "thinking": "xhigh"}
+        data["workers"][0]["routes"] += ["top"]
+        result, = dispatch.dispatch(data, "test-session")
+        opener.assert_not_called()
+        self.assertEqual((result["status"], result["route"]), ("pane_opened", "top"))
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_unnamed_role_asks_only_for_a_route_and_adds_no_role_brief(self, rex, opener):
         fixture = batch()
         del fixture["workers"][0]["role"]
@@ -665,6 +707,13 @@ class DispatchTest(unittest.TestCase):
                 self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\nOne specific result.\n\n"
                                          "Follow the repository rules installed in this checkout from agents.yaml "
                                          f"and tessl.json.\n\n{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n{dispatch.STOP_BY_PID}")
+
+    def test_a_judge_on_short_quota_may_not_order_another_redesign(self):
+        judge = {"role": "judge", "description": "Rule on the blocked redesign.", "access": "read"}
+        self.assertIn(dispatch.QUOTA_SHORT, dispatch.worker_brief(judge, [], -0.5))
+        self.assertIn(dispatch.QUOTA_SHORT, dispatch.worker_brief(judge, [], 0.0))
+        self.assertIn(dispatch.QUOTA_SPARE, dispatch.worker_brief(judge, [], 0.01))
+        self.assertNotIn("Subscription quota", dispatch.worker_brief({**judge, "role": "qa"}, [], -0.5))
 
     def test_shell_reviewer_may_run_checks_but_not_change_state(self):
         prompt = dispatch.worker_brief({"role": "code-review", "description": "Review the diff.", "access": "read-shell"},

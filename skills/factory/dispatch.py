@@ -54,6 +54,9 @@ THINKING_QUESTION = "worker-thinking-tier-v1"
 # An answer whose own probability is below this goes to the foreman. In the 284-case replay it sent 20 (7%) of the
 # most split answers there, such as a 0.37 tier-5 rating of a two-line fix (operator-approved floor, 2026-12-16).
 MIN_PROBABILITY = 0.4
+# Roles whose needs are fixed, not asked (operator decision, 2026-12-17): a judge rules on a disagreement that
+# already went through the review rounds, so it always gets the top model tier and the deepest thinking.
+FIXED_NEEDS = {"judge": ("tier-5", "xhigh")}
 HISTORY = Path.home() / ".local/state/software-factory/quota-history-v1.sqlite3"
 # Points of a window one launch is assumed to spend while the history has too few launches to measure it
 # (operator-approved fallback, 2026-12-16). Real costs replace it once a pool has three launches in six hours.
@@ -412,8 +415,12 @@ def jev_brief(worker):
 
 
 def ask_tiers(client, worker):
-    """Ask Jev the model and thinking tiers the task needs. It sees the task, never quota or providers."""
+    """Ask Jev the model and thinking tiers the task needs. It sees the task, never quota or providers. A role in
+    FIXED_NEEDS is not asked."""
     role = worker.get("role")
+    if role in FIXED_NEEDS:
+        model, thinking = FIXED_NEEDS[role]
+        return (model, 1.0), (thinking, 1.0)
     state = {"role": role, "role_instructions": ROLE_BRIEFS.get(role), "task": worker["description"],
              "brief": jev_brief(worker), "access": worker["access"], "public": worker.get("public", False)}
     questions = {
@@ -480,11 +487,20 @@ ONE_SUITE = ("Run full test suites and heavy builds only through the host's capa
              "while one of yours is still running.")
 
 
-def worker_brief(worker, rules):
+# A judge's redesign loop is paced by quota (operator decision, 2026-12-20, under coding-policy's Operating Cost
+# rule): another redesign is allowed only while the judge's subscription still has spare quota after its own launch
+# (spare_pph above zero).
+QUOTA_SPARE = "Subscription quota: spare."
+QUOTA_SHORT = "Subscription quota: short. Do not order another redesign: bring in the operator."
+
+
+def worker_brief(worker, rules, spare=None):
     role = worker.get("role")
     sections = [f"Role: {role}"] if role else []
     if role in ROLE_BRIEFS:
         sections.append(ROLE_BRIEFS[role])
+    if role == "judge" and spare is not None:
+        sections.append(QUOTA_SPARE if spare > 0 else QUOTA_SHORT)
     sections.append(worker.get("brief", worker["description"]))
     sections.append(f"Follow the repository rules installed in this checkout from {' and '.join(rules)}."
                     if rules else "This checkout declares no repository rules.")
@@ -600,7 +616,12 @@ def dispatch(batch, session, jev_client=None, history=None):
             yield {"id": name, "status": "not_sure", "reason": reason, "eligible_routes": eligible}
             continue
         role, reason, needs = worker.get("role"), problem, None
-        if problem is None and len(jev_brief(worker)) > MAX_BRIEF:
+        if role in FIXED_NEEDS and problem is None:
+            # Jev is not asked, so its brief limit does not apply: a judge's brief carries the evidence it rules on.
+            (model_need, model_p), (thinking_need, thinking_p) = ask_tiers(client, worker)
+            needs = {"model_tier": model_need, "thinking": thinking_need,
+                     "probabilities": {"model_tier": model_p, "thinking": thinking_p}}
+        elif problem is None and len(jev_brief(worker)) > MAX_BRIEF:
             reason = f"The brief is longer than the {MAX_BRIEF} characters Jev reads. Choose the route by hand."
         elif problem is None:
             try:
@@ -625,7 +646,13 @@ def dispatch(batch, session, jev_client=None, history=None):
             continue
         choice, spare = pick(fit, routes, pools, datetime.now(timezone.utc), rates, costs, assigned)
         route = routes[choice]
-        brief = worker_brief(worker, rules)
+        quota = None
+        if role == "judge":
+            # The pool's spare rate once this launch is counted, unrounded: the judge's own run uses quota too.
+            shared = pools[route["pool"]].get("shared_pool", route["pool"])
+            quota = pool_spare(route["pool"], pools[route["pool"]], datetime.now(timezone.utc), rates, costs,
+                               assigned + Counter({shared: 1}))
+        brief = worker_brief(worker, rules, quota)
         command = [
             brief if part == "{brief}" else part.replace("{model}", route["model"]).replace(
                 "{thinking}", route["thinking"]

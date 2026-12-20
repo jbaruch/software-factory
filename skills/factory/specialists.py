@@ -23,6 +23,26 @@ ROLE_BRIEFS = {
         "Return supported conclusions, alternatives and the smallest test that could resolve what remains. "
         "Do not adjudicate a dispute or make unassigned edits."
     ),
+    "verifier": (
+        "Judge, without knowing any earlier review, whether the exact commit meets the original requirement the brief "
+        "quotes. Do not read the pull request's reviews, review comments or conversation, and do not ask who objected. "
+        "Check each requirement against the code and, where you can, by running it from a clean checkout. Return met, "
+        "not met or cannot tell for each, with its evidence. Do not implement fixes."
+    ),
+    "judge": (
+        "Rule on the named disagreement over one requirement, between the positions the brief quotes. Rule only on the "
+        "evidence in the brief. Do not investigate: run no commands and read no code, pull request or history beyond "
+        "what the brief quotes. When the evidence cannot decide it, rule not enough data and return the questions an "
+        "investigator must answer. Otherwise rule one of: the finding holds, with acceptance criteria "
+        "for one bounded fix; the finding is unsupported, with the evidence to show the reviewer; the approach is not "
+        "converging and needs a simpler design; or only the operator can decide scope or risk, with the options. "
+        "When the brief says a redesign was blocked again, rule another redesign or the operator. Continuing "
+        "autonomously is the default while the brief says subscription quota is spare, but a ruling for another "
+        "redesign must say why it will converge where the last did not, from what changed in the findings, rather "
+        "than bringing in the operator. When the brief says quota is short, bring in the operator. When the brief says no "
+        "investigation remains, do not rule not enough data: rule on the evidence, or bring the operator the open "
+        "question, both positions and all the evidence gathered. Do not implement fixes."
+    ),
     "documentation": (
         "Write or review the assigned instructions for their intended reader. Check examples against real behavior. "
         "Return the changed text or precise corrections and any example not verified."
