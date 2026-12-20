@@ -695,6 +695,12 @@ class DispatchTest(unittest.TestCase):
                                          "Follow the repository rules installed in this checkout from agents.yaml "
                                          f"and tessl.json.\n\n{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n{dispatch.STOP_BY_PID}")
 
+    def test_a_judge_on_short_quota_may_not_order_another_redesign(self):
+        judge = {"role": "judge", "description": "Rule on the blocked redesign.", "access": "read"}
+        self.assertIn(dispatch.QUOTA_SHORT, dispatch.worker_brief(judge, [], -0.5))
+        self.assertIn(dispatch.QUOTA_SPARE, dispatch.worker_brief(judge, [], 0.0))
+        self.assertNotIn("Subscription quota", dispatch.worker_brief({**judge, "role": "qa"}, [], -0.5))
+
     def test_shell_reviewer_may_run_checks_but_not_change_state(self):
         prompt = dispatch.worker_brief({"role": "code-review", "description": "Review the diff.", "access": "read-shell"},
                                        [])

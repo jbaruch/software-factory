@@ -37,8 +37,9 @@ ROLE_BRIEFS = {
         "for one bounded fix; the finding is unsupported, with the evidence to show the reviewer; the approach is not "
         "converging and needs a simpler design; or only the operator can decide scope or risk, with the options. "
         "When the brief says a redesign was blocked again, rule another redesign or the operator. Continuing "
-        "autonomously is the default, but a ruling for another redesign must say why it will converge where the last "
-        "did not, from what changed in the findings, rather than bringing in the operator. When the brief says no "
+        "autonomously is the default while the brief says subscription quota is spare, but a ruling for another "
+        "redesign must say why it will converge where the last did not, from what changed in the findings, rather "
+        "than bringing in the operator. When the brief says quota is short, bring in the operator. When the brief says no "
         "investigation remains, do not rule not enough data: rule on the evidence, or bring the operator the open "
         "question, both positions and all the evidence gathered. Do not implement fixes."
     ),
