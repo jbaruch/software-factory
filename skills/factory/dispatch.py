@@ -24,6 +24,7 @@ if __package__:
     from .burndown import note_launch, project, spare_pph, track
     from .closeout import INPUT, Kept, mark, scratch_dir
     from .rules import RulesUnavailable, ensure as ensure_rules
+    from .seats import note_foreman
     from . import reviewers
     from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
@@ -31,6 +32,7 @@ else:
     from burndown import note_launch, project, spare_pph, track
     from closeout import INPUT, Kept, mark, scratch_dir
     from rules import RulesUnavailable, ensure as ensure_rules
+    from seats import note_foreman
     import reviewers
     from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
@@ -704,6 +706,11 @@ def dispatch(batch, session, jev_client=None, history=None):
                     note_launch(history, shared, datetime.now(timezone.utc))
                 except (OSError, sqlite3.Error) as exc:
                     print(f"Quota history did not record this launch ({exc}).", file=sys.stderr)
+            # Marks this Rex session as a foreman's, so the seats stop hook checks its seats.
+            try:
+                note_foreman(session)
+            except OSError as exc:
+                print(f"The seats hook will not check this session: {exc}.", file=sys.stderr)
             yield {**result, "status": "pane_opened", "rex": rex}
 
 

@@ -13,15 +13,17 @@ def check(root: Path = ROOT) -> None:
                              "hooks:", "-", "id:", "factory-session-start", "event:", "session-start",
                              "path:", "skills/factory/closeout.py", "args:", "[hook]",
                              "-", "id:", "factory-session-end", "event:", "session-end",
-                             "path:", "skills/factory/closeout.py", "args:", "[hook]"]:
-        raise ValueError("The package must declare only the Factory skill and its closeout hook")
+                             "path:", "skills/factory/closeout.py", "args:", "[hook]",
+                             "-", "id:", "factory-seats", "event:", "stop",
+                             "path:", "skills/factory/seats.py", "args:", "[hook]"]:
+        raise ValueError("The package must declare only the Factory skill, its closeout hooks and its seats hook")
 
     skill = root / "skills/factory"
     files = {path.relative_to(skill).as_posix() for path in skill.rglob("*") if path.is_file()}
     if files != {
         "SKILL.md", "references/model-selection.md", "references/model-ledger.md", "references/specialists.md",
         "budgets.py", "burndown.py", "closeout.py", "dispatch.py", "native_routes.py", "reap.py", "reviewers.py",
-        "rules.py", "specialists.py",
+        "rules.py", "seats.py", "specialists.py",
     }:
         raise ValueError("The Factory skill must contain only its instructions and selector")
 
