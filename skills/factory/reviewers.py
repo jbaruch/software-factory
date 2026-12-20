@@ -13,8 +13,8 @@ the TypeSafe credential. Output, one JSON object: `{"repo", "pr", "head", "batte
 commit every piece of evidence was read at: the diff is read by commit, never as the PR's moving tip. Ask again after a
 push. `blocked_rounds` counts the PR's commits that a review has already blocked with CHANGES_REQUESTED, and `next`
 says what to do if the review of `head` blocks too: `fix`, `verify` (a blind verifier first), `redesign` (no further
-fix; architecture) or `judge` (a redesign was blocked too: the judge orders another redesign or brings in the
-operator). A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
+fix; architecture), `judge` (a redesign was blocked too: the judge orders another redesign or brings in the
+operator) or `operator` (the judge's redesigns are used up: the PR goes to the operator). A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
 [], "split": true, "reason"}`, with no escalation: it goes back to be split.
 
 Review calls are not recorded: a PR's title, description, paths and diff come from its author and can carry a
@@ -82,10 +82,12 @@ class TooLarge(Exception):
 # repos: the chance of another block was 62% after one block and 58% after two, so two is a normal fix cycle; it
 # rose to 69% after three and stayed near 80% from four on, where a PR is in a loop. Every block after the redesign
 # goes to a judge, which continues autonomously by default and must justify another redesign over the operator. The
-# loop is paced by quota, not a count: dispatch tells the judge when its subscription is short, and then it must bring
-# in the operator (operator decisions, 2026-12-17 and 2026-12-20).
+# loop is paced by quota, since dispatch tells the judge when its subscription is short, and bounded by count, since
+# Operating Cost requires retries to be finite: the judge rules on at most JUDGED_REDESIGNS blocks, then the PR goes
+# to the operator (operator decisions, 2026-12-17 and 2026-12-20).
 VERIFY_AT = 3
 REDESIGN_AT = 4
+JUDGED_REDESIGNS = 3
 
 
 def gh(*args, diff=False):
@@ -125,8 +127,8 @@ def escalation(repo, number, head):
                  '.[] | select(.state == "CHANGES_REQUESTED") | .commit_id')
     commits = set(blocked.split())
     rounds = len(commits | {head})
-    step = ("judge" if rounds > REDESIGN_AT else "redesign" if rounds == REDESIGN_AT
-            else "verify" if rounds == VERIFY_AT else "fix")
+    step = ("operator" if rounds > REDESIGN_AT + JUDGED_REDESIGNS else "judge" if rounds > REDESIGN_AT
+            else "redesign" if rounds == REDESIGN_AT else "verify" if rounds == VERIFY_AT else "fix")
     return {"blocked_rounds": len(commits), "next": step}
 
 
