@@ -488,7 +488,8 @@ ONE_SUITE = ("Run full test suites and heavy builds only through the host's capa
 
 
 # A judge's redesign loop is paced by quota (operator decision, 2026-12-20, under coding-policy's Operating Cost
-# rule): another redesign is allowed only while the judge's own subscription has spare quota (spare_pph >= 0).
+# rule): another redesign is allowed only while the judge's subscription still has spare quota after its own launch
+# (spare_pph above zero).
 QUOTA_SPARE = "Subscription quota: spare."
 QUOTA_SHORT = "Subscription quota: short. Do not order another redesign: bring in the operator."
 
@@ -499,7 +500,7 @@ def worker_brief(worker, rules, spare=None):
     if role in ROLE_BRIEFS:
         sections.append(ROLE_BRIEFS[role])
     if role == "judge" and spare is not None:
-        sections.append(QUOTA_SPARE if spare >= 0 else QUOTA_SHORT)
+        sections.append(QUOTA_SPARE if spare > 0 else QUOTA_SHORT)
     sections.append(worker.get("brief", worker["description"]))
     sections.append(f"Follow the repository rules installed in this checkout from {' and '.join(rules)}."
                     if rules else "This checkout declares no repository rules.")
@@ -645,7 +646,13 @@ def dispatch(batch, session, jev_client=None, history=None):
             continue
         choice, spare = pick(fit, routes, pools, datetime.now(timezone.utc), rates, costs, assigned)
         route = routes[choice]
-        brief = worker_brief(worker, rules, spare)
+        quota = None
+        if role == "judge":
+            # The pool's spare rate once this launch is counted, unrounded: the judge's own run uses quota too.
+            shared = pools[route["pool"]].get("shared_pool", route["pool"])
+            quota = pool_spare(route["pool"], pools[route["pool"]], datetime.now(timezone.utc), rates, costs,
+                               assigned + Counter({shared: 1}))
+        brief = worker_brief(worker, rules, quota)
         command = [
             brief if part == "{brief}" else part.replace("{model}", route["model"]).replace(
                 "{thinking}", route["thinking"]

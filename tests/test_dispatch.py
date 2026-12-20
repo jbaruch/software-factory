@@ -486,6 +486,19 @@ class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_a_judges_quota_counts_its_own_launch(self, rex, opener):
+        data = batch()
+        data["workers"][0]["role"] = "judge"
+        data["routes"]["top"] = {**data["routes"]["small"], "model": "gpt-6.3-astra", "thinking": "xhigh"}
+        data["workers"][0]["routes"] += ["top"]
+        for cost, line in ((0, dispatch.QUOTA_SPARE), (10_000, dispatch.QUOTA_SHORT)):
+            with self.subTest(cost=cost), patch.object(dispatch, "LAUNCH_POINTS", cost):
+                dispatch.dispatch(data, "test-session").__next__()
+                self.assertIn(line, rex.call_args.args[0][-1])
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_a_judge_is_routed_past_jevs_brief_limit(self, rex, opener):
         data = batch()
         data["workers"][0].update(role="judge", brief="evidence " * dispatch.MAX_BRIEF)
@@ -698,7 +711,8 @@ class DispatchTest(unittest.TestCase):
     def test_a_judge_on_short_quota_may_not_order_another_redesign(self):
         judge = {"role": "judge", "description": "Rule on the blocked redesign.", "access": "read"}
         self.assertIn(dispatch.QUOTA_SHORT, dispatch.worker_brief(judge, [], -0.5))
-        self.assertIn(dispatch.QUOTA_SPARE, dispatch.worker_brief(judge, [], 0.0))
+        self.assertIn(dispatch.QUOTA_SHORT, dispatch.worker_brief(judge, [], 0.0))
+        self.assertIn(dispatch.QUOTA_SPARE, dispatch.worker_brief(judge, [], 0.01))
         self.assertNotIn("Subscription quota", dispatch.worker_brief({**judge, "role": "qa"}, [], -0.5))
 
     def test_shell_reviewer_may_run_checks_but_not_change_state(self):
