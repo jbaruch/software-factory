@@ -13,8 +13,15 @@ setting blocks once with its repair. It never blocks because it could not read R
 A busy seat is a window in the session titled `<provider>/<model> <effort> · <role> · <id>`, the title dispatch.py
 gives each worker, whose block still runs a process. The seat count is `seats` in the project's `.factory.json`,
 default DEFAULT_SEATS.
+
+Foreman record: this module owns `~/.local/state/software-factory/foremen/<session>.json`. dispatch.py writes it
+through note_foreman when it opens a worker pane; the hook reads it. Schema version 1:
+`{"schema_version": 1, "owner": "software-factory", "kind": "foreman", "session": <Rex session ID>,
+"marked_at": <ISO 8601 UTC>}`. Every field is always present. A missing, unreadable or other-version record means
+"not a foreman", so the hook stays silent; the next dispatch rewrites it at the current version.
 """
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -27,6 +34,7 @@ DEFAULT_SEATS = 6
 SETTINGS = ".factory.json"
 # ACR installs this hook as a lone file, so it names closeout.py's state folder itself instead of importing it.
 FOREMEN = Path.home() / ".local/state/software-factory/foremen"
+SCHEMA_VERSION = 1
 TITLE = re.compile(r"[^/\s]+/\S+ \S+ · [^·]+ · .+")
 
 
@@ -35,13 +43,27 @@ class Unreadable(Exception):
 
 
 def foreman_mark(session):
-    """The file that records that dispatch.py opened a worker in this Rex session."""
-    return FOREMEN / session.rpartition(":")[2]
+    """The record that dispatch.py opened a worker in this Rex session."""
+    return FOREMEN / f"{session.rpartition(':')[2]}.json"
 
 
 def note_foreman(session):
     FOREMEN.mkdir(mode=0o700, parents=True, exist_ok=True)
-    foreman_mark(session).touch()
+    record = {"schema_version": SCHEMA_VERSION, "owner": "software-factory", "kind": "foreman", "session": session,
+              "marked_at": datetime.now(timezone.utc).isoformat()}
+    target = foreman_mark(session)
+    staged = target.with_suffix(".tmp")
+    staged.write_text(json.dumps(record) + "\n")
+    staged.replace(target)
+
+
+def is_foreman(session):
+    try:
+        record = json.loads(foreman_mark(session).read_text())
+    except (OSError, ValueError):
+        return False
+    return (isinstance(record, dict) and record.get("schema_version") == SCHEMA_VERSION
+            and record.get("kind") == "foreman" and record.get("session") == session)
 
 
 def seat_count(project):
@@ -77,7 +99,10 @@ def busy_seats(session):
         blocks = [block.get("block_id") for layer in window.get("layers", []) for block in layer.get("blocks", [])]
         for block in blocks:
             view = rex("block", "call", "process", "-s", session, "-b", block)
-            if isinstance(view, dict) and isinstance(view.get("child"), dict):
+            # Rex reports a running process as its child, its foreground process or both, as dispatch.py reads it.
+            processes = (view.get("child"), view.get("foreground")) if isinstance(view, dict) else ()
+            if any(isinstance(process, dict) and type(process.get("pid")) is int and process["pid"] > 0
+                   for process in processes):
                 busy.append(label)
                 break
     return busy
@@ -93,7 +118,7 @@ def hook(payload, environ):
     """Return the stop reply: {} to let the turn end, or a block naming the idle seats."""
     session = environ.get("REX_SESSION")
     if (payload.get("stop_hook_active") or environ.get("FACTORY_WORKER") or not session
-            or not foreman_mark(session).exists()):
+            or not is_foreman(session)):
         return {}
     project = environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd()
     try:

@@ -14,25 +14,26 @@ SESSION = "session:01a2018c-6793-7776-8d78-c16a18e518b8"
 
 
 def rex_view(windows):
-    """A fake `rex` that lists `windows` ({label: running}) and answers each block's process readback."""
+    """A fake `rex` that lists `windows` ({label: how Rex shows its process}) and answers each block's readback."""
     def run(argv, **kwargs):
         if argv[1:3] == ["window", "ls"]:
             body = {"windows": [{"label": label, "layers": [{"blocks": [{"block_id": f"block:{index}"}]}]}
                                 for index, label in enumerate(windows)]}
         else:
             running = list(windows.values())[int(argv[-1].split(":")[1])]
-            body = ({"child": {"pid": 4242}, "last_exit": None} if running
-                    else {"last_exit": {"exit_code": 0}})
+            body = ({"child": {"pid": 4242}, "last_exit": None} if running == "child"
+                    else {"foreground": {"pid": 4243}, "last_exit": None} if running == "foreground"
+                    else {"child": {"pid": 0}, "last_exit": {"exit_code": 0}})
         return subprocess.CompletedProcess(argv, 0, json.dumps(body), "")
     return run
 
 
 WORKERS = {
-    "foreman": True,
-    "codex/gpt-6.2-sol medium · writer · w-1998": True,
-    "claude/opus-5.5 high · code-review · rv-12": True,
-    "codex/gpt-6.2-astra high · writer · w-done": False,
-    "zsh": True,
+    "foreman": "child",
+    "codex/gpt-6.2-sol medium · writer · w-1998": "child",
+    "claude/opus-5.5 high · code-review · rv-12": "foreground",
+    "codex/gpt-6.2-astra high · writer · w-done": "exited",
+    "zsh": "child",
 }
 
 
@@ -71,6 +72,20 @@ class SeatsTest(unittest.TestCase):
             reply, rex = self.stop(payload=payload, env=env)
             self.assertEqual(reply, {})
             rex.assert_not_called()
+
+    def test_an_unreadable_or_other_version_foreman_record_keeps_the_hook_silent(self):
+        mark = seats.foreman_mark(SESSION)
+        record = json.loads(mark.read_text())
+        self.assertEqual({key: record[key] for key in ("schema_version", "owner", "kind", "session")},
+                         {"schema_version": 1, "owner": "software-factory", "kind": "foreman", "session": SESSION})
+        for text in ("", "{", json.dumps({**record, "schema_version": 2}),
+                     json.dumps({**record, "session": "session:another"})):
+            mark.write_text(text)
+            reply, rex = self.stop()
+            self.assertEqual(reply, {})
+            rex.assert_not_called()
+        seats.note_foreman(SESSION)
+        self.assertEqual(self.stop()[0]["decision"], "block")
 
     def test_an_unusable_seat_setting_blocks_with_its_repair(self):
         for text in ("{", '{"seats": 0}', '{"seats": "6"}', "[6]"):
