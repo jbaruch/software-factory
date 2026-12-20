@@ -1,5 +1,7 @@
 from datetime import datetime
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -89,7 +91,7 @@ class NativeRouteTest(unittest.TestCase):
             json.dumps({"window_id": "owned", "block_ids": ["block"]}),
             "Do you trust the contents of this directory?", "",
         ]
-        with self.assertRaisesRegex(native.Unavailable, "^/wt is not trusted; set FACTORY_PROBE_CWD to a trusted"):
+        with self.assertRaisesRegex(native.Unavailable, "^/wt is not trusted; run grok there once and trust the folder"):
             native.usage_panel("grok", "grok", "/wt", {}, "test", native.grok_reading)
         self.assertEqual(
             [call.args[0][:3] for call in output.call_args_list],
@@ -202,9 +204,15 @@ class NativeRouteTest(unittest.TestCase):
             ]
         def absent(*_):
             raise native.Unavailable("not in this test")
-        with patch.object(native, "codex", collect), patch.object(native, "claude", absent), \
+        seen = []
+        def collect_where(binary, cwd, *rest):
+            seen.append(cwd)
+            return collect(binary, cwd, *rest)
+        with TemporaryDirectory() as home, patch.object(native, "QUOTA_WORKSPACE", Path(home, "quota")), \
+                patch.object(native, "codex", collect_where), patch.object(native, "claude", absent), \
                 patch.object(native, "grok", absent), patch.object(native, "agy", absent):
-            _, routes, _ = native.discover("test", {"write-shell"}, {"PATH": "/bin"})
+            _, routes, _ = native.discover("test", {"write-shell"}, {"PATH": "/bin", "FACTORY_PROBE_CWD": "/elsewhere"})
+            self.assertEqual(seen, [str(Path(home, "quota"))])
         self.assertEqual(routes["codex/gpt-6.3-astra/high/write-shell"]["fit"], native.FITS["gpt-6.3-astra"])
         self.assertTrue(routes["codex/gpt-6.3-astra/high/write-shell"]["fit"].startswith("Strongest overall"))
         self.assertIn("superseded by gpt-6.3-astra", routes["codex/gpt-6.2-astra/high/write-shell"]["fit"])
