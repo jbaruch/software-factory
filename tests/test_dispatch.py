@@ -85,6 +85,8 @@ _CASES_DIR = TemporaryDirectory()
 _CASES = patch.object(dispatch, "CASES_DIR", Path(_CASES_DIR.name) / "jev-cases")
 # Never create worker scratch directories in the real host state.
 _SCRATCH = patch.object(sys.modules[dispatch.scratch_dir.__module__], "SCRATCH", Path(_CASES_DIR.name) / "scratch")
+# Never mark a foreman session in the real host state.
+_FOREMEN = patch.object(sys.modules[dispatch.note_foreman.__module__], "FOREMEN", Path(_CASES_DIR.name) / "foremen")
 
 
 def setUpModule():
@@ -92,6 +94,7 @@ def setUpModule():
     # Never write replay cases into the real host state.
     _CASES.start()
     _SCRATCH.start()
+    _FOREMEN.start()
 
 
 # Wait until the backgrounded nohup has become sleep: until then a closing terminal's SIGHUP can still end it, which
@@ -110,6 +113,7 @@ def tearDownModule():
     _JEV_LOADER.stop()
     _CASES.stop()
     _SCRATCH.stop()
+    _FOREMEN.stop()
     _CASES_DIR.cleanup()
     WORKDIR.cleanup()
 
@@ -252,6 +256,18 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual((failed["status"], launched["status"]), ("launch_unverified", "pane_opened"))
         with sqlite3.connect(history) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM launches").fetchone()[0], 1)
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run")
+    def test_only_a_confirmed_pane_marks_the_session_as_a_foremans(self, rex, opener):
+        seats = sys.modules[dispatch.note_foreman.__module__]
+        opener.return_value = answer()
+        rex.side_effect = [OSError("rex is not installed"), opened([])]
+        list(dispatch.dispatch(batch(), "session:failed-launch"))
+        self.assertFalse(seats.foreman_mark("session:failed-launch").exists())
+        list(dispatch.dispatch(batch(), "session:opened-pane"))
+        self.assertTrue(seats.foreman_mark("session:opened-pane").exists())
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")

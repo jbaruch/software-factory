@@ -17,3 +17,7 @@ artifacts:
       event: session-end
       path: skills/factory/closeout.py
       args: [hook]
+    - id: factory-seats
+      event: stop
+      path: skills/factory/seats.py
+      args: [hook]

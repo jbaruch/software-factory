@@ -21,7 +21,7 @@ class PackageTest(unittest.TestCase):
             for path in (skill / "SKILL.md", reference, skill / "budgets.py", skill / "burndown.py", skill / "closeout.py", skill / "dispatch.py",
                          skill / "native_routes.py",
                          skill / "reviewers.py", skill / "specialists.py", skill / "references/specialists.md",
-                         skill / "references/model-ledger.md", skill / "reap.py", skill / "rules.py"):
+                         skill / "references/model-ledger.md", skill / "reap.py", skill / "rules.py", skill / "seats.py"):
                 path.write_bytes((ROOT / path.relative_to(root)).read_bytes())
             check(root)
             (skill / "launcher.py").touch()

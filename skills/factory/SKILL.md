@@ -12,6 +12,9 @@ Process steps in order. Do not skip ahead.
 - At admission, when work becomes ready, and after collecting a terminal result, prepare independent ready assignments for the open seats before waiting.
 - Count live assignments, not panes.
 - Name the concrete reason for any idle seats.
+- From the project root, `python3 -B "$FACTORY_SKILL/seats.py" report` prints `{"seats", "busy", "idle"}` for the foreman's Rex session. It exits 1 with a repair when Rex or the setting cannot be read. The project's `.factory.json` sets `seats`; without it the script's default applies. See the script's docstring.
+- Title a window you launch outside the selector as the selector titles its workers, `<provider>/<model> <effort> · <role> · <id>`, so it fills a seat.
+- Factory's stop hook holds a foreman's turn once while seats are idle. Fill them, or name one concrete blocker per idle seat.
 - Before scoping a PR, check its linked open issues with `gh`. Split work whose rollout or verification differs.
 
 - Keep investigation and independent patches parallel.
