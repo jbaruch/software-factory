@@ -96,8 +96,18 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 
 If hook setup blocks a finished writer's commit, preserve the diff, fix the setup, and retry only `git commit` with hooks enabled.
 
-When ready work can fill an open seat, return immediately to Step 1. When the task has no ready or running work, proceed immediately to Step 3.
+When ready work can fill an open seat, return immediately to Step 1. When a PR has every required review on its head, proceed immediately to Step 3 for it. When the task has no ready or running work and no PR left to deliver, proceed immediately to Step 4.
 
-## Step 3 — Close out
+## Step 3 — Deliver the PR
+
+Invoke the repository's release skill for the PR from its first step:
+
+```text
+Skill(skill: "release", args: "existing-pr <PR URL>")
+```
+
+Never merge outside it. If the repository's rules install no `release` skill, follow the repository's documented release procedure instead. Return immediately to Step 1.
+
+## Step 4 — Close out
 
 The foreman owns closeout of the task's worktree, branch, and temporary files until a named owner takes over. On failure or abandonment, save unique edits and required evidence before any cleanup. On merge or approved abandonment, run `python3 -B "$FACTORY_SKILL/closeout.py" task <dir>` on each of the task's worktrees and reader directories, then retire the task's own worktree and its branch under the repository's rules. Remove task-owned disposable files or leave leased files to the existing sweep. Record the owner and reason for anything retained. Finish here.
