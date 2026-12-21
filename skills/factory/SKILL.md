@@ -89,6 +89,7 @@ Use native runs that exit after reporting. The selector saves each worker's outp
 - After compaction or a foreman handover, check each open decision against its source and the current commit before acting on it.
 - Count a writer result done only after every required reviewer, launched through the selector, reports on its exact commit.
 - A diff-only PR bot is not independent review.
+- Deliver each PR through the repository's release procedure, such as coding-policy's `release` skill when its rules are installed, from that procedure's first step. Never merge outside it.
 
 - A `write-shell` writer runs without a sandbox or approval prompts, like the foreman. Have it run the required checks, host-capacity command, `gh` and Git steps itself.
 - On the first denial of a required check or Git step, have the writer hand off its patch, denied command, and unfinished steps.
