@@ -169,6 +169,11 @@ class ReplayCaseTest(unittest.TestCase):
         self.assertIn("did not record this Jev call for replay", stderr.getvalue())
 
 
+def refused(worker):
+    """The refusal reason for an assignment, or "" when it is accepted."""
+    return dispatch.assignment_error(worker) or ""
+
+
 class DispatchTest(unittest.TestCase):
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(dispatch, "datetime", wraps=datetime)
@@ -718,11 +723,70 @@ class DispatchTest(unittest.TestCase):
         for role, instructions in dispatch.ROLE_BRIEFS.items():
             with self.subTest(role=role):
                 prompt = dispatch.worker_brief({
-                    "role": role, "description": "One specific result.", "access": "write-shell",
+                    "role": role, "description": "One specific result.", "access": "read-shell",
+                    "problem": {"quote": "q", "source": "s"}, "ledger": [], "flow": "f", "sample": "x",
                 }, ["agents.yaml", "tessl.json"])
-                self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\nOne specific result.\n\n"
+                design = dispatch.design_sections({"role": role, "access": "read-shell", "flow": "f", "sample": "x",
+                                                   "problem": {"quote": "q", "source": "s"}, "ledger": []})
+                self.assertEqual(prompt, f"Role: {role}\n\n{instructions}\n\n"
+                                         + "".join(section + "\n\n" for section in design) + "One specific result.\n\n"
                                          "Follow the repository rules installed in this checkout from agents.yaml "
-                                         f"and tessl.json.\n\n{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n{dispatch.STOP_BY_PID}")
+                                         "and tessl.json.\n\nYou may run shell commands and checks. Do not edit tracked "
+                                         "files, commit, push, or change GitHub state. Report findings only.\n\n"
+                                         f"{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n{dispatch.STOP_BY_PID}")
+
+    def test_planners_and_writers_need_the_owners_problem_and_every_paid_call_and_stored_record(self):
+        problem = {"quote": "X discovery spends the whole cap.", "source": "nanoclaw-admin#1518"}
+        ledger = [{"item": "X API post read", "kind": "paid_call", "purpose": "fetch a post Grok did not return"}]
+        base = {"id": "w-1", "description": "Cut X reads.", "cwd": ROOT}
+        for worker in ({**base, "access": "write"}, {**base, "access": "write-shell"},
+                       {**base, "access": "read", "role": "architecture"}):
+            with self.subTest(access=worker["access"], role=worker.get("role")):
+                self.assertIn("Quote the owner's problem", refused(worker))
+                self.assertIn("List each paid or metered call",
+                              refused({**worker, "problem": problem}))
+                for entry in ({**ledger[0], "purpose": " "}, {**ledger[0], "kind": "cache"},
+                              {"item": "X API post read", "kind": "paid_call"}):
+                    self.assertIn("List each paid or metered call",
+                                  refused({**worker, "problem": problem, "ledger": [entry]}))
+                self.assertIsNone(dispatch.assignment_error({**worker, "problem": problem, "ledger": ledger}))
+                self.assertIsNone(dispatch.assignment_error({**worker, "problem": problem, "ledger": []}))
+        self.assertIsNone(dispatch.assignment_error({**base, "access": "read-shell", "role": "qa"}))
+        brief = dispatch.worker_brief({**base, "access": "write", "problem": problem, "ledger": ledger,
+                                       "brief": "Pace X by billed post reads."}, [])
+        self.assertIn("The owner's problem, from nanoclaw-admin#1518:\n> X discovery spends the whole cap.\n"
+                      "Solve this problem.", brief)
+        self.assertIn("- X API post read (paid call): fetch a post Grok did not return", brief)
+        self.assertLess(brief.index("The owner's problem"), brief.index("Pace X by billed post reads."))
+        self.assertIn("- none", dispatch.worker_brief({**base, "access": "write", "problem": problem, "ledger": []}, []))
+
+    def test_design_reviewers_need_the_outcome_they_judge_not_only_the_diff(self):
+        base = {"id": "rv-1", "description": "Review the PR.", "cwd": ROOT, "access": "read-shell"}
+        for role in ("simplicity", "cost"):
+            with self.subTest(role=role):
+                self.assertIn("end-to-end data flow", refused({**base, "role": role}))
+                flow = "Grok search -> X API read per post -> judge -> card"
+                self.assertIsNone(dispatch.assignment_error({**base, "role": role, "flow": flow}))
+                self.assertIn(f"End-to-end data flow of the affected feature:\n{flow}",
+                              dispatch.worker_brief({**base, "role": role, "flow": flow}, []))
+        self.assertIn("rendered, realistic sample", refused({**base, "role": "ux"}))
+        sample = "Missed tap at Front Door, 14:02. Open the camera clip?"
+        self.assertIn(f"Rendered sample of what the owner sees:\n{sample}",
+                      dispatch.worker_brief({**base, "role": "ux", "sample": sample}, []))
+        self.assertIsNone(dispatch.assignment_error({**base, "role": "code-review"}))
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run", side_effect=opened)
+    def test_a_writer_without_the_owners_problem_never_reaches_jev_or_a_pane(self, rex, opener):
+        workers = batch(2)
+        workers["routes"]["small"]["access"] = "write"
+        workers["workers"][0]["access"] = "write"
+        opener.side_effect = [answer()]
+        results = list(dispatch.dispatch(workers, "test-session"))
+        self.assertEqual([item["status"] for item in results], ["invalid_input", "pane_opened"])
+        self.assertIn("Quote the owner's problem", results[0]["reason"])
+        self.assertEqual(opener.call_count, 1)
 
     def test_a_judge_on_short_quota_may_not_order_another_redesign(self):
         judge = {"role": "judge", "description": "Rule on the blocked redesign.", "access": "read"}
@@ -818,7 +882,7 @@ class DispatchTest(unittest.TestCase):
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_incompatible_profiles_never_reach_jev_and_other_workers_still_launch(self, rex, opener):
         workers = batch(3)
-        workers["workers"][0]["access"] = "write"
+        workers["workers"][0].update(access="write", problem={"quote": "Fix it", "source": "#1"}, ledger=[])
         workers["routes"]["review"]["access"] = "write-shell"
         opener.side_effect = [answer() for _ in range(2)]
         results = list(dispatch.dispatch(workers, "test-session"))
@@ -1010,7 +1074,6 @@ class DispatchTest(unittest.TestCase):
         for bad_worker, reason in (
             (worker, "Use a unique ID"),
             ({**worker, "id": "../escape"}, "Use only letters, digits"),
-            ({**worker, "id": "copy", "description": "COPY"}, "not the assignment ID"),
             ({**worker, "id": "bad-brief", "brief": []}, "Supply a readable worker brief"),
             ({**worker, "id": "bad-role", "role": None}, "Supply a readable role"),
         ):
@@ -1021,6 +1084,22 @@ class DispatchTest(unittest.TestCase):
                     self.assertEqual(dispatch.main("tunnel"), 2)
                 self.assertEqual(out.getvalue(), "")
                 self.assertIn(reason, err.getvalue())
+        discover.assert_not_called()
+
+    @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": ""})
+    @patch.object(dispatch, "discover")
+    def test_host_outage_refuses_an_incomplete_assignment_and_still_reports_the_rest(self, discover):
+        worker = {key: val for key, val in batch()["workers"][0].items() if key != "routes"}
+        workers = [worker, {**worker, "id": "copy", "description": "COPY"},
+                   {**worker, "id": "writer", "access": "write"}]
+        with patch.object(sys, "stdin", StringIO(json.dumps({"workers": workers}))), \
+             patch.object(sys, "stdout", StringIO()) as out, patch.object(sys, "stderr", StringIO()):
+            self.assertEqual(dispatch.main("tunnel"), 2)
+        rows = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([(row["id"], row["status"]) for row in rows],
+                         [("worker-0", "not_sure"), ("copy", "invalid_input"), ("writer", "invalid_input")])
+        self.assertIn("not the assignment ID", rows[1]["reason"])
+        self.assertIn("Quote the owner's problem", rows[2]["reason"])
         discover.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})

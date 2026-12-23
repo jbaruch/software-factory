@@ -71,18 +71,27 @@ ROLE_BRIEFS = {
         "with no such bug is a finding: it repeats a check another test or a production entry point already makes, "
         "or it only tests its own fixture. Name the surviving coverage for each, in a table of test, covering check "
         "and verdict. Also flag test cost out of proportion to the bug it catches, such as an expensive fixture "
-        "rebuilt per test, a whole-module build or a huge archive to reach one branch. Do not implement fixes."
+        "rebuilt per test, a whole-module build or a huge archive to reach one branch. "
+        "Review the design, not only the diff: for each step, paid call and stored record in the brief's end-to-end "
+        "data flow, ask why it exists, whether its result is used, and whether a cheaper existing source already has "
+        "it. \"This step should not exist\" is a finding even when the step predates the diff. A remedy that meets a "
+        "rule by making the result useless to the owner is a finding too. Do not implement fixes."
     ),
     "ux": (
         "Review what people see and do in the exact revision: pages, CLI output, messages, notifications and prompts. "
         "Check each state the change touches, including empty, error and loading. Name confusing or broken "
-        "interactions with their evidence. Do not implement fixes."
+        "interactions with their evidence. Judge the brief's rendered sample as the owner: can they understand it and "
+        "act on it? Content removed to satisfy a rule is a finding unless the result still serves the owner. "
+        "Do not implement fixes."
     ),
     "cost": (
         "Assess the recurring operating cost the named change adds or removes when the shipped software runs: "
         "compute, storage, transfer, paid APIs and model calls, licenses and managed services. Price it from current "
         "published rates or billing data at the stated load, name each source, and mark estimates. Identify unbounded "
-        "or use-scaled spend and the smallest bounded remedy. Do not count the cost of building it."
+        "or use-scaled spend and the smallest bounded remedy. Do not count the cost of building it. Review the whole "
+        "data flow in the brief, not only the diff: for each step, paid call and stored record, ask why it exists, "
+        "whether its result is used, and whether a cheaper existing source already has it. \"This step should not "
+        "exist\" is a finding even when the step predates the diff."
     ),
 }
 

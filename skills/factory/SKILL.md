@@ -37,6 +37,7 @@ Process steps in order. Do not skip ahead.
 - Tell each worker to stop every process it starts before reporting.
 - Assign required checks and Git steps the writer cannot run to the foreman before launch.
 - Give each worker the exact brief, readable inputs, and tools the assignment needs.
+- Give each planner and writer the owner's problem in the owner's words, never only your chosen mechanism, and list every paid or metered call and stored record the design adds or relies on, with its purpose. Give design reviewers the outcome to judge: the affected feature's end-to-end data flow, or a rendered, realistic sample of what the owner sees. The selector refuses an assignment without them; see [model selection](references/model-selection.md).
 - Ask for a short result with the artifact, checks, and blockers.
 - Give the next specialist the exact finding or candidate revision when their work is ready.
 - Assign an independent reviewer for each writer candidate as soon as its commit exists.
