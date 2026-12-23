@@ -22,9 +22,9 @@ INSTALLERS = (
 )
 
 
-# The Mini launcher exports these for the Jev call alone. Its proxy refuses GitHub API requests, so installers must run
-# without them (#383).
-SELECTOR_ROUTE = ("TYPESAFE_API_KEY", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE")
+# The Mini launcher exports its Jev-only route and names those variables in this one. The route's proxy refuses GitHub
+# API requests, so installers run without them (#383); a host's own proxy settings, never named there, stay.
+SELECTOR_ROUTE = "FACTORY_SELECTOR_ROUTE"
 
 
 class RulesUnavailable(Exception):
@@ -32,7 +32,8 @@ class RulesUnavailable(Exception):
 
 
 def run(command, checkout):
-    env = {name: value for name, value in os.environ.items() if name not in SELECTOR_ROUTE}
+    route = {"TYPESAFE_API_KEY", SELECTOR_ROUTE, *os.environ.get(SELECTOR_ROUTE, "").split()}
+    env = {name: value for name, value in os.environ.items() if name not in route}
     try:
         subprocess.run(command, cwd=checkout, capture_output=True, text=True, check=True, timeout=300, env=env)
     except subprocess.CalledProcessError as exc:

@@ -58,13 +58,23 @@ class RulesTest(unittest.TestCase):
         self.assertEqual((self.checkout / "agents.yaml").read_text(), "schemaVersion: 2\n")
         self.assertEqual(self.ran, ["acr"])
 
-    def test_installers_run_without_the_selector_route(self):
-        route = {name: "route" for name in rules.SELECTOR_ROUTE}
+    def test_installers_run_without_the_route_the_launcher_names(self):
+        route = {"TYPESAFE_API_KEY": "key", "HTTPS_PROXY": "route", "SSL_CERT_FILE": "route",
+                 "FACTORY_SELECTOR_ROUTE": "TYPESAFE_API_KEY HTTPS_PROXY SSL_CERT_FILE"}
         with patch.dict(rules.os.environ, {**route, "HOME": "/home/x"}), self.installers():
             rules.ensure(self.checkout)
         for env in self.envs:
             self.assertEqual(set(route) & set(env), set())
             self.assertEqual(env["HOME"], "/home/x")
+
+    def test_a_direct_launch_keeps_the_hosts_own_proxy(self):
+        host = {"HTTPS_PROXY": "corp", "SSL_CERT_FILE": "/corp.pem"}
+        with patch.dict(rules.os.environ, {**host, "TYPESAFE_API_KEY": "key"}), self.installers():
+            rules.os.environ.pop("FACTORY_SELECTOR_ROUTE", None)
+            rules.ensure(self.checkout)
+        for env in self.envs:
+            self.assertEqual({name: env.get(name) for name in host}, host)
+            self.assertNotIn("TYPESAFE_API_KEY", env)
 
     def test_a_failure_names_the_cause_ahead_of_the_report_link(self):
         with self.installers(fail="acr"), self.assertRaises(rules.RulesUnavailable) as raised:
