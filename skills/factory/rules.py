@@ -11,6 +11,7 @@ RulesUnavailable when one fails: a worker never runs without the rules its repos
 2026-12-17, with no fallback: the installers read from GitHub, and without GitHub no work proceeds anyway).
 """
 
+import os
 from pathlib import Path
 import subprocess
 
@@ -21,16 +22,24 @@ INSTALLERS = (
 )
 
 
+# The Mini launcher exports these for the Jev call alone. Its proxy refuses GitHub API requests, so installers must run
+# without them (#383).
+SELECTOR_ROUTE = ("TYPESAFE_API_KEY", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE")
+
+
 class RulesUnavailable(Exception):
     pass
 
 
 def run(command, checkout):
+    env = {name: value for name, value in os.environ.items() if name not in SELECTOR_ROUTE}
     try:
-        subprocess.run(command, cwd=checkout, capture_output=True, text=True, check=True, timeout=300)
+        subprocess.run(command, cwd=checkout, capture_output=True, text=True, check=True, timeout=300, env=env)
     except subprocess.CalledProcessError as exc:
-        detail = (exc.stderr or exc.stdout or "").strip().splitlines()[-1:] or ["no output"]
-        raise RulesUnavailable(f"{' '.join(command[:2])} exited {exc.returncode} in {checkout}: {detail[0][:300]}. "
+        # The cause comes first; ACR ends with a generic report link.
+        detail = " / ".join(line.strip() for line in (exc.stderr or exc.stdout or "").splitlines() if line.strip())
+        raise RulesUnavailable(f"{' '.join(command[:2])} exited {exc.returncode} in {checkout}: "
+                               f"{detail[:300] or 'no output'}. "
                                "Install the repository's rules there, then resubmit this worker.") from None
     except (OSError, subprocess.SubprocessError) as exc:
         raise RulesUnavailable(f"{command[0]} could not run in {checkout} ({type(exc).__name__}); install it, "
