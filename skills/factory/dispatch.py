@@ -231,12 +231,74 @@ MAX_DESCRIPTION = 2000
 MAX_BRIEF = 8000
 
 
-def description_error(worker):
+# Operator decisions, 2026-12-17 (#372, #373). A brief that carried the foreman's chosen mechanism instead of the
+# owner's problem had eleven review rounds perfect paid reads nobody needed, and diff-only reviewers could not see a
+# step that should not exist. So every planner and writer gets the owner's problem in the owner's words and the
+# design's paid calls and stored records with their purposes, and the design reviewers get the outcome to judge.
+PLANNERS = ("architecture",)
+LEDGER_KINDS = ("paid_call", "stored_state")
+FLOW_REVIEWERS = ("simplicity", "cost")
+SAMPLE_REVIEWERS = ("ux",)
+
+
+def text(value):
+    return isinstance(value, str) and bool(value.strip()) and "\0" not in value
+
+
+def texts(value, keys):
+    return isinstance(value, dict) and set(value) == set(keys) and all(text(value[key]) for key in keys)
+
+
+def designs(worker):
+    return worker["access"] in ("write", "write-shell") or worker.get("role") in PLANNERS
+
+
+def assignment_error(worker):
     if worker["description"].strip().casefold() == worker["id"].strip().casefold():
         return "Use a short task description, not the assignment ID"
     if len(worker["description"]) > MAX_DESCRIPTION:
         return f"Keep the task description within {MAX_DESCRIPTION} characters; the full brief stays local"
+    if designs(worker):
+        if not texts(worker.get("problem"), ("quote", "source")):
+            return ("Quote the owner's problem, not a chosen mechanism: "
+                    '"problem": {"quote": <the owner\'s words>, "source": <the issue or message>}')
+        ledger = worker.get("ledger")
+        if not isinstance(ledger, list) or not all(
+                texts(entry, ("item", "kind", "purpose")) and entry["kind"] in LEDGER_KINDS for entry in ledger):
+            return ('List each paid or metered call and each stored record the design adds or relies on, with its '
+                    'purpose: "ledger": [{"item", "kind": "paid_call" or "stored_state", "purpose"}], or [] for none')
+    role = worker.get("role")
+    if role in FLOW_REVIEWERS and not text(worker.get("flow")):
+        return ("Give this reviewer the affected feature's end-to-end data flow, not only the diff: "
+                '"flow": every step, paid call and stored record, and where each result is used')
+    if role in SAMPLE_REVIEWERS and not text(worker.get("sample")):
+        return 'Show this reviewer a rendered, realistic sample of what the owner sees: "sample"'
     return None
+
+
+def quoted(text):
+    return "\n".join("> " + line for line in text.splitlines())
+
+
+def design_sections(worker):
+    """The owner's problem and the design's ledger for planners and writers, the outcome for design reviewers."""
+    sections = []
+    if designs(worker):
+        problem = worker["problem"]
+        sections.append(
+            f"The owner's problem, from {problem['source']}:\n{quoted(problem['quote'])}\n"
+            "Solve this problem. If the brief prescribes a mechanism that does not serve it, say so and propose what "
+            "does instead of building the mechanism. When a review finding can only be met by making the result "
+            "useless to the owner, report the trade-off instead of shipping it.")
+        entries = [f"- {entry['item']} ({entry['kind'].replace('_', ' ')}): {entry['purpose']}"
+                   for entry in worker["ledger"]] or ["- none"]
+        sections.append("Paid calls and stored records this design adds or relies on:\n" + "\n".join(entries) + "\n"
+                        "Add no paid call or stored record without naming its purpose, and drop any whose result nothing uses.")
+    if worker.get("role") in FLOW_REVIEWERS:
+        sections.append(f"End-to-end data flow of the affected feature:\n{worker['flow']}")
+    if worker.get("role") in SAMPLE_REVIEWERS:
+        sections.append(f"Rendered sample of what the owner sees:\n{worker['sample']}")
+    return sections
 
 
 def prepare(batch):
@@ -503,6 +565,7 @@ def worker_brief(worker, rules, spare=None):
         sections.append(ROLE_BRIEFS[role])
     if role == "judge" and spare is not None:
         sections.append(QUOTA_SPARE if spare > 0 else QUOTA_SHORT)
+    sections.extend(design_sections(worker))
     sections.append(worker.get("brief", worker["description"]))
     sections.append(f"Follow the repository rules installed in this checkout from {' and '.join(rules)}."
                     if rules else "This checkout declares no repository rules.")
@@ -584,7 +647,7 @@ def dispatch(batch, session, jev_client=None, history=None):
     rex_env = {name: value for name, value in os.environ.items() if name != "TYPESAFE_API_KEY"}
     for worker in workers:
         name = worker["id"]
-        if error := description_error(worker):
+        if error := assignment_error(worker):
             yield {"id": name, "status": "invalid_input", "reason": error}
             continue
         # Before Jev: a worker that cannot get its repository's rules is not launched, so it spends no Jev call.
@@ -780,7 +843,7 @@ def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> i
         if jev_unavailable is not None:
             workers = host_workers(request)
             for worker in workers:
-                if error := description_error(worker):
+                if error := assignment_error(worker):
                     raise ValueError(error)
             reason = JEV_UNAVAILABLE[jev_unavailable]
             for worker in workers:
