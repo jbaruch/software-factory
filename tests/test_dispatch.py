@@ -1074,7 +1074,6 @@ class DispatchTest(unittest.TestCase):
         for bad_worker, reason in (
             (worker, "Use a unique ID"),
             ({**worker, "id": "../escape"}, "Use only letters, digits"),
-            ({**worker, "id": "copy", "description": "COPY"}, "not the assignment ID"),
             ({**worker, "id": "bad-brief", "brief": []}, "Supply a readable worker brief"),
             ({**worker, "id": "bad-role", "role": None}, "Supply a readable role"),
         ):
@@ -1085,6 +1084,22 @@ class DispatchTest(unittest.TestCase):
                     self.assertEqual(dispatch.main("tunnel"), 2)
                 self.assertEqual(out.getvalue(), "")
                 self.assertIn(reason, err.getvalue())
+        discover.assert_not_called()
+
+    @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": ""})
+    @patch.object(dispatch, "discover")
+    def test_host_outage_refuses_an_incomplete_assignment_and_still_reports_the_rest(self, discover):
+        worker = {key: val for key, val in batch()["workers"][0].items() if key != "routes"}
+        workers = [worker, {**worker, "id": "copy", "description": "COPY"},
+                   {**worker, "id": "writer", "access": "write"}]
+        with patch.object(sys, "stdin", StringIO(json.dumps({"workers": workers}))), \
+             patch.object(sys, "stdout", StringIO()) as out, patch.object(sys, "stderr", StringIO()):
+            self.assertEqual(dispatch.main("tunnel"), 2)
+        rows = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual([(row["id"], row["status"]) for row in rows],
+                         [("worker-0", "not_sure"), ("copy", "invalid_input"), ("writer", "invalid_input")])
+        self.assertIn("not the assignment ID", rows[1]["reason"])
+        self.assertIn("Quote the owner's problem", rows[2]["reason"])
         discover.assert_not_called()
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})

@@ -842,15 +842,20 @@ def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> i
             return 2
         if jev_unavailable is not None:
             workers = host_workers(request)
+            reason = JEV_UNAVAILABLE[jev_unavailable]
+            # Same rows as a dispatch: a refused assignment is invalid_input, every other one goes to the foreman.
+            result_code = 1
             for worker in workers:
                 if error := assignment_error(worker):
-                    raise ValueError(error)
-            reason = JEV_UNAVAILABLE[jev_unavailable]
-            for worker in workers:
-                print(json.dumps({"id": worker["id"], "status": "not_sure",
-                                  "reason": reason, "eligible_routes": []}), flush=True)
+                    print(json.dumps({"id": worker["id"], "status": "invalid_input", "reason": error}), flush=True)
+                    result_code = 2
+                else:
+                    print(json.dumps({"id": worker["id"], "status": "not_sure",
+                                      "reason": reason, "eligible_routes": []}), flush=True)
             print(f"{reason}. No workers launched. Use foreman judgment.", file=sys.stderr)
-            return 1
+            if result_code == 2:
+                print("Repair invalid_input and resubmit only those assignments.", file=sys.stderr)
+            return result_code
         key = os.environ.get("TYPESAFE_API_KEY", "")
         if not key.strip() or "\r" in key or "\n" in key:
             raise ValueError("Supply TYPESAFE_API_KEY through the host secret store")
