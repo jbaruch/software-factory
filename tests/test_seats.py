@@ -102,6 +102,25 @@ class SeatsTest(unittest.TestCase):
         self.assertEqual(reply, {})
         self.assertIn("Factory seats unchecked: Rex could not be read (rex is not installed)", stderr.getvalue())
 
+    def test_a_rex_1_pane_finds_its_session_from_its_block(self):
+        def run(argv, **kwargs):
+            if argv[1:3] == ["block", "inspect"]:
+                self.assertEqual(argv[3], "block:pane")
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"session_id": SESSION}), "")
+            return rex_view(WORKERS)(argv, **kwargs)
+        env = {"REX_BLOCK": "block:pane", "CLAUDE_PROJECT_DIR": str(self.project)}
+        with patch.object(seats.subprocess, "run", side_effect=run):
+            self.assertEqual(seats.rex_session(env), SESSION)
+            self.assertIn("4 idle", seats.hook({"stop_hook_active": False}, env)["reason"])
+        self.assertIsNone(seats.rex_session({}))
+
+    def test_a_block_rex_cannot_place_is_refused_not_guessed(self):
+        for answer in (subprocess.CalledProcessError(3, "rex", "", "block not found"),
+                       subprocess.CompletedProcess("rex", 0, json.dumps({"session_id": None}), "")):
+            with self.subTest(answer=answer), patch.object(seats.subprocess, "run", side_effect=[answer]):
+                with self.assertRaises(seats.Unreadable):
+                    seats.rex_session({"REX_BLOCK": "block:gone"})
+
     def test_report_prints_busy_and_idle_seats(self):
         stdout = io.StringIO()
         with patch.object(seats.subprocess, "run", side_effect=rex_view(WORKERS)), \

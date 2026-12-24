@@ -24,7 +24,7 @@ if __package__:
     from .burndown import note_launch, project, spare_pph, track
     from .closeout import INPUT, Kept, mark, scratch_dir
     from .rules import RulesUnavailable, ensure as ensure_rules
-    from .seats import note_foreman
+    from .seats import Unreadable, note_foreman, rex_session
     from . import reviewers
     from .native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from .specialists import ROLE_BRIEFS
@@ -32,7 +32,7 @@ else:
     from burndown import note_launch, project, spare_pph, track
     from closeout import INPUT, Kept, mark, scratch_dir
     from rules import RulesUnavailable, ensure as ensure_rules
-    from seats import note_foreman
+    from seats import Unreadable, note_foreman, rex_session
     import reviewers
     from native_routes import ACCESS_LEVELS as ACCESS, EFFORTS, STRONG_EFFORTS, STRONGEST, discover, model_tier
     from specialists import ROLE_BRIEFS
@@ -836,7 +836,11 @@ def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> i
             if set(request) != {"review"}:
                 raise ValueError("Send a review request on its own")
             return review(request["review"], jev_unavailable, jev_client)
-        session = os.environ.get("REX_SESSION")
+        try:
+            session = rex_session(os.environ)
+        except Unreadable as exc:
+            print(f"{exc}.", file=sys.stderr)
+            return 2
         if not session:
             print("Run from the foreman's Rex session on the worker host", file=sys.stderr)
             return 2

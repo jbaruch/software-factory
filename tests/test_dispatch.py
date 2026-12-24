@@ -1037,6 +1037,16 @@ class DispatchTest(unittest.TestCase):
         rex.assert_not_called()
         opener.assert_not_called()
 
+    def test_a_pane_rex_cannot_place_is_refused_before_any_work(self):
+        stderr = StringIO()
+        with patch.dict("os.environ", {"REX_BLOCK": "block:gone", "TYPESAFE_API_KEY": ""}, clear=True), \
+                patch.object(dispatch, "rex_session", side_effect=dispatch.Unreadable("Rex named no session")), \
+                patch.object(dispatch, "host_batch") as host, \
+                patch.object(sys, "stdin", StringIO('{"workers": []}')), patch.object(sys, "stderr", stderr):
+            self.assertEqual(dispatch.main(), 2)
+        host.assert_not_called()
+        self.assertIn("Rex named no session", stderr.getvalue())
+
     @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": ""})
     @patch.object(dispatch, "discover")
     @patch.object(jev_fixture, "NETWORK")
