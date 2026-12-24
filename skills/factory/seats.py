@@ -6,7 +6,8 @@
 seat setting is unusable, and 2 outside a Rex session.
 
 `seats.py hook` is the Factory's stop hook. It reads the canonical stop payload on stdin. It stays silent for a worker,
-for a repeated stop, outside a Rex session, and in a Rex session where dispatch.py never opened a worker. Otherwise,
+for a repeated stop, outside a Rex session, and in a Rex session where dispatch.py never opened a worker.
+The foreman's session comes from rex_session: REX_SESSION, or the session of the pane's REX_BLOCK. Otherwise,
 with fewer busy seats than the project's count, it blocks the stop once, naming the idle seats. An unusable seat
 setting blocks once with its repair. It never blocks because it could not read Rex; it says so on stderr.
 
@@ -89,6 +90,23 @@ def rex(*argv):
         raise Unreadable(f"Rex could not be read ({exc}); check the Rex server, then run seats.py report") from exc
 
 
+def rex_session(environ):
+    """The Rex session this pane runs in, or None outside Rex. Raises Unreadable when Rex cannot name it.
+
+    Rex 1.0.1 panes export REX_BLOCK but no REX_SESSION, so the session is read from that block.
+    """
+    if environ.get("REX_SESSION"):
+        return environ["REX_SESSION"]
+    block = environ.get("REX_BLOCK")
+    if not block:
+        return None
+    session = rex("block", "inspect", block, "--json")
+    session = session.get("session_id") if isinstance(session, dict) else None
+    if not (isinstance(session, str) and session.startswith("session:")):
+        raise Unreadable(f"Rex named no session for {block}; check the Rex server, then retry")
+    return session
+
+
 def busy_seats(session):
     windows = rex("window", "ls", "-s", session, "--json")
     busy = []
@@ -116,9 +134,14 @@ def report(session, project):
 
 def hook(payload, environ):
     """Return the stop reply: {} to let the turn end, or a block naming the idle seats."""
-    session = environ.get("REX_SESSION")
-    if (payload.get("stop_hook_active") or environ.get("FACTORY_WORKER") or not session
-            or not is_foreman(session)):
+    if payload.get("stop_hook_active") or environ.get("FACTORY_WORKER"):
+        return {}
+    try:
+        session = rex_session(environ)
+    except Unreadable as exc:
+        print(f"Factory seats unchecked: {exc}", file=sys.stderr)
+        return {}
+    if not session or not is_foreman(session):
         return {}
     project = environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd()
     try:
@@ -147,11 +170,11 @@ def main(argv):
     if argv != ["report"]:
         print("Usage: seats.py report|hook", file=sys.stderr)
         return 2
-    session = os.environ.get("REX_SESSION")
-    if not session:
-        print("Run from the foreman's Rex session", file=sys.stderr)
-        return 2
     try:
+        session = rex_session(os.environ)
+        if not session:
+            print("Run from the foreman's Rex session", file=sys.stderr)
+            return 2
         print(json.dumps(report(session, os.getcwd())))
     except Unreadable as exc:
         print(str(exc), file=sys.stderr)
