@@ -733,7 +733,7 @@ class DispatchTest(unittest.TestCase):
                                          "Follow the repository rules installed in this checkout from agents.yaml "
                                          "and tessl.json.\n\nYou may run shell commands and checks. Do not edit tracked "
                                          "files, commit, push, or change GitHub state. Report findings only.\n\n"
-                                         f"{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n{dispatch.STOP_BY_PID}")
+                                         f"{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n{dispatch.STOP_BY_PID}\n\n{dispatch.WATCH_INTERVAL}")
 
     def test_planners_and_writers_need_the_owners_problem_and_every_paid_call_and_stored_record(self):
         problem = {"quote": "X discovery spends the whole cap.", "source": "nanoclaw-admin#1518"}
@@ -801,9 +801,10 @@ class DispatchTest(unittest.TestCase):
         self.assertTrue(prompt.endswith(
             "Review the diff.\n\nThis checkout declares no repository rules.\n\nYou may run shell commands and checks. Do not edit tracked files, commit, push, "
             f"or change GitHub state. Report findings only.\n\n{dispatch.ONE_SUITE}\n\n{dispatch.SCRATCH_ONLY}\n\n"
-            f"{dispatch.STOP_BY_PID}"))
+            f"{dispatch.STOP_BY_PID}\n\n{dispatch.WATCH_INTERVAL}"))
         self.assertIn("Never start a second full suite", dispatch.ONE_SUITE)
         self.assertIn("Never use pkill, killall", dispatch.STOP_BY_PID)
+        self.assertIn("gh run watch --interval 30", dispatch.WATCH_INTERVAL)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     @patch.object(jev_fixture, "NETWORK")
