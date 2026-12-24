@@ -75,7 +75,15 @@ ROLE_BRIEFS = {
         "Review the design, not only the diff: for each step, paid call and stored record in the brief's end-to-end "
         "data flow, ask why it exists, whether its result is used, and whether a cheaper existing source already has "
         "it. \"This step should not exist\" is a finding even when the step predates the diff. A remedy that meets a "
-        "rule by making the result useless to the owner is a finding too. Do not implement fixes."
+        "rule by making the result useless to the owner is a finding too. "
+        "Question the rule behind the machinery, not only compliance with it. When a store, identity, login, "
+        "service, step or check exists only because a rule, contract or earlier design requires it, name that rule "
+        "and ask whether it is still needed and whether a later owner decision in the brief, issue, PR or repository "
+        "docs contradicts it. Example: a second vault and a second login added only because a contract reserves "
+        "writes for a host identity, after the owner decided the main agent is fully trusted. Unless the rule is "
+        "clearly still needed, end the finding with a plain question for the owner: \"Is <rule> still needed? Here "
+        "it costs <machinery>.\" Never accept machinery because a rule demands it, and never waive the rule either: "
+        "it stays binding until the owner amends it. Do not implement fixes."
     ),
     "ux": (
         "Review what people see and do in the exact revision: pages, CLI output, messages, notifications and prompts. "
