@@ -539,6 +539,10 @@ STOP_BY_PID = ("Stop only processes you started, by the PID you recorded. Never 
                "name or pattern: other workers' processes on this host match too.")
 
 
+WATCH_INTERVAL = ("Watch a GitHub Actions run with gh run watch --interval 30, never its 3-second default: the "
+                  "default drains the account's hourly API quota for every other worker.")
+
+
 SCRATCH_ONLY = ("Create temporary directories, clones and scratch files only under $FACTORY_SCRATCH, which is also "
                 "$TMPDIR, so plain mktemp -d lands there. Never create anything in the ~/.worktrees root, never clone "
                 "inside a checkout or its .factory-input, and never symlink node_modules into a checkout. Factory "
@@ -582,6 +586,7 @@ def worker_brief(worker, rules, spare=None):
         sections.append(ONE_SUITE)
         sections.append(SCRATCH_ONLY)
         sections.append(STOP_BY_PID)
+        sections.append(WATCH_INTERVAL)
     return "\n\n".join(sections)
 
 
