@@ -180,6 +180,18 @@ class ReviewersTest(unittest.TestCase):
             steps = reviewers.escalation("o/r", 7, "amended", {"started": "2026-12-25T00:00:00Z", "redesigns": 0})
         self.assertEqual(steps, {"blocked_rounds": 3, "next": "redesign"})
 
+    def test_a_design_started_in_the_future_is_refused_before_github(self):
+        clock = patch.object(reviewers, "datetime", wraps=reviewers.datetime)
+        with clock as fixed:
+            fixed.now.return_value = reviewers.datetime(2026, 12, 27, 12, 0, tzinfo=reviewers.timezone.utc)
+            with patch.object(reviewers, "gh") as github_read, \
+                    self.assertRaisesRegex(reviewers.ReviewInputError, "in the future"):
+                reviewers.plan({**REQUEST, "design": {"started": "2026-12-27T12:00:01Z", "redesigns": 0}},
+                               jev_fixture.CLIENT, dispatch.choose_battery)
+            github_read.assert_not_called()
+            reviewers.validate({**REQUEST, "design": {"started": "2026-12-27T12:00:00Z", "redesigns": 0}})
+        self.network.assert_not_called()
+
     def test_a_malformed_design_is_refused_before_github(self):
         for design in ({"started": "2026-12-25T00:00:00Z"}, {"started": "2026-12-25", "redesigns": 0},
                        {"started": "2026-02-30T00:00:00Z", "redesigns": 0},

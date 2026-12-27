@@ -30,7 +30,7 @@ committed credential. A change to a battery question is replayed on recent merge
 heads, as the 22-PR replays on the operator's approvals were.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import re
 import subprocess
@@ -191,6 +191,10 @@ def validate(request):
             and type(design["redesigns"]) is int and design["redesigns"] >= 0):
         raise ReviewInputError('Give design as {"started": "<UTC time it was ordered, YYYY-MM-DDTHH:MM:SSZ>", '
                                '"redesigns": <0 or more>}')
+    # A start in the future would leave every block uncounted and the loop unbounded.
+    if design and design["started"] > datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"):
+        raise ReviewInputError(f"design.started {design['started']} is in the future; send when the design was "
+                               "ordered")
 
 
 def moment(value):
