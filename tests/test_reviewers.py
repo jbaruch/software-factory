@@ -23,13 +23,15 @@ EVERYONE = [*ALWAYS_REVIEW, *(role for role, _, _ in REVIEW_QUESTIONS.values())]
 
 
 BLOCKED = []
+OLD_DESIGN = "2026-12-20T09:00:00Z"
+NEW_DESIGN = "2026-12-26T09:00:00Z"
 
 
 def github(*args, diff=False):
-    """Stand-in for gh: the PR view as JSON, the diff between its base and head commits, or the commit of each
-    blocking review in BLOCKED."""
+    """Stand-in for gh: the PR view as JSON, the diff between its base and head commits, or each blocking review in
+    BLOCKED as its submission time and commit. A commit named c<n> was blocked before the new design, any other during it."""
     if "--paginate" in args:
-        return "".join(f"{commit}\n" for commit in BLOCKED)
+        return "".join(f"{OLD_DESIGN if commit.startswith('c') else NEW_DESIGN} {commit}\n" for commit in BLOCKED)
     return DIFF if diff else json.dumps(VIEW)
 
 
@@ -153,6 +155,50 @@ class ReviewersTest(unittest.TestCase):
             with self.subTest(blocked=blocked), patch.object(sys.modules[__name__], "BLOCKED", blocked):
                 result = self.plan()
                 self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_a_redesign_restarts_the_count_and_the_judge_cap_still_ends_with_the_operator(self):
+        self.network.return_value = answers()
+        old_design = [f"c{n}" for n in range(1, 9)]
+        for blocked, redesigns, rounds, step in ((old_design, 0, 0, "fix"), ([*old_design, "d1"], 0, 1, "fix"),
+                                                 ([*old_design, "d1", "d2"], 0, 2, "verify"),
+                                                 ([*old_design, "d1", "d2", "abc123"], 0, 3, "verify"),
+                                                 ([*old_design, "d1", "d2", "d3"], 0, 3, "redesign"),
+                                                 (["d1", "d2", "d3"], 1, 3, "judge"),
+                                                 (["d1", "d2", "d3"], 3, 3, "judge"),
+                                                 (["d1", "d2", "d3"], 4, 3, "operator"),
+                                                 (["d1"], 4, 1, "fix")):
+            request = {**REQUEST, "design": {"started": "2026-12-25T00:00:00Z", "redesigns": redesigns}}
+            with self.subTest(blocked=blocked, redesigns=redesigns), \
+                    patch.object(sys.modules[__name__], "BLOCKED", blocked):
+                result = reviewers.plan(request, jev_fixture.CLIENT, dispatch.choose_battery)
+                self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
+
+    def test_amending_blocked_commits_away_keeps_their_blocks(self):
+        # d1-d3 were blocked during the design and then amended away: the head no longer contains any of them.
+        with patch.object(sys.modules[__name__], "BLOCKED", ["c1", "d1", "d2", "d3"]):
+            steps = reviewers.escalation("o/r", 7, "amended", {"started": "2026-12-25T00:00:00Z", "redesigns": 0})
+        self.assertEqual(steps, {"blocked_rounds": 3, "next": "redesign"})
+
+    def test_a_design_started_in_the_future_is_refused_before_github(self):
+        clock = patch.object(reviewers, "datetime", wraps=reviewers.datetime)
+        with clock as fixed:
+            fixed.now.return_value = reviewers.datetime(2026, 12, 27, 12, 0, tzinfo=reviewers.timezone.utc)
+            with patch.object(reviewers, "gh") as github_read, \
+                    self.assertRaisesRegex(reviewers.ReviewInputError, "in the future"):
+                reviewers.plan({**REQUEST, "design": {"started": "2026-12-27T12:00:01Z", "redesigns": 0}},
+                               jev_fixture.CLIENT, dispatch.choose_battery)
+            github_read.assert_not_called()
+            reviewers.validate({**REQUEST, "design": {"started": "2026-12-27T12:00:00Z", "redesigns": 0}})
+        self.network.assert_not_called()
+
+    def test_a_malformed_design_is_refused_before_github(self):
+        for design in ({"started": "2026-12-25T00:00:00Z"}, {"started": "2026-12-25", "redesigns": 0},
+                       {"started": "2026-02-30T00:00:00Z", "redesigns": 0},
+                       {"started": "2026-12-25T00:00:00Z", "redesigns": -1},
+                       {"started": "2026-12-25T00:00:00Z", "redesigns": True}):
+            with self.subTest(design=design), self.assertRaisesRegex(reviewers.ReviewInputError, "Give design"):
+                reviewers.plan({**REQUEST, "design": design}, jev_fixture.CLIENT, dispatch.choose_battery)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     def test_a_failed_review_history_read_spends_no_jev_call(self):
