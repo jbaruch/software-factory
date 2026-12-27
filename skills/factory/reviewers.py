@@ -17,10 +17,10 @@ fix; architecture), `judge` (a redesign was blocked too: the judge orders anothe
 operator) or `operator` (the judge's redesigns are used up: the PR goes to the operator).
 
 A redesign restarts the count (operator decision, 2026-12-27, #392). After one, the foreman adds `"design":
-{"since": <commit>, "redesigns": <n>}` to the request: `since` is the commit the current design was built on, which
-`head` descends from, and `redesigns` counts the redesigns architecture or a judge ordered since the operator last
-chose a design; a design the operator chose sends 0. Only blocked commits after `since` count, so each design gets its
-own fix, verify and redesign steps; at its redesign step, the first redesign goes to architecture, the next
+{"started": "<UTC time>", "redesigns": <n>}` to the request: `started` is when the current design was ordered, as
+`YYYY-MM-DDTHH:MM:SSZ`, and `redesigns` counts the redesigns architecture or a judge ordered since the operator last
+chose a design; a design the operator chose sends 0. Only blocks GitHub recorded after `started` count, so each design
+gets its own fix, verify and redesign steps, and amending or rebasing a blocked commit never drops its block; at its redesign step, the first redesign goes to architecture, the next
 JUDGED_REDESIGNS to a judge, and the one after to the operator, so the loop still ends with the operator. Without
 `design`, every commit the PR ever had blocked counts, and blocks past the redesign go to a judge as before. A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
 [], "split": true, "reason"}`, with no escalation: it goes back to be split.
@@ -30,6 +30,7 @@ committed credential. A change to a battery question is replayed on recent merge
 heads, as the 22-PR replays on the operator's approvals were.
 """
 
+from datetime import datetime
 import json
 import re
 import subprocess
@@ -131,21 +132,19 @@ def pull_request(repo, number):
 
 def escalation(repo, number, head, design=None):
     """Count the PR's commits a review blocked, across every page of its reviews, and name the step if `head` is
-    blocked too. With `design`, only commits after its `since` count. Asking again about a head that is already
-    blocked gives the same answer."""
+    blocked too. With `design`, only blocks submitted after its `started` count. Asking again about a head that is
+    already blocked gives the same answer."""
     blocked = gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews", "--jq",
-                 '.[] | select(.state == "CHANGES_REQUESTED") | .commit_id')
-    commits = set(blocked.split())
+                 r'.[] | select(.state == "CHANGES_REQUESTED") | "\(.submitted_at) \(.commit_id)"')
+    # GitHub writes submitted_at as YYYY-MM-DDTHH:MM:SSZ, so the strings compare in time order.
+    reviews = [line.split() for line in blocked.splitlines() if line.strip()]
+    after = design["started"] if design else ""
+    commits = {commit for submitted, commit in reviews if submitted > after}
     if design is None:
         rounds = len(commits | {head})
         step = ("operator" if rounds > REDESIGN_AT + JUDGED_REDESIGNS else "judge" if rounds > REDESIGN_AT
                 else "redesign" if rounds == REDESIGN_AT else "verify" if rounds == VERIFY_AT else "fix")
         return {"blocked_rounds": len(commits), "next": step}
-    compare = f"repos/{repo}/compare/{design['since']}...{head}"
-    if gh("api", compare, "--jq", ".status").strip() not in ("ahead", "identical"):
-        raise ReviewInputError(f"design.since {design['since']} is not a commit the head descends from; send the "
-                               "commit the current design was built on")
-    commits &= set(gh("api", "--paginate", compare, "--jq", ".commits[].sha").split())
     rounds = len(commits | {head})
     redesigns = design["redesigns"]
     step = ("fix" if rounds < VERIFY_AT else "verify" if rounds == VERIFY_AT else "redesign" if redesigns == 0
@@ -188,10 +187,20 @@ def validate(request):
         raise ReviewInputError('Supply {"review": {"repo": "owner/name", "pr": <number>}}')
     design = request.get("design")
     if "design" in request and not (
-            isinstance(design, dict) and set(design) == {"since", "redesigns"}
-            and isinstance(design["since"], str) and re.fullmatch(r"[0-9a-f]{7,40}", design["since"])
+            isinstance(design, dict) and set(design) == {"started", "redesigns"} and moment(design["started"])
             and type(design["redesigns"]) is int and design["redesigns"] >= 0):
-        raise ReviewInputError('Give design as {"since": "<commit the design was built on>", "redesigns": <0 or more>}')
+        raise ReviewInputError('Give design as {"started": "<UTC time it was ordered, YYYY-MM-DDTHH:MM:SSZ>", '
+                               '"redesigns": <0 or more>}')
+
+
+def moment(value):
+    if not (isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", value)):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
 
 
 def plan(request, client, choose_battery):

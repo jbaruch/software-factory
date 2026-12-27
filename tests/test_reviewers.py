@@ -23,18 +23,15 @@ EVERYONE = [*ALWAYS_REVIEW, *(role for role, _, _ in REVIEW_QUESTIONS.values())]
 
 
 BLOCKED = []
-# The commits after a design's `since`, and how GitHub compares `since` with the head.
-SINCE = ["d1", "d2", "d3", "abc123"]
-STATUS = "ahead"
+OLD_DESIGN = "2026-12-20T09:00:00Z"
+NEW_DESIGN = "2026-12-26T09:00:00Z"
 
 
 def github(*args, diff=False):
-    """Stand-in for gh: the PR view as JSON, the diff between its base and head commits, the commit of each blocking
-    review in BLOCKED, or a design's comparison: STATUS, then the commits in SINCE."""
+    """Stand-in for gh: the PR view as JSON, the diff between its base and head commits, or each blocking review in
+    BLOCKED as its submission time and commit. A commit named c<n> was blocked before the new design, any other during it."""
     if "--paginate" in args:
-        return "".join(f"{commit}\n" for commit in (BLOCKED if args[2].endswith("/reviews") else SINCE))
-    if "--jq" in args:
-        return STATUS + "\n"
+        return "".join(f"{OLD_DESIGN if commit.startswith('c') else NEW_DESIGN} {commit}\n" for commit in BLOCKED)
     return DIFF if diff else json.dumps(VIEW)
 
 
@@ -171,20 +168,23 @@ class ReviewersTest(unittest.TestCase):
                                                  (["d1", "d2", "d3"], 3, 3, "judge"),
                                                  (["d1", "d2", "d3"], 4, 3, "operator"),
                                                  (["d1"], 4, 1, "fix")):
-            request = {**REQUEST, "design": {"since": "5ce0a11", "redesigns": redesigns}}
+            request = {**REQUEST, "design": {"started": "2026-12-25T00:00:00Z", "redesigns": redesigns}}
             with self.subTest(blocked=blocked, redesigns=redesigns), \
                     patch.object(sys.modules[__name__], "BLOCKED", blocked):
                 result = reviewers.plan(request, jev_fixture.CLIENT, dispatch.choose_battery)
                 self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
 
-    def test_a_design_the_head_does_not_descend_from_is_refused(self):
-        request = {**REQUEST, "design": {"since": "5ce0a11", "redesigns": 0}}
-        with patch.object(sys.modules[__name__], "STATUS", "diverged"), \
-                self.assertRaisesRegex(reviewers.ReviewInputError, "not a commit the head descends from"):
-            reviewers.plan(request, jev_fixture.CLIENT, dispatch.choose_battery)
-        self.network.assert_not_called()
-        for design in ({"since": "5ce0a11"}, {"since": "HEAD~1", "redesigns": 0}, {"since": "5ce0a11", "redesigns": -1},
-                       {"since": "5ce0a11", "redesigns": True}):
+    def test_amending_blocked_commits_away_keeps_their_blocks(self):
+        # d1-d3 were blocked during the design and then amended away: the head no longer contains any of them.
+        with patch.object(sys.modules[__name__], "BLOCKED", ["c1", "d1", "d2", "d3"]):
+            steps = reviewers.escalation("o/r", 7, "amended", {"started": "2026-12-25T00:00:00Z", "redesigns": 0})
+        self.assertEqual(steps, {"blocked_rounds": 3, "next": "redesign"})
+
+    def test_a_malformed_design_is_refused_before_github(self):
+        for design in ({"started": "2026-12-25T00:00:00Z"}, {"started": "2026-12-25", "redesigns": 0},
+                       {"started": "2026-02-30T00:00:00Z", "redesigns": 0},
+                       {"started": "2026-12-25T00:00:00Z", "redesigns": -1},
+                       {"started": "2026-12-25T00:00:00Z", "redesigns": True}):
             with self.subTest(design=design), self.assertRaisesRegex(reviewers.ReviewInputError, "Give design"):
                 reviewers.plan({**REQUEST, "design": design}, jev_fixture.CLIENT, dispatch.choose_battery)
 
