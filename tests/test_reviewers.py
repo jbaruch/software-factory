@@ -23,13 +23,18 @@ EVERYONE = [*ALWAYS_REVIEW, *(role for role, _, _ in REVIEW_QUESTIONS.values())]
 
 
 BLOCKED = []
+# The commits after a design's `since`, and how GitHub compares `since` with the head.
+SINCE = ["d1", "d2", "d3", "abc123"]
+STATUS = "ahead"
 
 
 def github(*args, diff=False):
-    """Stand-in for gh: the PR view as JSON, the diff between its base and head commits, or the commit of each
-    blocking review in BLOCKED."""
+    """Stand-in for gh: the PR view as JSON, the diff between its base and head commits, the commit of each blocking
+    review in BLOCKED, or a design's comparison: STATUS, then the commits in SINCE."""
     if "--paginate" in args:
-        return "".join(f"{commit}\n" for commit in BLOCKED)
+        return "".join(f"{commit}\n" for commit in (BLOCKED if args[2].endswith("/reviews") else SINCE))
+    if "--jq" in args:
+        return STATUS + "\n"
     return DIFF if diff else json.dumps(VIEW)
 
 
@@ -153,6 +158,35 @@ class ReviewersTest(unittest.TestCase):
             with self.subTest(blocked=blocked), patch.object(sys.modules[__name__], "BLOCKED", blocked):
                 result = self.plan()
                 self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_a_redesign_restarts_the_count_and_the_judge_cap_still_ends_with_the_operator(self):
+        self.network.return_value = answers()
+        old_design = [f"c{n}" for n in range(1, 9)]
+        for blocked, redesigns, rounds, step in ((old_design, 0, 0, "fix"), ([*old_design, "d1"], 0, 1, "fix"),
+                                                 ([*old_design, "d1", "d2"], 0, 2, "verify"),
+                                                 ([*old_design, "d1", "d2", "abc123"], 0, 3, "verify"),
+                                                 ([*old_design, "d1", "d2", "d3"], 0, 3, "redesign"),
+                                                 (["d1", "d2", "d3"], 1, 3, "judge"),
+                                                 (["d1", "d2", "d3"], 3, 3, "judge"),
+                                                 (["d1", "d2", "d3"], 4, 3, "operator"),
+                                                 (["d1"], 4, 1, "fix")):
+            request = {**REQUEST, "design": {"since": "5ce0a11", "redesigns": redesigns}}
+            with self.subTest(blocked=blocked, redesigns=redesigns), \
+                    patch.object(sys.modules[__name__], "BLOCKED", blocked):
+                result = reviewers.plan(request, jev_fixture.CLIENT, dispatch.choose_battery)
+                self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
+
+    def test_a_design_the_head_does_not_descend_from_is_refused(self):
+        request = {**REQUEST, "design": {"since": "5ce0a11", "redesigns": 0}}
+        with patch.object(sys.modules[__name__], "STATUS", "diverged"), \
+                self.assertRaisesRegex(reviewers.ReviewInputError, "not a commit the head descends from"):
+            reviewers.plan(request, jev_fixture.CLIENT, dispatch.choose_battery)
+        self.network.assert_not_called()
+        for design in ({"since": "5ce0a11"}, {"since": "HEAD~1", "redesigns": 0}, {"since": "5ce0a11", "redesigns": -1},
+                       {"since": "5ce0a11", "redesigns": True}):
+            with self.subTest(design=design), self.assertRaisesRegex(reviewers.ReviewInputError, "Give design"):
+                reviewers.plan({**REQUEST, "design": design}, jev_fixture.CLIENT, dispatch.choose_battery)
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     def test_a_failed_review_history_read_spends_no_jev_call(self):

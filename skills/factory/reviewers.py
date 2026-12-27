@@ -14,7 +14,15 @@ commit every piece of evidence was read at: the diff is read by commit, never as
 push. `blocked_rounds` counts the PR's commits that a review has already blocked with CHANGES_REQUESTED, and `next`
 says what to do if the review of `head` blocks too: `fix`, `verify` (a blind verifier first), `redesign` (no further
 fix; architecture), `judge` (a redesign was blocked too: the judge orders another redesign or brings in the
-operator) or `operator` (the judge's redesigns are used up: the PR goes to the operator). A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
+operator) or `operator` (the judge's redesigns are used up: the PR goes to the operator).
+
+A redesign restarts the count (operator decision, 2026-12-27, #392). After one, the foreman adds `"design":
+{"since": <commit>, "redesigns": <n>}` to the request: `since` is the commit the current design was built on, which
+`head` descends from, and `redesigns` counts the redesigns architecture or a judge ordered since the operator last
+chose a design; a design the operator chose sends 0. Only blocked commits after `since` count, so each design gets its
+own fix, verify and redesign steps; at its redesign step, the first redesign goes to architecture, the next
+JUDGED_REDESIGNS to a judge, and the one after to the operator, so the loop still ends with the operator. Without
+`design`, every commit the PR ever had blocked counts, and blocks past the redesign go to a judge as before. A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
 [], "split": true, "reason"}`, with no escalation: it goes back to be split.
 
 Review calls are not recorded: a PR's title, description, paths and diff come from its author and can carry a
@@ -23,6 +31,7 @@ heads, as the 22-PR replays on the operator's approvals were.
 """
 
 import json
+import re
 import subprocess
 
 if __package__:
@@ -120,15 +129,27 @@ def pull_request(repo, number):
     }, view["headRefOid"]
 
 
-def escalation(repo, number, head):
+def escalation(repo, number, head, design=None):
     """Count the PR's commits a review blocked, across every page of its reviews, and name the step if `head` is
-    blocked too. Asking again about a head that is already blocked gives the same answer."""
+    blocked too. With `design`, only commits after its `since` count. Asking again about a head that is already
+    blocked gives the same answer."""
     blocked = gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews", "--jq",
                  '.[] | select(.state == "CHANGES_REQUESTED") | .commit_id')
     commits = set(blocked.split())
+    if design is None:
+        rounds = len(commits | {head})
+        step = ("operator" if rounds > REDESIGN_AT + JUDGED_REDESIGNS else "judge" if rounds > REDESIGN_AT
+                else "redesign" if rounds == REDESIGN_AT else "verify" if rounds == VERIFY_AT else "fix")
+        return {"blocked_rounds": len(commits), "next": step}
+    compare = f"repos/{repo}/compare/{design['since']}...{head}"
+    if gh("api", compare, "--jq", ".status").strip() not in ("ahead", "identical"):
+        raise ReviewInputError(f"design.since {design['since']} is not a commit the head descends from; send the "
+                               "commit the current design was built on")
+    commits &= set(gh("api", "--paginate", compare, "--jq", ".commits[].sha").split())
     rounds = len(commits | {head})
-    step = ("operator" if rounds > REDESIGN_AT + JUDGED_REDESIGNS else "judge" if rounds > REDESIGN_AT
-            else "redesign" if rounds == REDESIGN_AT else "verify" if rounds == VERIFY_AT else "fix")
+    redesigns = design["redesigns"]
+    step = ("fix" if rounds < VERIFY_AT else "verify" if rounds == VERIFY_AT else "redesign" if redesigns == 0
+            else "judge" if redesigns <= JUDGED_REDESIGNS else "operator")
     return {"blocked_rounds": len(commits), "next": step}
 
 
@@ -161,9 +182,16 @@ def decide(client, state, choose_battery):
 
 
 def validate(request):
-    if not isinstance(request, dict) or set(request) != {"repo", "pr"} or not isinstance(request["repo"], str) \
-            or request["repo"].count("/") != 1 or type(request["pr"]) is not int or request["pr"] <= 0:
+    if not isinstance(request, dict) or not {"repo", "pr"} <= set(request) <= {"repo", "pr", "design"} \
+            or not isinstance(request["repo"], str) or request["repo"].count("/") != 1 \
+            or type(request["pr"]) is not int or request["pr"] <= 0:
         raise ReviewInputError('Supply {"review": {"repo": "owner/name", "pr": <number>}}')
+    design = request.get("design")
+    if "design" in request and not (
+            isinstance(design, dict) and set(design) == {"since", "redesigns"}
+            and isinstance(design["since"], str) and re.fullmatch(r"[0-9a-f]{7,40}", design["since"])
+            and type(design["redesigns"]) is int and design["redesigns"] >= 0):
+        raise ReviewInputError('Give design as {"since": "<commit the design was built on>", "redesigns": <0 or more>}')
 
 
 def plan(request, client, choose_battery):
@@ -174,7 +202,7 @@ def plan(request, client, choose_battery):
         if len(state["diff"]) > MAX_DIFF:
             raise TooLarge()
         # Read every GitHub input before Jev, so a failed read never discards a paid answer.
-        steps = escalation(request["repo"], request["pr"], commit)
+        steps = escalation(request["repo"], request["pr"], commit, request.get("design"))
         roles, reason = decide(client, state, choose_battery)
     except TooLarge as exc:
         # The exact commit whose diff was too large: GitHub refused it by commit, or Jev refused it after reading it.
@@ -195,4 +223,4 @@ def outage(request, reason):
     commit = head(request["repo"], request["pr"])
     return {**request, "head": commit, "battery": REVIEW_BATTERY,
             "required": [*ALWAYS_REVIEW, *roles], "always": list(ALWAYS_REVIEW), "roles": roles,
-            **escalation(request["repo"], request["pr"], commit), "reason": why}
+            **escalation(request["repo"], request["pr"], commit, request.get("design")), "reason": why}
