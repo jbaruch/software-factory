@@ -54,6 +54,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -180,7 +181,8 @@ def nested_clones(path: Path):
 
 
 def unregister_worktrees(path: Path):
-    """Remove each linked worktree below path through its repository, so deleting path leaves no stale entry there.
+    """Remove each linked worktree below path through its repository, deepest first, so deleting path leaves no stale
+    entry there.
     A linked worktree's `.git` is a regular file `gitdir: <repository>/worktrees/<name>`. Anything else
     named `.git`, such as a submodule pointer, a malformed file or an entry already pruned, registers nothing and is
     left to the delete. Raise OSError naming the worktree when git refuses one, as for a locked worktree."""
@@ -188,15 +190,20 @@ def unregister_worktrees(path: Path):
     for root, dirs, files in os.walk(path):
         dirs[:] = [name for name in dirs if name != ".git"]
         pointer = Path(root) / ".git"
-        if ".git" not in files or pointer.is_symlink():
+        # Only a regular file: a link or a named pipe registers nothing, and a pipe would block the read.
+        if ".git" not in files or not stat.S_ISREG(pointer.lstat().st_mode):
             continue
         content = pointer.read_bytes().strip()
         if not content.startswith(b"gitdir: ") or b"\0" in content:
             continue
-        gitdir = (Path(root) / os.fsdecode(content.removeprefix(b"gitdir: "))).resolve()
+        try:
+            gitdir = (Path(root) / os.fsdecode(content.removeprefix(b"gitdir: "))).resolve()
+        except RuntimeError:
+            continue  # A symlink loop, which Python before 3.13 raises on, names no repository.
         if gitdir.parent.name == "worktrees" and gitdir.is_dir():
             found.append((Path(root), gitdir.parent.parent))
-    for worktree, repository in found:
+    # Deepest first: git removing an outer worktree deletes the files of any worktree inside it, locked or not.
+    for worktree, repository in sorted(found, key=lambda pair: len(pair[0].parts), reverse=True):
         # One --force deletes a dirty worktree, which is still scratch; a lock is its holder's to release.
         removed = subprocess.run(["git", "--git-dir", str(repository), "worktree", "remove", "--force",
                                   str(worktree)], capture_output=True)

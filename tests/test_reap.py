@@ -234,6 +234,11 @@ class DropScratchTest(unittest.TestCase):
         (scratch / "binary" / ".git").write_bytes(b"gitdir: \xff\0\n")
         (scratch / "garbled").mkdir()
         (scratch / "garbled" / ".git").write_bytes(b"\xff\xfe")
+        (scratch / "pipe").mkdir()
+        os.mkfifo(scratch / "pipe" / ".git")
+        (scratch / "loop").mkdir()
+        (scratch / "loop" / "loop").symlink_to("loop")
+        (scratch / "loop" / ".git").write_text("gitdir: loop\n")
         self.assertIsNone(reap.drop_scratch(str(scratch)))
         self.assertFalse(scratch.exists())
         self.assertNoEntries(repo)
@@ -259,6 +264,17 @@ class DropScratchTest(unittest.TestCase):
         self.worktree(repo, scratch / "worker")
         self.assertIsNone(reap.drop_scratch(str(scratch)))
         self.assertNoEntries(repo)
+
+    def test_a_locked_worktree_inside_another_keeps_its_files(self):
+        root = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
+        repo, inner = self.repository(root / "repo"), self.repository(root / "inner")
+        scratch = self.scratch(root)
+        self.worktree(repo, scratch / "outer")
+        locked = scratch / "outer" / "locked"
+        subprocess.run([*self.GIT, "worktree", "add", "-q", "--lock", "--detach", str(locked)], cwd=inner, check=True)
+        (locked / "edit.txt").write_text("uncommitted\n")
+        self.assertIn(str(locked), reap.drop_scratch(str(scratch)) or "")
+        self.assertEqual((locked / "edit.txt").read_text(), "uncommitted\n")
 
     def test_a_locked_worktree_keeps_its_scratch_and_fails_the_cleanup(self):
         root = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
