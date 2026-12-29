@@ -40,7 +40,8 @@ appends to the worktree repository's shared info/exclude, nor anything under iCl
 neither archived nor removed: only names are read, and the target is reported for the operator's review. So is a
 nested clone with uncommitted work or commits its origin lacks, and a worktree whose landing is not confirmed.
 Worker scratch is the exception: it is a worker's TMPDIR, deleted without a backup or these checks, by reap.py as
-the worker exits and by the sweep for any it missed (operator decision, 2026-12-17).
+the worker exits and by the sweep for any it missed (operator decision, 2026-12-17). Before scratch is deleted, each
+linked worktree inside it is removed through its own repository, so that repository keeps no stale entry.
 """
 
 from argparse import ArgumentParser
@@ -53,6 +54,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -178,6 +180,38 @@ def nested_clones(path: Path):
     return clones
 
 
+def unregister_worktrees(path: Path):
+    """Remove each linked worktree below path through its repository, deepest first, so deleting path leaves no stale
+    entry there.
+    A linked worktree's `.git` is a regular file `gitdir: <repository>/worktrees/<name>`. Anything else
+    named `.git`, such as a submodule pointer, a malformed file or an entry already pruned, registers nothing and is
+    left to the delete. Raise OSError naming the worktree when git refuses one, as for a locked worktree."""
+    found = []
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [name for name in dirs if name != ".git"]
+        pointer = Path(root) / ".git"
+        # Only a regular file: a link or a named pipe registers nothing, and a pipe would block the read.
+        if ".git" not in files or not stat.S_ISREG(pointer.lstat().st_mode):
+            continue
+        content = pointer.read_bytes().strip()
+        if not content.startswith(b"gitdir: ") or b"\0" in content:
+            continue
+        try:
+            gitdir = (Path(root) / os.fsdecode(content.removeprefix(b"gitdir: "))).resolve()
+        except RuntimeError:
+            continue  # A symlink loop, which Python before 3.13 raises on, names no repository.
+        if gitdir.parent.name == "worktrees" and gitdir.is_dir():
+            found.append((Path(root), gitdir.parent.parent))
+    # Deepest first: git removing an outer worktree deletes the files of any worktree inside it, locked or not.
+    for worktree, repository in sorted(found, key=lambda pair: len(pair[0].parts), reverse=True):
+        # One --force deletes a dirty worktree, which is still scratch; a lock is its holder's to release.
+        removed = subprocess.run(["git", "--git-dir", str(repository), "worktree", "remove", "--force",
+                                  str(worktree)], capture_output=True)
+        if removed.returncode:
+            raise OSError(f"git could not remove the worktree {worktree}: "
+                          f"{os.fsdecode(removed.stderr).strip()}")
+
+
 def unsaved_work(clone: Path):
     """Describe work in a clone that exists nowhere else, or return None when it has none."""
     try:
@@ -256,9 +290,11 @@ def retire(sources, reason, disposable=()):
     # still in place and the closeout can be rerun.
     for source in disposable:
         try:
+            if source.is_dir() and not source.is_symlink():
+                unregister_worktrees(source)
             remove(source)
         except OSError as exc:
-            raise Kept(f"{source} could not be deleted ({exc.strerror or exc}); restore its permissions, then rerun "
+            raise Kept(f"{source} could not be deleted ({exc.strerror or exc}); fix that, then rerun "
                        "the closeout") from None
     for source in sources:
         remove(source)
