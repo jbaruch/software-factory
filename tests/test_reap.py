@@ -199,6 +199,28 @@ class ReapTest(unittest.TestCase):
 
 
 class DropScratchTest(unittest.TestCase):
+    def test_a_linked_worktree_in_scratch_leaves_no_entry_in_its_repository(self):
+        root = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
+        repo = root / "repo"
+        repo.mkdir()
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], cwd=repo, check=True)
+        scratch = root / "scratch"
+        scratch.mkdir()
+        (scratch / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory",
+                                                                 "kind": "scratch"}))
+        subprocess.run([*git, "worktree", "add", "-q", str(scratch / "attempt" / "worker")], cwd=repo, check=True)
+        subprocess.run([*git, "worktree", "add", "-q", "--lock", "--detach", str(scratch / "locked")], cwd=repo,
+                       check=True)
+        (scratch / "locked" / "edit.txt").write_text("uncommitted\n")
+        self.assertIsNone(reap.drop_scratch(str(scratch)))
+        self.assertFalse(scratch.exists())
+        listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=repo, check=True,
+                                 capture_output=True, text=True).stdout
+        self.assertEqual(listing.count("worktree "), 1)
+        self.assertNotIn("prunable", listing)
+
     def test_only_a_real_marked_scratch_directory_is_deleted(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         unmarked = root / "unmarked"

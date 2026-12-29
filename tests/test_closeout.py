@@ -471,6 +471,21 @@ class CloseoutTest(unittest.TestCase):
         self.assertEqual(report["retired"], [{"path": str(scratch), "archive": None}])
         self.assertFalse(scratch.exists())
 
+    def test_scratch_holding_a_linked_worktree_leaves_no_entry_in_its_repository(self):
+        scratch = closeout.mark(closeout.SCRATCH / "feature" / "fix-3", "scratch", "fix")
+        origin = self.home / "origin"
+        origin.mkdir()
+        git("init", "-q", cwd=origin)
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=origin)
+        git("worktree", "add", "-q", str(scratch / "worker"), cwd=origin)
+        self.age(scratch)
+        report = closeout.sweep(NOW)
+        self.assertEqual(report["retired"], [{"path": str(scratch), "archive": None}])
+        listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=origin, check=True,
+                                 capture_output=True, text=True).stdout
+        self.assertEqual(listing.count("worktree "), 1)
+        self.assertNotIn("prunable", listing)
+
     def test_a_concurrent_sweep_finishing_the_day_still_counts_and_a_half_done_day_does_not(self):
         stale = closeout.BACKUPS / "2026-11-15"
         stale.mkdir(parents=True)

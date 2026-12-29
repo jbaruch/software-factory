@@ -40,7 +40,8 @@ appends to the worktree repository's shared info/exclude, nor anything under iCl
 neither archived nor removed: only names are read, and the target is reported for the operator's review. So is a
 nested clone with uncommitted work or commits its origin lacks, and a worktree whose landing is not confirmed.
 Worker scratch is the exception: it is a worker's TMPDIR, deleted without a backup or these checks, by reap.py as
-the worker exits and by the sweep for any it missed (operator decision, 2026-12-17).
+the worker exits and by the sweep for any it missed (operator decision, 2026-12-17). Before any directory is deleted,
+each linked worktree inside it is removed through its own repository, so that repository keeps no stale entry.
 """
 
 from argparse import ArgumentParser
@@ -178,6 +179,27 @@ def nested_clones(path: Path):
     return clones
 
 
+def unregister_worktrees(path: Path):
+    """Remove each linked worktree below path through its repository, so deleting path leaves no stale entry there.
+    A linked worktree's `.git` is a file naming `<repository>/worktrees/<name>`; a submodule's points elsewhere and is
+    left to the delete. Raise OSError naming the worktree when git cannot remove one."""
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [name for name in dirs if name != ".git"]
+        if ".git" not in files:
+            continue
+        worktree = Path(root)
+        pointer = (worktree / ".git").read_text().strip()
+        gitdir = (worktree / pointer.removeprefix("gitdir: ")).resolve()
+        if not pointer.startswith("gitdir: ") or gitdir.parent.name != "worktrees":
+            continue
+        # Twice --force: a worktree a worker locked or left dirty is still its scratch.
+        removed = subprocess.run(["git", "--git-dir", str(gitdir.parent.parent), "worktree", "remove", "--force",
+                                  "--force", str(worktree)], capture_output=True, text=True)
+        if removed.returncode:
+            raise OSError(f"git could not remove the worktree {worktree}: {removed.stderr.strip()}")
+        dirs.clear()
+
+
 def unsaved_work(clone: Path):
     """Describe work in a clone that exists nowhere else, or return None when it has none."""
     try:
@@ -238,6 +260,7 @@ def remove(path: Path):
     if path.is_symlink() or path.is_file():
         path.unlink()
     else:
+        unregister_worktrees(path)
         shutil.rmtree(path)
 
 

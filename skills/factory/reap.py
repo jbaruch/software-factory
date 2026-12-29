@@ -10,7 +10,8 @@ those whose environment holds FACTORY_WORKER=<marker>, those still in the worker
 one JSON object: {"cleanup": "ran" | "failed", "processes": [{"pid", "age", "stopped_by", "command"}],
 "error"?}, where stopped_by is TERM, KILL, or ALIVE for a process that outlived SIGKILL, and an empty
 processes list means nothing was left. Then it deletes the attempt's scratch directory, the worker's TMPDIR, without
-a backup (operator decision, 2026-12-17): only a real directory carrying Factory's schema-1 scratch marker. A deletion
+a backup (operator decision, 2026-12-17): only a real directory carrying Factory's schema-1 scratch marker. Each
+linked worktree inside it is first removed through its repository, so no stale entry stays registered there. A deletion
 that fails turns the survivors file to {"cleanup": "failed", "error": ...} with the reason, and the watcher exits 1;
 if even that cannot be written, the reason goes to stderr, which the launcher appends to the worker's log. Last, it writes the exit file: the status the launcher staged
 in <exit-file>.staged, or 129 when the launcher died first, as when the window was closed. Exits 0 once every
@@ -19,6 +20,7 @@ never a name or pattern.
 """
 
 from contextlib import suppress
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -162,6 +164,18 @@ def publish(path, text):
     os.replace(staging, path)
 
 
+def closeout():
+    """closeout.py beside this file, loaded by path: the launcher runs this watcher with `python3 -I`. No bytecode
+    is written into the installed skill."""
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("factory_closeout", Path(__file__).with_name("closeout.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError(f"closeout.py is missing beside {__file__}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def drop_scratch(scratch):
     """Delete the attempt's scratch directory if it is a real directory carrying Factory's schema-1 scratch marker
     (closeout.py documents the marker). Return why it could not be deleted, or None."""
@@ -174,8 +188,9 @@ def drop_scratch(scratch):
             or marker.get("owner") != "software-factory" or marker.get("kind") != "scratch"):
         return
     try:
+        closeout().unregister_worktrees(path)
         shutil.rmtree(path)
-    except OSError as exc:
+    except (OSError, ImportError) as exc:
         return f"scratch {path} was not deleted ({exc}); closeout.py worker removes it"
     return None
 
