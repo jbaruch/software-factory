@@ -199,32 +199,78 @@ class ReapTest(unittest.TestCase):
 
 
 class DropScratchTest(unittest.TestCase):
-    def test_a_linked_worktree_in_scratch_leaves_no_entry_in_its_repository(self):
-        root = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
-        repo = root / "repo"
-        repo.mkdir()
-        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], cwd=repo, check=True)
+    GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+
+    def repository(self, path):
+        path.mkdir()
+        subprocess.run([*self.GIT, "init", "-q"], cwd=path, check=True)
+        subprocess.run([*self.GIT, "commit", "-q", "--allow-empty", "-m", "base"], cwd=path, check=True)
+        return path
+
+    def scratch(self, root):
         scratch = root / "scratch"
         scratch.mkdir()
         (scratch / ".factory-owner.json").write_text(json.dumps({"schema_version": 1, "owner": "software-factory",
                                                                  "kind": "scratch"}))
-        subprocess.run([*git, "worktree", "add", "-q", str(scratch / "attempt" / "worker")], cwd=repo, check=True)
-        subprocess.run([*git, "worktree", "add", "-q", "--lock", "--detach", str(scratch / "locked")], cwd=repo,
-                       check=True)
-        (scratch / "locked" / "edit.txt").write_text("uncommitted\n")
-        subprocess.run([*git, "worktree", "add", "-q", "--detach", str(scratch / "orphan")], cwd=repo, check=True)
-        (scratch / "orphan" / "nested").mkdir()
-        (scratch / "orphan" / "nested" / ".git").write_bytes(b"gitdir: \xff\n")
-        gone = Path((scratch / "orphan" / ".git").read_text().removeprefix("gitdir: ").strip())
-        subprocess.run(["rm", "-r", str(gone)], check=True)
+        return scratch
+
+    def worktree(self, repo, path):
+        subprocess.run([*self.GIT, "worktree", "add", "-q", "--detach", str(path)], cwd=repo, check=True)
+
+    def assertNoEntries(self, repo):
+        listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=repo, check=True,
+                                 capture_output=True).stdout
+        self.assertEqual(listing.count(b"worktree "), 1)
+        self.assertNotIn(b"prunable", listing)
+
+    def test_linked_worktrees_in_scratch_leave_no_entry_in_their_repositories(self):
+        root = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
+        repo, inner = self.repository(root / "repo"), self.repository(root / "inner")
+        scratch = self.scratch(root)
+        self.worktree(repo, scratch / "attempt" / "worker")
+        (scratch / "attempt" / "worker" / "edit.txt").write_text("uncommitted\n")
+        self.worktree(inner, scratch / "attempt" / "worker" / "nested")
+        (scratch / "binary").mkdir()
+        (scratch / "binary" / ".git").write_bytes(b"gitdir: \xff\0\n")
+        (scratch / "garbled").mkdir()
+        (scratch / "garbled" / ".git").write_bytes(b"\xff\xfe")
         self.assertIsNone(reap.drop_scratch(str(scratch)))
         self.assertFalse(scratch.exists())
-        listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=repo, check=True,
-                                 capture_output=True, text=True).stdout
-        self.assertEqual(listing.count("worktree "), 1)
-        self.assertNotIn("prunable", listing)
+        self.assertNoEntries(repo)
+        self.assertNoEntries(inner)
+
+    def test_an_orphaned_worktree_entry_is_left_to_the_delete(self):
+        root = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
+        repo = self.repository(root / "repo")
+        scratch = self.scratch(root)
+        self.worktree(repo, scratch / "orphan")
+        gitdir = Path((scratch / "orphan" / ".git").read_text().removeprefix("gitdir: ").strip())
+        subprocess.run(["rm", "-r", str(gitdir)], check=True)
+        self.assertIsNone(reap.drop_scratch(str(scratch)))
+        self.assertFalse(scratch.exists())
+
+    def test_a_repository_path_that_is_not_utf8_is_still_unregistered(self):
+        root = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
+        try:
+            repo = self.repository(Path(os.fsdecode(os.fsencode(root) + b"/repo\xff")))
+        except OSError as exc:
+            self.skipTest(f"this filesystem refuses non-UTF-8 names ({exc.strerror})")
+        scratch = self.scratch(root)
+        self.worktree(repo, scratch / "worker")
+        self.assertIsNone(reap.drop_scratch(str(scratch)))
+        self.assertNoEntries(repo)
+
+    def test_a_locked_worktree_keeps_its_scratch_and_fails_the_cleanup(self):
+        root = Path(os.path.realpath(self.enterContext(TemporaryDirectory())))
+        repo = self.repository(root / "repo")
+        scratch = self.scratch(root)
+        subprocess.run([*self.GIT, "worktree", "add", "-q", "--lock", "--detach", str(scratch / "locked")], cwd=repo,
+                       check=True)
+        problem = reap.drop_scratch(str(scratch))
+        self.assertIn(str(scratch / "locked"), problem or "")
+        self.assertTrue((scratch / "locked").is_dir())
+        self.assertIn(str(scratch / "locked"), subprocess.run(["git", "worktree", "list"], cwd=repo, check=True,
+                                                              capture_output=True, text=True).stdout)
 
     def test_only_a_real_marked_scratch_directory_is_deleted(self):
         root = Path(self.enterContext(TemporaryDirectory()))

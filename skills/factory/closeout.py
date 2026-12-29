@@ -40,8 +40,8 @@ appends to the worktree repository's shared info/exclude, nor anything under iCl
 neither archived nor removed: only names are read, and the target is reported for the operator's review. So is a
 nested clone with uncommitted work or commits its origin lacks, and a worktree whose landing is not confirmed.
 Worker scratch is the exception: it is a worker's TMPDIR, deleted without a backup or these checks, by reap.py as
-the worker exits and by the sweep for any it missed (operator decision, 2026-12-17). Before any directory is deleted,
-each linked worktree inside it is removed through its own repository, so that repository keeps no stale entry.
+the worker exits and by the sweep for any it missed (operator decision, 2026-12-17). Before scratch is deleted, each
+linked worktree inside it is removed through its own repository, so that repository keeps no stale entry.
 """
 
 from argparse import ArgumentParser
@@ -181,24 +181,28 @@ def nested_clones(path: Path):
 
 def unregister_worktrees(path: Path):
     """Remove each linked worktree below path through its repository, so deleting path leaves no stale entry there.
-    A linked worktree's `.git` is a file naming `<repository>/worktrees/<name>`; a submodule's points elsewhere and is
-    left to the delete. Raise OSError naming the worktree when git cannot remove one."""
+    A linked worktree's `.git` is a regular file `gitdir: <repository>/worktrees/<name>`. Anything else
+    named `.git`, such as a submodule pointer, a malformed file or an entry already pruned, registers nothing and is
+    left to the delete. Raise OSError naming the worktree when git refuses one, as for a locked worktree."""
+    found = []
     for root, dirs, files in os.walk(path):
         dirs[:] = [name for name in dirs if name != ".git"]
-        if ".git" not in files:
+        pointer = Path(root) / ".git"
+        if ".git" not in files or pointer.is_symlink():
             continue
-        worktree = Path(root)
-        pointer = (worktree / ".git").read_text(errors="replace").strip()
-        gitdir = (worktree / pointer.removeprefix("gitdir: ")).resolve()
-        # An entry already pruned, or a repository already deleted, has nothing left to unregister.
-        if not pointer.startswith("gitdir: ") or gitdir.parent.name != "worktrees" or not gitdir.is_dir():
+        content = pointer.read_bytes().strip()
+        if not content.startswith(b"gitdir: ") or b"\0" in content:
             continue
-        # Twice --force: a worktree a worker locked or left dirty is still its scratch.
-        removed = subprocess.run(["git", "--git-dir", str(gitdir.parent.parent), "worktree", "remove", "--force",
-                                  "--force", str(worktree)], capture_output=True, text=True)
+        gitdir = (Path(root) / os.fsdecode(content.removeprefix(b"gitdir: "))).resolve()
+        if gitdir.parent.name == "worktrees" and gitdir.is_dir():
+            found.append((Path(root), gitdir.parent.parent))
+    for worktree, repository in found:
+        # One --force deletes a dirty worktree, which is still scratch; a lock is its holder's to release.
+        removed = subprocess.run(["git", "--git-dir", str(repository), "worktree", "remove", "--force",
+                                  str(worktree)], capture_output=True)
         if removed.returncode:
-            raise OSError(f"git could not remove the worktree {worktree}: {removed.stderr.strip()}")
-        dirs.clear()
+            raise OSError(f"git could not remove the worktree {worktree}: "
+                          f"{os.fsdecode(removed.stderr).strip()}")
 
 
 def unsaved_work(clone: Path):
@@ -261,7 +265,6 @@ def remove(path: Path):
     if path.is_symlink() or path.is_file():
         path.unlink()
     else:
-        unregister_worktrees(path)
         shutil.rmtree(path)
 
 
@@ -280,9 +283,11 @@ def retire(sources, reason, disposable=()):
     # still in place and the closeout can be rerun.
     for source in disposable:
         try:
+            if source.is_dir() and not source.is_symlink():
+                unregister_worktrees(source)
             remove(source)
         except OSError as exc:
-            raise Kept(f"{source} could not be deleted ({exc.strerror or exc}); restore its permissions, then rerun "
+            raise Kept(f"{source} could not be deleted ({exc.strerror or exc}); fix that, then rerun "
                        "the closeout") from None
     for source in sources:
         remove(source)
