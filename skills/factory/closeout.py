@@ -188,9 +188,10 @@ def unregister_worktrees(path: Path):
         if ".git" not in files:
             continue
         worktree = Path(root)
-        pointer = (worktree / ".git").read_text().strip()
+        pointer = (worktree / ".git").read_text(errors="replace").strip()
         gitdir = (worktree / pointer.removeprefix("gitdir: ")).resolve()
-        if not pointer.startswith("gitdir: ") or gitdir.parent.name != "worktrees":
+        # An entry already pruned, or a repository already deleted, has nothing left to unregister.
+        if not pointer.startswith("gitdir: ") or gitdir.parent.name != "worktrees" or not gitdir.is_dir():
             continue
         # Twice --force: a worktree a worker locked or left dirty is still its scratch.
         removed = subprocess.run(["git", "--git-dir", str(gitdir.parent.parent), "worktree", "remove", "--force",

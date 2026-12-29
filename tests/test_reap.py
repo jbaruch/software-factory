@@ -214,6 +214,11 @@ class DropScratchTest(unittest.TestCase):
         subprocess.run([*git, "worktree", "add", "-q", "--lock", "--detach", str(scratch / "locked")], cwd=repo,
                        check=True)
         (scratch / "locked" / "edit.txt").write_text("uncommitted\n")
+        subprocess.run([*git, "worktree", "add", "-q", "--detach", str(scratch / "orphan")], cwd=repo, check=True)
+        (scratch / "orphan" / "nested").mkdir()
+        (scratch / "orphan" / "nested" / ".git").write_bytes(b"gitdir: \xff\n")
+        gone = Path((scratch / "orphan" / ".git").read_text().removeprefix("gitdir: ").strip())
+        subprocess.run(["rm", "-r", str(gone)], check=True)
         self.assertIsNone(reap.drop_scratch(str(scratch)))
         self.assertFalse(scratch.exists())
         listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=repo, check=True,
