@@ -30,12 +30,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/jev"
-          gh release download v0.10.87 --repo jbaruch/coding-policy \
-            --pattern coding-policy-0.10.87.tar.gz --dir "$RUNNER_TEMP/jev"
+          gh release download v0.10.150 --repo jbaruch/coding-policy \
+            --pattern coding-policy-0.10.150.tar.gz --dir "$RUNNER_TEMP/jev"
           cd "$RUNNER_TEMP/jev"
-          echo '350aa345155e83985224101a892af33b076626d9aadd3492a3aa1ca01d1f29f0  coding-policy-0.10.87.tar.gz' | sha256sum --check
-          tar -xzf coding-policy-0.10.87.tar.gz --strip-components 3 coding-policy-0.10.87/skills/jev/jev-client.py
-          echo '9ae9ab09390d0be283caad5e1684c3a3e9d99f79b8eb6caa0307fb31fa2ec724  jev-client.py' | sha256sum --check
+          echo 'fc597754e1f23f5be668adb44405c901cd9efd43246805f26cc99f314b4c4f27  coding-policy-0.10.150.tar.gz' | sha256sum --check
+          tar -xzf coding-policy-0.10.150.tar.gz --strip-components 3 coding-policy-0.10.150/skills/jev/jev-client.py
+          echo 'cd1731cc1e1e4d574c4df09e263c7e250ab7445bc8fd13e6243272f8773660c7  jev-client.py' | sha256sum --check
           echo "FACTORY_TEST_JEV_CLIENT=$RUNNER_TEMP/jev/jev-client.py" >> "$GITHUB_ENV"
       - name: Run offline tests
         run: python -m unittest discover -s tests -v
