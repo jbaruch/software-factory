@@ -42,6 +42,18 @@ class NativeRouteTest(unittest.TestCase):
         self.assertEqual(reading["Current week (all models)"]["remaining_pct"], 15)
         self.assertEqual(reading["Current week (Fable)"]["remaining_pct"], 90)
 
+    def test_claude_code_2_1_352_reset_with_its_year_is_read(self):
+        # The /usage panel from Claude Code 2.1.352, read late in December: no session window, a dated reset.
+        screen = ("  Current week (all models)\n  ██████   40% used\n"
+                  "  Resets Jan 2, {} at 4pm (America/Chicago) · day 4 of 7\n")
+        now = datetime(2026, 12, 30, 10, tzinfo=CST)
+        reading = native.claude_reading(screen.format(2027), now=now)
+        assert reading is not None
+        self.assertEqual(reading["Current week (all models)"]["remaining_pct"], 60)
+        self.assertEqual(reading["Current week (all models)"]["reset_at"], "2027-01-02T16:00:00-06:00")
+        # The printed year is used as given, so a stale year reads as a reset in the past.
+        self.assertIsNone(native.claude_reading(screen.format(2026), now=now))
+
     def test_a_reset_further_than_one_period_away_is_unavailable(self):
         now = datetime(2024, 12, 7, 16, tzinfo=CST)
         pools = {"grok": {"windows": [native.window("weekly", 50, "2024-12-14T16:01:00-06:00", 168)]}}
