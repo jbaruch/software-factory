@@ -393,7 +393,9 @@ def load_jev_client(pinned=None):
             if getattr(client, "ENDPOINT_ENV", None) != "JEV_ENDPOINT":
                 raise SelectorUnavailable("The installed Jev client cannot reach the Jev gateway. Update "
                                           "coding-policy's jev skill to 0.10.145 or later")
-            if urlsplit(os.environ.get("JEV_ENDPOINT", "")).hostname == urlsplit(client.ENDPOINT).hostname:
+            # A final root dot names the same DNS host.
+            if ((urlsplit(os.environ.get("JEV_ENDPOINT", "")).hostname or "").rstrip(".")
+                    == (urlsplit(client.ENDPOINT).hostname or "").rstrip(".")):
                 raise SelectorUnavailable("JEV_ENDPOINT names TypeSafe itself. Set it to the host's Jev gateway")
             return client
     raise SelectorUnavailable("The standard Jev client is not installed. Pin coding-policy's jev-client.py in the "

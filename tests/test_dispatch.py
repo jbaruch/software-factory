@@ -644,9 +644,11 @@ class DispatchTest(unittest.TestCase):
     def test_an_endpoint_naming_typesafe_itself_is_refused(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         pinned = self.install_client(root)
-        with patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": jev_fixture.JEV.ENDPOINT}), \
-                self.assertRaisesRegex(dispatch.SelectorUnavailable, "names TypeSafe itself"):
-            REAL_LOAD_JEV_CLIENT(str(pinned))
+        for endpoint in (jev_fixture.JEV.ENDPOINT, jev_fixture.JEV.ENDPOINT.replace(".ai/", ".ai./")):
+            with self.subTest(endpoint=endpoint), \
+                    patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": endpoint}), \
+                    self.assertRaisesRegex(dispatch.SelectorUnavailable, "names TypeSafe itself"):
+                REAL_LOAD_JEV_CLIENT(str(pinned))
 
     def test_unreadable_pinned_client_takes_the_unavailable_route(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
