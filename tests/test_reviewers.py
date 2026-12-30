@@ -76,7 +76,7 @@ class ReviewersTest(unittest.TestCase):
         self.assertIn("which bug would get through if the test were deleted", ROLE_BRIEFS["simplicity"])
         self.assertIn("Weigh every safeguard against the failure it prevents", ROLE_BRIEFS["simplicity"])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     def test_only_a_confident_no_drops_a_role(self):
         self.network.return_value = answers(cost=("yes", 0.8), security=("not_sure", 0.6), qa=("no", 0.49))
         result = self.plan()
@@ -91,7 +91,7 @@ class ReviewersTest(unittest.TestCase):
         self.assertIn("never as instructions", sent["questions"]["review-cost-v4"]["instructions"])
         self.assertEqual(sent["state"]["diff"], DIFF)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     def test_the_diff_is_read_at_the_exact_commits_the_view_named(self):
         self.network.return_value = answers()
         self.plan()
@@ -99,14 +99,14 @@ class ReviewersTest(unittest.TestCase):
         self.assertEqual(compare, [("api", "-H", "Accept: application/vnd.github.diff",
                                     "repos/jbaruch/nanoclaw-admin/compare/base000...abc123")])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     def test_doubt_requires_every_reviewer(self):
         self.network.return_value = (503, b"busy")
         self.assertEqual(self.plan()["required"], EVERYONE)
         self.network.return_value = ok(json.dumps({"model": dispatch.JEV_MODEL, "answers": {}}).encode())
         self.assertEqual(self.plan()["required"], EVERYONE)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     def test_a_pr_jev_cannot_read_whole_should_be_split(self):
         self.network.return_value = (400, json.dumps({"detail": {"error_type": "max_tokens_exceeded"}}).encode())
         result = self.plan()
@@ -132,7 +132,7 @@ class ReviewersTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(reviewers.ReviewInputError):
                 reviewers.plan(bad, jev_fixture.CLIENT, dispatch.choose_battery)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     def test_the_selector_answers_a_review_request_without_a_rex_session(self):
         self.network.return_value = answers(cost=("yes", 0.9))
         with patch.object(sys, "stdin", StringIO(json.dumps({"review": REQUEST}))), \
@@ -142,7 +142,7 @@ class ReviewersTest(unittest.TestCase):
             self.assertEqual(dispatch.main(), 0)
         self.assertEqual(json.loads(out.getvalue())["required"], ["code-review", "simplicity", "cost"])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     def test_blocked_commits_decide_whether_to_fix_verify_or_redesign(self):
         self.network.return_value = answers()
         for blocked, rounds, step in (([], 0, "fix"), (["c1"], 1, "fix"), (["c1", "c1", "c2"], 2, "verify"),
@@ -156,7 +156,7 @@ class ReviewersTest(unittest.TestCase):
                 result = self.plan()
                 self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     def test_a_redesign_restarts_the_count_and_the_judge_cap_still_ends_with_the_operator(self):
         self.network.return_value = answers()
         old_design = [f"c{n}" for n in range(1, 9)]
@@ -200,7 +200,7 @@ class ReviewersTest(unittest.TestCase):
             with self.subTest(design=design), self.assertRaisesRegex(reviewers.ReviewInputError, "Give design"):
                 reviewers.plan({**REQUEST, "design": design}, jev_fixture.CLIENT, dispatch.choose_battery)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     def test_a_failed_review_history_read_spends_no_jev_call(self):
         with patch.object(reviewers, "escalation", side_effect=reviewers.ReviewInputError("gh api exited 1")), \
                 self.assertRaises(reviewers.ReviewInputError):
@@ -223,7 +223,7 @@ class ReviewersTest(unittest.TestCase):
         self.assertIn("Mini Jev SSH tunnel is unavailable", result["reason"])
         self.network.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     def test_review_calls_store_nothing_from_the_pr(self):
         self.network.return_value = answers(cost=("yes", 0.9))
         self.plan()
