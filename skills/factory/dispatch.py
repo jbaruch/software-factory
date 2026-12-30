@@ -14,6 +14,7 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 import secrets
 import sqlite3
 import subprocess
@@ -357,7 +358,11 @@ def gateway_problem():
     (operator decision, 2026-12-30): the launcher names the gateway in JEV_ENDPOINT, which coding-policy's client
     posts to without a TypeSafe key."""
     endpoint = os.environ.get("JEV_ENDPOINT", "")
-    if not endpoint.startswith(("http://", "https://")) or any(char.isspace() for char in endpoint):
+    try:
+        host = urlsplit(endpoint).hostname
+    except ValueError:
+        host = None
+    if not host or not endpoint.startswith(("http://", "https://")) or any(char.isspace() for char in endpoint):
         return "Set JEV_ENDPOINT to the host's Jev gateway in the dispatch launcher"
     return None
 
@@ -388,6 +393,8 @@ def load_jev_client(pinned=None):
             if getattr(client, "ENDPOINT_ENV", None) != "JEV_ENDPOINT":
                 raise SelectorUnavailable("The installed Jev client cannot reach the Jev gateway. Update "
                                           "coding-policy's jev skill to 0.10.145 or later")
+            if urlsplit(os.environ.get("JEV_ENDPOINT", "")).hostname == urlsplit(client.ENDPOINT).hostname:
+                raise SelectorUnavailable("JEV_ENDPOINT names TypeSafe itself. Set it to the host's Jev gateway")
             return client
     raise SelectorUnavailable("The standard Jev client is not installed. Pin coding-policy's jev-client.py in the "
                               "dispatch launcher, or install the jev skill under $HOME")
@@ -853,9 +860,9 @@ def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> i
         if not session:
             print("Run from the foreman's Rex session on the worker host", file=sys.stderr)
             return 2
-        if jev_unavailable is not None:
+        reason = JEV_UNAVAILABLE[jev_unavailable] if jev_unavailable is not None else gateway_problem()
+        if reason is not None:
             workers = host_workers(request)
-            reason = JEV_UNAVAILABLE[jev_unavailable]
             # Same rows as a dispatch: a refused assignment is invalid_input, every other one goes to the foreman.
             result_code = 1
             for worker in workers:
@@ -869,8 +876,6 @@ def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> i
             if result_code == 2:
                 print("Repair invalid_input and resubmit only those assignments.", file=sys.stderr)
             return result_code
-        if problem := gateway_problem():
-            raise ValueError(problem)
         for item in dispatch(host_batch(request, session), session, jev_client, HISTORY):
             if item["status"] == "pane_opened":
                 item["process"] = observe_worker(session, item["rex"]["block_ids"][0], item["exit_file"])

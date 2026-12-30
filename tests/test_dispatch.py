@@ -641,6 +641,13 @@ class DispatchTest(unittest.TestCase):
         with self.assertRaisesRegex(dispatch.SelectorUnavailable, "0.10.145 or later"):
             REAL_LOAD_JEV_CLIENT(str(pinned))
 
+    def test_an_endpoint_naming_typesafe_itself_is_refused(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        pinned = self.install_client(root)
+        with patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": jev_fixture.JEV.ENDPOINT}), \
+                self.assertRaisesRegex(dispatch.SelectorUnavailable, "names TypeSafe itself"):
+            REAL_LOAD_JEV_CLIENT(str(pinned))
+
     def test_unreadable_pinned_client_takes_the_unavailable_route(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         pinned = self.install_client(root)
@@ -1040,7 +1047,7 @@ class DispatchTest(unittest.TestCase):
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_a_key_without_the_gateway_never_calls_typesafe(self, rex, opener):
-        for endpoint in ("", "api.typesafe.ai", "http://127.0.0.1:21057/v1/systemone\n"):
+        for endpoint in ("", "api.typesafe.ai", "http://127.0.0.1:21057/v1/systemone\n", "http://[::1/v1"):
             with self.subTest(endpoint=endpoint), patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only",
                                                                             "JEV_ENDPOINT": endpoint}):
                 result = list(dispatch.dispatch(batch(), "test-session"))[0]
@@ -1085,6 +1092,25 @@ class DispatchTest(unittest.TestCase):
                 self.assertEqual(err.getvalue().splitlines(), [
                     f"{reason}. No workers launched. Use foreman judgment."
                 ])
+        discover.assert_not_called()
+        opener.assert_not_called()
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": ""})
+    @patch.object(dispatch, "discover")
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run")
+    def test_the_command_without_the_gateway_reports_each_assignment_without_probes(self, rex, opener, discover):
+        workers = batch(2)["workers"]
+        for worker in workers:
+            del worker["routes"]
+        with patch.object(sys, "stdin", StringIO(json.dumps({"workers": workers}))), \
+             patch.object(sys, "stdout", StringIO()) as out, patch.object(sys, "stderr", StringIO()):
+            self.assertEqual(dispatch.main(), 1)
+        reason = "Set JEV_ENDPOINT to the host's Jev gateway in the dispatch launcher"
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [
+            {"id": worker["id"], "status": "not_sure", "reason": reason, "eligible_routes": []} for worker in workers
+        ])
         discover.assert_not_called()
         opener.assert_not_called()
         rex.assert_not_called()
