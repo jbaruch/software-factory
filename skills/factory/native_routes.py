@@ -111,15 +111,17 @@ def panel_reset(value, formats, now, horizon, local=False):
     # Bounded parser assumptions contract: https://github.com/jbaruch/coding-policy/pull/933
     for fmt in formats:
         has_date = "%d" in fmt
+        # A reset that names its year needs no guess.
+        guess_year = has_date and "%Y" not in fmt
         try:
             parsed = (datetime.strptime(f"{value} {now.year}", f"{fmt} %Y")
-                      if has_date else datetime.strptime(value, fmt))
+                      if guess_year else datetime.strptime(value, fmt))
         except ValueError:
             continue
-        if has_date:
+        if guess_year:
             if now.month == 12 and parsed.month == 1:
                 parsed = parsed.replace(year=now.year + 1)
-        else:
+        elif not has_date:
             parsed = now.replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
             if parsed < now:
                 parsed += timedelta(days=1)
@@ -159,7 +161,10 @@ def claude_reading(screen, now=None):
         current = datetime.now(zone) if now is None else now.astimezone(zone)
         clock = clock.strip().replace(" at ", " ")
         horizon = timedelta(hours=6) if name == "Current session" else timedelta(days=8)
-        reset = panel_reset(clock, ("%b %d %I:%M%p", "%b %d %I%p", "%I:%M%p", "%I%p"), current, horizon)
+        reset = panel_reset(clock, (
+            # Claude Code 2.1.352 names the year: "Jan 2, 2027 at 4pm".
+            "%b %d, %Y %I:%M%p", "%b %d, %Y %I%p", "%b %d %I:%M%p", "%b %d %I%p", "%I:%M%p", "%I%p",
+        ), current, horizon)
         if reset is None:
             return None
         windows[name] = window(name, 100 - float(used), reset,
