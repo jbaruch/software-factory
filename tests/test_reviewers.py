@@ -240,6 +240,15 @@ class ReviewersTest(unittest.TestCase):
             db.execute("INSERT INTO answered VALUES (2, ?, ?, 'd2', 0)", (REQUEST["repo"], REQUEST["pr"]))
         with patch.object(sys.modules[__name__], "BLOCKED", ["d1", "d2"]):
             self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d3")["blocked_rounds"], 1)
+            # A version 1 answer on a head a version 2 row already names is still recorded.
+            reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d2")
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d4")["blocked_rounds"], 2)
+
+    def test_a_change_of_repository_case_keeps_the_rounds(self):
+        self.asked("d1", "d2", repo="Jbaruch/Nanoclaw-Admin")
+        with patch.object(sys.modules[__name__], "BLOCKED", ["d1", "d2"]):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d3"),
+                             {"blocked_rounds": 2, "next": "verify"})
 
     @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
     def test_an_unusable_round_record_refuses_the_request_before_jev(self):

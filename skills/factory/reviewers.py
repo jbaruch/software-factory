@@ -12,11 +12,11 @@ its route through the host's Jev gateway. Output, one JSON object: `{"repo", "pr
 {role: {"question", "answer", "p_no", "floor", "required"}}, "blocked_rounds", "next", "reason"?}`. `head` is the
 commit every piece of evidence was read at: the diff is read by commit, never as the PR's moving tip. Ask again after a
 push. `blocked_rounds` counts the Factory review rounds a review has already blocked: heads this selector answered a
-review request for that a review then blocked with CHANGES_REQUESTED. A fix-up commit the bots blocked between Factory
-rounds is not a round (#399). `next`
-says what to do if the review of `head` blocks too: `fix`, `verify` (a blind verifier first), `redesign` (no further
-fix; architecture), `judge` (a redesign was blocked too: the judge orders another redesign or brings in the
-operator) or `operator` (the judge's redesigns are used up: the PR goes to the operator).
+review request for that a review blocked with CHANGES_REQUESTED, before or after the request. A fix-up commit the bots
+blocked between Factory rounds is not a round (#399). `next` says what to do if the review of `head` blocks too: `fix`,
+`verify` (a blind verifier first), `redesign` (no further fix; architecture), `judge` (a redesign was blocked too: the
+judge orders another redesign or brings in the operator) or `operator` (the judge's redesigns are used up: the PR goes
+to the operator).
 
 A redesign restarts the count (operator decision, 2026-12-27, #392). After one, the foreman adds `"design":
 {"started": "<UTC time>", "redesigns": <n>}` to the request: `started` is when the current design was ordered, as
@@ -28,11 +28,12 @@ JUDGED_REDESIGNS to a judge, and the one after to the operator, so the loop stil
 [], "split": true, "reason"}`, with no escalation: it goes back to be split.
 
 The selector owns `~/.local/state/software-factory/review-rounds-v1.sqlite3`, schema version 1: one row
-`answered(schema_version, repo, pr, head, answered_at)` per head it answered a review request for, `answered_at` in
-Unix seconds. Only `answered` reads and writes it. A review plan or outage answer records its head; a split does not.
-Only version 1 rows count. A block submitted before the store's first row predates the record and counts as a round
-under the earlier rule, so PRs in flight at the upgrade keep their count. The rows hold no PR content or credentials. A missing store is no prior round; an
-unusable one refuses the request (exit 2) rather than undercount and let the loop run past its bound.
+`answered(schema_version, repo, pr, head, answered_at)` per head it answered a review request for, `repo` lowercased,
+`answered_at` in Unix seconds. Only `answered` reads and writes it. A review plan or outage answer records its head; a
+split does not. Only version 1 rows count. A block submitted before the store's first row predates the record and counts
+as a round under the earlier rule, so PRs in flight at the upgrade keep their count. The rows hold no PR content or
+credentials. A missing store counts every earlier block as a round; an unusable one refuses the request (exit 2) rather
+than undercount and let the loop run past its bound.
 
 Review calls are otherwise not recorded: a PR's title, description, paths and diff come from its author and can carry a
 committed credential. A change to a battery question is replayed on recent merged PRs read again from GitHub at their
@@ -148,6 +149,7 @@ def pull_request(repo, number):
 def answered(repo, number, head, record=True):
     """Return the heads the selector answered for the PR, with `head`, and the cutover: blocks submitted before the
     store's first answer predate the record and count as rounds. With `record`, `head` is stored as answered."""
+    repo = repo.lower()  # GitHub names are case-insensitive: Owner/Repo and owner/repo are one PR.
     try:
         ROUNDS.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         ROUNDS.touch(mode=0o600, exist_ok=True)
@@ -155,7 +157,7 @@ def answered(repo, number, head, record=True):
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS answered (
                 schema_version INTEGER NOT NULL, repo TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL,
-                answered_at REAL NOT NULL, PRIMARY KEY (repo, pr, head))""")
+                answered_at REAL NOT NULL, PRIMARY KEY (schema_version, repo, pr, head))""")
             if record:
                 db.execute("INSERT OR IGNORE INTO answered VALUES (?, ?, ?, ?, ?)",
                            (ROUNDS_SCHEMA_VERSION, repo, number, head, time.time()))
