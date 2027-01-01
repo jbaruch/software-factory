@@ -6,7 +6,7 @@ import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import jev_fixture  # noqa: E402
 from jev_fixture import ok  # noqa: E402
@@ -27,6 +27,8 @@ EVERYONE = [*ALWAYS_REVIEW, *(role for role, _, _ in REVIEW_QUESTIONS.values())]
 BLOCKED = []
 OLD_DESIGN = "2026-12-20T09:00:00Z"
 NEW_DESIGN = "2026-12-26T09:00:00Z"
+# The round record's clock: its first row, the cutover, falls before every fixture block unless a test moves it.
+RECORD_START = reviewers.datetime(2026, 12, 1, tzinfo=reviewers.timezone.utc).timestamp()
 
 
 def github(*args, diff=False):
@@ -64,6 +66,7 @@ class ReviewersTest(unittest.TestCase):
         self.network = self.enterContext(patch.object(jev_fixture, "NETWORK"))
         self.rounds = Path(self.enterContext(TemporaryDirectory())) / "state" / "review-rounds-v1.sqlite3"
         self.enterContext(patch.object(reviewers, "ROUNDS", self.rounds))
+        self.clock = self.enterContext(patch.object(reviewers, "time", Mock(time=Mock(return_value=RECORD_START))))
 
     def asked(self, *heads, repo=REQUEST["repo"], pr=REQUEST["pr"]):
         """Factory review rounds the selector already answered on these heads."""
@@ -202,6 +205,32 @@ class ReviewersTest(unittest.TestCase):
                              {"blocked_rounds": 4, "next": "redesign"})
             # Another PR's rounds on the same commits are not this PR's.
             self.assertEqual(reviewers.escalation("o/r", 7, "d7", design), {"blocked_rounds": 1, "next": "fix"})
+
+    def test_blocks_from_before_the_record_began_still_count(self):
+        # Another PR's answer started the record between the old design's blocks (c<n>) and the new one's (d<n>).
+        self.clock.time.return_value = reviewers.datetime(2026, 12, 22, tzinfo=reviewers.timezone.utc).timestamp()
+        reviewers.answered("o/r", 7, "elsewhere")
+        with patch.object(sys.modules[__name__], "BLOCKED", ["c1", "c2", "c3", "d1"]):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d2"),
+                             {"blocked_rounds": 3, "next": "redesign"})
+
+    def test_an_empty_record_counts_every_earlier_block(self):
+        self.clock.time.return_value = reviewers.datetime(2027, 1, 1, tzinfo=reviewers.timezone.utc).timestamp()
+        with patch.object(sys.modules[__name__], "BLOCKED", ["c1", "c2", "d1"]):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d2", record=False),
+                             {"blocked_rounds": 3, "next": "redesign"})
+
+    def test_a_split_head_is_not_recorded_as_a_round(self):
+        def too_large(*_):
+            raise reviewers.TooLarge()
+
+        self.assertTrue(reviewers.plan(REQUEST, jev_fixture.CLIENT, too_large)["split"])
+        with closing(sqlite3.connect(self.rounds)) as db:
+            self.assertEqual(db.execute("SELECT head FROM answered").fetchall(), [])
+        self.network.return_value = answers()
+        self.plan()
+        with closing(sqlite3.connect(self.rounds)) as db:
+            self.assertIn(("abc123",), db.execute("SELECT head FROM answered").fetchall())
 
     def test_the_round_record_holds_only_the_head_and_ignores_other_versions(self):
         self.asked("d1")
