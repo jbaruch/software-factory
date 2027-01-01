@@ -11,10 +11,12 @@ The foreman submits `{"review": {"repo": "owner/name", "pr": 123}}` to dispatch.
 its route through the host's Jev gateway. Output, one JSON object: `{"repo", "pr", "head", "battery", "required", "always", "roles":
 {role: {"question", "answer", "p_no", "floor", "required"}}, "blocked_rounds", "next", "reason"?}`. `head` is the
 commit every piece of evidence was read at: the diff is read by commit, never as the PR's moving tip. Ask again after a
-push. `blocked_rounds` counts the PR's commits that a review has already blocked with CHANGES_REQUESTED, and `next`
-says what to do if the review of `head` blocks too: `fix`, `verify` (a blind verifier first), `redesign` (no further
-fix; architecture), `judge` (a redesign was blocked too: the judge orders another redesign or brings in the
-operator) or `operator` (the judge's redesigns are used up: the PR goes to the operator).
+push. `blocked_rounds` counts the Factory review rounds a review has already blocked: heads this selector answered a
+review request for that a review blocked with CHANGES_REQUESTED, before or after the request. A fix-up commit the bots
+blocked between Factory rounds is not a round (#399). `next` says what to do if the review of `head` blocks too: `fix`,
+`verify` (a blind verifier first), `redesign` (no further fix; architecture), `judge` (a redesign was blocked too: the
+judge orders another redesign or brings in the operator) or `operator` (the judge's redesigns are used up: the PR goes
+to the operator).
 
 A redesign restarts the count (operator decision, 2026-12-27, #392). After one, the foreman adds `"design":
 {"started": "<UTC time>", "redesigns": <n>}` to the request: `started` is when the current design was ordered, as
@@ -22,18 +24,32 @@ A redesign restarts the count (operator decision, 2026-12-27, #392). After one, 
 chose a design; a design the operator chose sends 0. Only blocks GitHub recorded after `started` count, so each design
 gets its own fix, verify and redesign steps, and amending or rebasing a blocked commit never drops its block; at its redesign step, the first redesign goes to architecture, the next
 JUDGED_REDESIGNS to a judge, and the one after to the operator, so the loop still ends with the operator. Without
-`design`, every commit the PR ever had blocked counts, and blocks past the redesign go to a judge as before. A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
+`design`, every round the PR ever had blocked counts, and blocks past the redesign go to a judge as before. A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
 [], "split": true, "reason"}`, with no escalation: it goes back to be split.
 
-Review calls are not recorded: a PR's title, description, paths and diff come from its author and can carry a
+The selector owns `~/.local/state/software-factory/review-rounds-v1.sqlite3`, schema version 1.
+`answered(schema_version, repo, pr, head, answered_at)` holds one row per head it answered a review request for, `repo`
+lowercased; `started(schema_version, started_at)` holds the one moment the store was first opened. Instants are Unix
+seconds. Only `answered` reads and writes it. A review plan or outage answer records its head; a split does not. Only
+version 1 rows count. A block submitted before `started_at` predates the record and counts as a round under the earlier
+rule. A block submitted after it counts only on a recorded head, so a head the earlier version answered that is blocked
+after the upgrade, and never asked about again, is not counted. The rows hold no PR content or credentials. A missing
+store starts a new record that counts every earlier block as a round; an unusable one refuses the request (exit 2)
+rather than undercount and let the loop run past its bound.
+
+Review calls are otherwise not recorded: a PR's title, description, paths and diff come from its author and can carry a
 committed credential. A change to a battery question is replayed on recent merged PRs read again from GitHub at their
 heads, as the 22-PR replays on the operator's approvals were.
 """
 
+from contextlib import closing
 from datetime import datetime, timezone
 import json
+from pathlib import Path
 import re
+import sqlite3
 import subprocess
+import time
 
 if __package__:
     from .specialists import ALWAYS_REVIEW, REVIEW_BATTERY, REVIEW_QUESTIONS
@@ -98,6 +114,8 @@ class TooLarge(Exception):
 VERIFY_AT = 3
 REDESIGN_AT = 4
 JUDGED_REDESIGNS = 3
+ROUNDS = Path.home() / ".local/state/software-factory/review-rounds-v1.sqlite3"
+ROUNDS_SCHEMA_VERSION = 1
 
 
 def gh(*args, diff=False):
@@ -130,16 +148,48 @@ def pull_request(repo, number):
     }, view["headRefOid"]
 
 
-def escalation(repo, number, head, design=None):
-    """Count the PR's commits a review blocked, across every page of its reviews, and name the step if `head` is
-    blocked too. With `design`, only blocks submitted after its `started` count. Asking again about a head that is
-    already blocked gives the same answer."""
+def answered(repo, number, head, record=True):
+    """Return the heads the selector answered for the PR, with `head`, and the cutover: blocks submitted before the
+    store was first opened predate the record and count as rounds. With `record`, `head` is stored as answered."""
+    repo = repo.lower()  # GitHub names are case-insensitive: Owner/Repo and owner/repo are one PR.
+    try:
+        ROUNDS.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ROUNDS.touch(mode=0o600, exist_ok=True)
+        with closing(sqlite3.connect(ROUNDS, timeout=2)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS answered (
+                schema_version INTEGER NOT NULL, repo TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL,
+                answered_at REAL NOT NULL, PRIMARY KEY (schema_version, repo, pr, head))""")
+            db.execute("CREATE TABLE IF NOT EXISTS started (schema_version INTEGER PRIMARY KEY, "
+                       "started_at REAL NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO started VALUES (?, ?)", (ROUNDS_SCHEMA_VERSION, time.time()))
+            if record:
+                db.execute("INSERT OR IGNORE INTO answered VALUES (?, ?, ?, ?, ?)",
+                           (ROUNDS_SCHEMA_VERSION, repo, number, head, time.time()))
+            rows = db.execute("SELECT head FROM answered WHERE schema_version = ? AND repo = ? AND pr = ?",
+                              (ROUNDS_SCHEMA_VERSION, repo, number)).fetchall()
+            (first,), = db.execute("SELECT started_at FROM started WHERE schema_version = ?",
+                                   (ROUNDS_SCHEMA_VERSION,)).fetchall()
+    except (OSError, sqlite3.Error) as exc:
+        raise ReviewInputError(f"The review-round record {ROUNDS} is unusable ({type(exc).__name__}: {exc}); repair "
+                               "it, or remove it to count every earlier block as a round again") from None
+    cutover = datetime.fromtimestamp(first, timezone.utc)
+    return {head, *(row[0] for row in rows)}, cutover.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def escalation(repo, number, head, design=None, record=True):
+    """Count the Factory review rounds a review blocked, across every page of the PR's reviews, and name the step if
+    `head` is blocked too. A round is a head this selector answered, or any block from before the record began; with
+    `design`, only blocks submitted after its `started` count. `record` stores `head` as answered. Asking again
+    about a head that is already blocked gives the same answer."""
     blocked = gh("api", "--paginate", f"repos/{repo}/pulls/{number}/reviews", "--jq",
                  r'.[] | select(.state == "CHANGES_REQUESTED") | "\(.submitted_at) \(.commit_id)"')
     # GitHub writes submitted_at as YYYY-MM-DDTHH:MM:SSZ, so the strings compare in time order.
     reviews = [line.split() for line in blocked.splitlines() if line.strip()]
     after = design["started"] if design else ""
-    commits = {commit for submitted, commit in reviews if submitted > after}
+    asked, cutover = answered(repo, number, head, record)
+    commits = {commit for submitted, commit in reviews
+               if submitted > after and (submitted < cutover or commit in asked)}
     if design is None:
         rounds = len(commits | {head})
         step = ("operator" if rounds > REDESIGN_AT + JUDGED_REDESIGNS else "judge" if rounds > REDESIGN_AT
@@ -215,8 +265,10 @@ def plan(request, client, choose_battery):
         if len(state["diff"]) > MAX_DIFF:
             raise TooLarge()
         # Read every GitHub input before Jev, so a failed read never discards a paid answer.
-        steps = escalation(request["repo"], request["pr"], commit, request.get("design"))
+        steps = escalation(request["repo"], request["pr"], commit, request.get("design"), record=False)
         roles, reason = decide(client, state, choose_battery)
+        # Only a head that gets reviewers is a round: a split one goes back to its writer.
+        answered(request["repo"], request["pr"], commit)
     except TooLarge as exc:
         # The exact commit whose diff was too large: GitHub refused it by commit, or Jev refused it after reading it.
         return {"repo": request["repo"], "pr": request["pr"], "head": exc.commit or commit,

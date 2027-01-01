@@ -1,10 +1,12 @@
+from contextlib import closing
 from io import StringIO
 import json
 from pathlib import Path
+import sqlite3
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import jev_fixture  # noqa: E402
 from jev_fixture import ok  # noqa: E402
@@ -25,6 +27,8 @@ EVERYONE = [*ALWAYS_REVIEW, *(role for role, _, _ in REVIEW_QUESTIONS.values())]
 BLOCKED = []
 OLD_DESIGN = "2026-12-20T09:00:00Z"
 NEW_DESIGN = "2026-12-26T09:00:00Z"
+# The round record's clock: its first row, the cutover, falls before every fixture block unless a test moves it.
+RECORD_START = reviewers.datetime(2026, 12, 1, tzinfo=reviewers.timezone.utc).timestamp()
 
 
 def github(*args, diff=False):
@@ -60,6 +64,14 @@ class ReviewersTest(unittest.TestCase):
         self.enterContext(patch.object(reviewers, "gh", side_effect=github))
         self.enterContext(patch.object(dispatch, "CASES_DIR", Path(self.enterContext(TemporaryDirectory()))))
         self.network = self.enterContext(patch.object(jev_fixture, "NETWORK"))
+        self.rounds = Path(self.enterContext(TemporaryDirectory())) / "state" / "review-rounds-v1.sqlite3"
+        self.enterContext(patch.object(reviewers, "ROUNDS", self.rounds))
+        self.clock = self.enterContext(patch.object(reviewers, "time", Mock(time=Mock(return_value=RECORD_START))))
+
+    def asked(self, *heads, repo=REQUEST["repo"], pr=REQUEST["pr"]):
+        """Factory review rounds the selector already answered on these heads."""
+        for commit in heads:
+            reviewers.answered(repo, pr, commit)
 
     def plan(self):
         return reviewers.plan(REQUEST, jev_fixture.CLIENT, dispatch.choose_battery)
@@ -153,6 +165,7 @@ class ReviewersTest(unittest.TestCase):
                                       ([f"c{n}" for n in range(1, 9)], 8, "operator"),
                                       (["c1", "abc123"], 2, "fix"), (["c1", "c2", "abc123"], 3, "verify")):
             with self.subTest(blocked=blocked), patch.object(sys.modules[__name__], "BLOCKED", blocked):
+                self.asked(*blocked)
                 result = self.plan()
                 self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
 
@@ -171,14 +184,85 @@ class ReviewersTest(unittest.TestCase):
             request = {**REQUEST, "design": {"started": "2026-12-25T00:00:00Z", "redesigns": redesigns}}
             with self.subTest(blocked=blocked, redesigns=redesigns), \
                     patch.object(sys.modules[__name__], "BLOCKED", blocked):
+                self.asked(*blocked)
                 result = reviewers.plan(request, jev_fixture.CLIENT, dispatch.choose_battery)
                 self.assertEqual((result["blocked_rounds"], result["next"]), (rounds, step))
 
     def test_amending_blocked_commits_away_keeps_their_blocks(self):
         # d1-d3 were blocked during the design and then amended away: the head no longer contains any of them.
+        self.asked("c1", "d1", "d2", "d3", repo="o/r", pr=7)
         with patch.object(sys.modules[__name__], "BLOCKED", ["c1", "d1", "d2", "d3"]):
             steps = reviewers.escalation("o/r", 7, "amended", {"started": "2026-12-25T00:00:00Z", "redesigns": 0})
         self.assertEqual(steps, {"blocked_rounds": 3, "next": "redesign"})
+
+    def test_bot_blocks_on_heads_no_factory_round_reviewed_are_not_rounds(self):
+        # jbaruch/fifty-tabs-of-fares#335: eight heads blocked in one design, four of them Factory review rounds.
+        design = {"started": "2026-12-25T00:00:00Z", "redesigns": 0}
+        blocked = [f"d{n}" for n in range(1, 9)]
+        self.asked("d1", "d3", "d5")
+        with patch.object(sys.modules[__name__], "BLOCKED", blocked):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d7", design),
+                             {"blocked_rounds": 4, "next": "redesign"})
+            # Another PR's rounds on the same commits are not this PR's.
+            self.assertEqual(reviewers.escalation("o/r", 7, "d7", design), {"blocked_rounds": 1, "next": "fix"})
+
+    def test_blocks_from_before_the_record_began_still_count(self):
+        # Another PR's answer started the record between the old design's blocks (c<n>) and the new one's (d<n>).
+        self.clock.time.return_value = reviewers.datetime(2026, 12, 22, tzinfo=reviewers.timezone.utc).timestamp()
+        reviewers.answered("o/r", 7, "elsewhere")
+        with patch.object(sys.modules[__name__], "BLOCKED", ["c1", "c2", "c3", "d1"]):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d2"),
+                             {"blocked_rounds": 3, "next": "redesign"})
+
+    def test_an_empty_record_counts_every_earlier_block(self):
+        self.clock.time.return_value = reviewers.datetime(2027, 1, 1, tzinfo=reviewers.timezone.utc).timestamp()
+        with patch.object(sys.modules[__name__], "BLOCKED", ["c1", "c2", "d1"]):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d2", record=False),
+                             {"blocked_rounds": 3, "next": "redesign"})
+
+    def test_a_split_head_is_not_recorded_as_a_round(self):
+        def too_large(*_):
+            raise reviewers.TooLarge()
+
+        # A fresh store: the split is its first request.
+        self.assertTrue(reviewers.plan(REQUEST, jev_fixture.CLIENT, too_large)["split"])
+        with closing(sqlite3.connect(self.rounds)) as db:
+            self.assertEqual(db.execute("SELECT head FROM answered").fetchall(), [])
+        # A bot then blocks the split head; a later request about the writer's next head does not count it.
+        self.clock.time.return_value = reviewers.datetime(2027, 1, 1, tzinfo=reviewers.timezone.utc).timestamp()
+        with patch.object(sys.modules[__name__], "BLOCKED", ["abc123"]):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "next-head", record=False),
+                             {"blocked_rounds": 0, "next": "fix"})
+        self.network.return_value = answers()
+        self.plan()
+        with closing(sqlite3.connect(self.rounds)) as db:
+            self.assertIn(("abc123",), db.execute("SELECT head FROM answered").fetchall())
+
+    def test_the_round_record_holds_only_the_head_and_ignores_other_versions(self):
+        self.asked("d1")
+        with closing(sqlite3.connect(self.rounds)) as db, db:
+            self.assertEqual(db.execute("SELECT schema_version, repo, pr, head FROM answered").fetchall(),
+                             [(1, REQUEST["repo"], REQUEST["pr"], "d1")])
+            db.execute("INSERT INTO answered VALUES (2, ?, ?, 'd2', 0)", (REQUEST["repo"], REQUEST["pr"]))
+        with patch.object(sys.modules[__name__], "BLOCKED", ["d1", "d2"]):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d3")["blocked_rounds"], 1)
+            # A version 1 answer on a head a version 2 row already names is still recorded.
+            reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d2")
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d4")["blocked_rounds"], 2)
+
+    def test_a_change_of_repository_case_keeps_the_rounds(self):
+        self.asked("d1", "d2", repo="Jbaruch/Nanoclaw-Admin")
+        with patch.object(sys.modules[__name__], "BLOCKED", ["d1", "d2"]):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "d3"),
+                             {"blocked_rounds": 2, "next": "verify"})
+
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    def test_an_unusable_round_record_refuses_the_request_before_jev(self):
+        self.rounds.parent.mkdir()
+        self.rounds.write_bytes(b"not a database, long enough to fill a sqlite header: " * 4)
+        with self.assertRaisesRegex(reviewers.ReviewInputError, "review-round record .* is unusable"):
+            self.plan()
+        self.network.assert_not_called()
 
     def test_a_design_started_in_the_future_is_refused_before_github(self):
         clock = patch.object(reviewers, "datetime", wraps=reviewers.datetime)
