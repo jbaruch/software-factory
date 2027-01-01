@@ -224,9 +224,15 @@ class ReviewersTest(unittest.TestCase):
         def too_large(*_):
             raise reviewers.TooLarge()
 
+        # A fresh store: the split is its first request.
         self.assertTrue(reviewers.plan(REQUEST, jev_fixture.CLIENT, too_large)["split"])
         with closing(sqlite3.connect(self.rounds)) as db:
             self.assertEqual(db.execute("SELECT head FROM answered").fetchall(), [])
+        # A bot then blocks the split head; a later request about the writer's next head does not count it.
+        self.clock.time.return_value = reviewers.datetime(2027, 1, 1, tzinfo=reviewers.timezone.utc).timestamp()
+        with patch.object(sys.modules[__name__], "BLOCKED", ["abc123"]):
+            self.assertEqual(reviewers.escalation(REQUEST["repo"], REQUEST["pr"], "next-head", record=False),
+                             {"blocked_rounds": 0, "next": "fix"})
         self.network.return_value = answers()
         self.plan()
         with closing(sqlite3.connect(self.rounds)) as db:

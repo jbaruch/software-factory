@@ -27,13 +27,15 @@ JUDGED_REDESIGNS to a judge, and the one after to the operator, so the loop stil
 `design`, every round the PR ever had blocked counts, and blocks past the redesign go to a judge as before. A PR too large to review gets a different object, `{"repo", "pr", "head", "battery", "required":
 [], "split": true, "reason"}`, with no escalation: it goes back to be split.
 
-The selector owns `~/.local/state/software-factory/review-rounds-v1.sqlite3`, schema version 1: one row
-`answered(schema_version, repo, pr, head, answered_at)` per head it answered a review request for, `repo` lowercased,
-`answered_at` in Unix seconds. Only `answered` reads and writes it. A review plan or outage answer records its head; a
-split does not. Only version 1 rows count. A block submitted before the store's first row predates the record and counts
-as a round under the earlier rule, so PRs in flight at the upgrade keep their count. The rows hold no PR content or
-credentials. A missing store counts every earlier block as a round; an unusable one refuses the request (exit 2) rather
-than undercount and let the loop run past its bound.
+The selector owns `~/.local/state/software-factory/review-rounds-v1.sqlite3`, schema version 1.
+`answered(schema_version, repo, pr, head, answered_at)` holds one row per head it answered a review request for, `repo`
+lowercased; `started(schema_version, started_at)` holds the one moment the store was first opened. Instants are Unix
+seconds. Only `answered` reads and writes it. A review plan or outage answer records its head; a split does not. Only
+version 1 rows count. A block submitted before `started_at` predates the record and counts as a round under the earlier
+rule. A block submitted after it counts only on a recorded head, so a head the earlier version answered that is blocked
+after the upgrade, and never asked about again, is not counted. The rows hold no PR content or credentials. A missing
+store starts a new record that counts every earlier block as a round; an unusable one refuses the request (exit 2)
+rather than undercount and let the loop run past its bound.
 
 Review calls are otherwise not recorded: a PR's title, description, paths and diff come from its author and can carry a
 committed credential. A change to a battery question is replayed on recent merged PRs read again from GitHub at their
@@ -148,7 +150,7 @@ def pull_request(repo, number):
 
 def answered(repo, number, head, record=True):
     """Return the heads the selector answered for the PR, with `head`, and the cutover: blocks submitted before the
-    store's first answer predate the record and count as rounds. With `record`, `head` is stored as answered."""
+    store was first opened predate the record and count as rounds. With `record`, `head` is stored as answered."""
     repo = repo.lower()  # GitHub names are case-insensitive: Owner/Repo and owner/repo are one PR.
     try:
         ROUNDS.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -158,17 +160,20 @@ def answered(repo, number, head, record=True):
             db.execute("""CREATE TABLE IF NOT EXISTS answered (
                 schema_version INTEGER NOT NULL, repo TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL,
                 answered_at REAL NOT NULL, PRIMARY KEY (schema_version, repo, pr, head))""")
+            db.execute("CREATE TABLE IF NOT EXISTS started (schema_version INTEGER PRIMARY KEY, "
+                       "started_at REAL NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO started VALUES (?, ?)", (ROUNDS_SCHEMA_VERSION, time.time()))
             if record:
                 db.execute("INSERT OR IGNORE INTO answered VALUES (?, ?, ?, ?, ?)",
                            (ROUNDS_SCHEMA_VERSION, repo, number, head, time.time()))
             rows = db.execute("SELECT head FROM answered WHERE schema_version = ? AND repo = ? AND pr = ?",
                               (ROUNDS_SCHEMA_VERSION, repo, number)).fetchall()
-            (first,), = db.execute("SELECT MIN(answered_at) FROM answered WHERE schema_version = ?",
+            (first,), = db.execute("SELECT started_at FROM started WHERE schema_version = ?",
                                    (ROUNDS_SCHEMA_VERSION,)).fetchall()
     except (OSError, sqlite3.Error) as exc:
         raise ReviewInputError(f"The review-round record {ROUNDS} is unusable ({type(exc).__name__}: {exc}); repair "
                                "it, or remove it to count every earlier block as a round again") from None
-    cutover = datetime.fromtimestamp(time.time() if first is None else first, timezone.utc)
+    cutover = datetime.fromtimestamp(first, timezone.utc)
     return {head, *(row[0] for row in rows)}, cutover.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
