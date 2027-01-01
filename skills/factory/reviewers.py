@@ -8,7 +8,7 @@ launches every required reviewer and may add more, never fewer. A PR too large f
 reviewed at all: it goes back to its writer to be split.
 
 The foreman submits `{"review": {"repo": "owner/name", "pr": 123}}` to dispatch.py, which owns the Jev client and
-the TypeSafe credential. Output, one JSON object: `{"repo", "pr", "head", "battery", "required", "always", "roles":
+its route through the host's Jev gateway. Output, one JSON object: `{"repo", "pr", "head", "battery", "required", "always", "roles":
 {role: {"question", "answer", "p_no", "floor", "required"}}, "blocked_rounds", "next", "reason"?}`. `head` is the
 commit every piece of evidence was read at: the diff is read by commit, never as the PR's moving tip. Ask again after a
 push. `blocked_rounds` counts the PR's commits that a review has already blocked with CHANGES_REQUESTED, and `next`

@@ -14,6 +14,7 @@ import json
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 import secrets
 import sqlite3
 import subprocess
@@ -70,7 +71,7 @@ ROUTE_FIELDS = ("provider", "model", "thinking", "pool")
 JEV_UNAVAILABLE = {
     "route": "Mini Jev route is not provisioned",
     "tunnel": "Mini Jev SSH tunnel is unavailable",
-    "gateway": "Mini Jev gateway did not respond through its SSH tunnel",
+    "gateway": "Mini Jev gateway did not respond",
 }
 UNSURE = ("The task names no work at all, or contradicts itself. A short description of a review, re-review, fix "
           "or investigation of a named PR, issue or component is enough: judge it from the role and the kind of "
@@ -352,6 +353,20 @@ def history_evidence(pools, history, now):
         return {}, {}
 
 
+def gateway_problem():
+    """Why Jev cannot be called through the host's Jev gateway, or None. Factory never calls TypeSafe directly
+    (operator decision, 2026-12-30): the launcher names the gateway in JEV_ENDPOINT, which coding-policy's client
+    posts to without a TypeSafe key."""
+    endpoint = os.environ.get("JEV_ENDPOINT", "")
+    try:
+        host = urlsplit(endpoint).hostname
+    except ValueError:
+        host = None
+    if not host or not endpoint.startswith(("http://", "https://")) or any(char.isspace() for char in endpoint):
+        return "Set JEV_ENDPOINT to the host's Jev gateway in the dispatch launcher"
+    return None
+
+
 def load_jev_client(pinned=None):
     """Load the standard Jev client from the launcher-pinned path, or else from an installed jev skill under $HOME.
 
@@ -375,6 +390,13 @@ def load_jev_client(pinned=None):
             except (OSError, SyntaxError, ImportError) as exc:
                 raise SelectorUnavailable(f"The installed Jev client could not load ({type(exc).__name__}). "
                                           "Reinstall coding-policy's jev skill") from None
+            if getattr(client, "ENDPOINT_ENV", None) != "JEV_ENDPOINT":
+                raise SelectorUnavailable("The installed Jev client cannot reach the Jev gateway. Update "
+                                          "coding-policy's jev skill to 0.10.145 or later")
+            # A final root dot names the same DNS host.
+            if ((urlsplit(os.environ.get("JEV_ENDPOINT", "")).hostname or "").rstrip(".")
+                    == (urlsplit(client.ENDPOINT).hostname or "").rstrip(".")):
+                raise SelectorUnavailable("JEV_ENDPOINT names TypeSafe itself. Set it to the host's Jev gateway")
             return client
     raise SelectorUnavailable("The standard Jev client is not installed. Pin coding-policy's jev-client.py in the "
                               "dispatch launcher, or install the jev skill under $HOME")
@@ -437,10 +459,9 @@ def review(request, jev_unavailable, jev_client):
     if jev_unavailable is not None:
         print(json.dumps(reviewers.outage(request, JEV_UNAVAILABLE[jev_unavailable])))
         return 1
-    key = os.environ.get("TYPESAFE_API_KEY", "")
     try:
-        if not key.strip() or "\r" in key or "\n" in key:
-            raise SelectorUnavailable("Supply TYPESAFE_API_KEY through the host secret store")
+        if problem := gateway_problem():
+            raise SelectorUnavailable(problem)
         client = load_jev_client(jev_client)
     except SelectorUnavailable as exc:
         print(json.dumps(reviewers.outage(request, str(exc))))
@@ -632,10 +653,7 @@ def worker_record(cwd, name):
 def dispatch(batch, session, jev_client=None, history=None):
     pools, resets, routes, workers = prepare(batch)
     rates, costs = history_evidence(pools, history, datetime.now(timezone.utc)) if history is not None else ({}, {})
-    key = os.environ.get("TYPESAFE_API_KEY", "")
-    problem = None if key.strip() and "\r" not in key and "\n" not in key else (
-        "Supply TYPESAFE_API_KEY through the host secret store"
-    )
+    problem = gateway_problem()
     client = None
     if problem is None:
         try:
@@ -844,9 +862,9 @@ def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> i
         if not session:
             print("Run from the foreman's Rex session on the worker host", file=sys.stderr)
             return 2
-        if jev_unavailable is not None:
+        reason = JEV_UNAVAILABLE[jev_unavailable] if jev_unavailable is not None else gateway_problem()
+        if reason is not None:
             workers = host_workers(request)
-            reason = JEV_UNAVAILABLE[jev_unavailable]
             # Same rows as a dispatch: a refused assignment is invalid_input, every other one goes to the foreman.
             result_code = 1
             for worker in workers:
@@ -860,9 +878,6 @@ def main(jev_unavailable: str | None = None, jev_client: str | None = None) -> i
             if result_code == 2:
                 print("Repair invalid_input and resubmit only those assignments.", file=sys.stderr)
             return result_code
-        key = os.environ.get("TYPESAFE_API_KEY", "")
-        if not key.strip() or "\r" in key or "\n" in key:
-            raise ValueError("Supply TYPESAFE_API_KEY through the host secret store")
         for item in dispatch(host_batch(request, session), session, jev_client, HISTORY):
             if item["status"] == "pane_opened":
                 item["process"] = observe_worker(session, item["rex"]["block_ids"][0], item["exit_file"])

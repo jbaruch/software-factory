@@ -123,7 +123,7 @@ class ReplayCaseTest(unittest.TestCase):
         self.cases = Path(self.enterContext(TemporaryDirectory())) / "jev-cases"
         self.enterContext(patch.object(dispatch, "CASES_DIR", self.cases))
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_each_selector_call_is_recorded_as_a_replay_case_with_what_jev_read(self, rex, opener):
@@ -155,7 +155,7 @@ class ReplayCaseTest(unittest.TestCase):
         kept = [json.loads(line)["state"]["n"] for line in (self.cases / "q.jsonl").read_text().splitlines()]
         self.assertEqual(kept, [2, 3, 4])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_a_recording_failure_warns_and_still_dispatches(self, rex, opener):
@@ -175,7 +175,7 @@ def refused(worker):
 
 
 class DispatchTest(unittest.TestCase):
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(dispatch, "datetime", wraps=datetime)
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
@@ -203,7 +203,7 @@ class DispatchTest(unittest.TestCase):
                                             "access": "read", "public": False})
         self.assertEqual(set(request["questions"]), TIERS)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(dispatch, "datetime", wraps=datetime)
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
@@ -220,7 +220,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["route"], "review")
         self.assertGreater(result["spare_pph"], 0)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(dispatch, "datetime", wraps=datetime)
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
@@ -240,7 +240,7 @@ class DispatchTest(unittest.TestCase):
         # Equal pools tie and the cheaper route wins; then ten points in two hours on pool a sends work to pool b.
         self.assertEqual(routes, ["small", "review"])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_each_launch_in_a_batch_spends_its_pool_before_the_next_pick(self, rex, opener):
@@ -249,7 +249,7 @@ class DispatchTest(unittest.TestCase):
             results = list(dispatch.dispatch(batch(2), "test-session"))
         self.assertEqual([item["route"] for item in results], ["small", "review"])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_only_a_confirmed_pane_enters_the_launch_history(self, rex, opener):
@@ -262,7 +262,7 @@ class DispatchTest(unittest.TestCase):
         with sqlite3.connect(history) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM launches").fetchone()[0], 1)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_only_a_confirmed_pane_marks_the_session_as_a_foremans(self, rex, opener):
@@ -274,7 +274,7 @@ class DispatchTest(unittest.TestCase):
         list(dispatch.dispatch(batch(), "session:opened-pane"))
         self.assertTrue(seats.foreman_mark("session:opened-pane").exists())
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_jev_reads_the_brief_without_the_home_path_and_never_a_long_one(self, rex, opener):
@@ -296,7 +296,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["status"], "invalid_input")
         self.assertIn("within 2000 characters", result["reason"])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_unusable_history_warns_and_still_launches(self, rex, opener):
@@ -311,7 +311,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("Quota history unavailable", stderr.getvalue())
         self.assertIn("Quota history did not record this launch", stderr.getvalue())
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(dispatch.subprocess, "run")
     def test_process_readback_distinguishes_live_terminal_and_unverified(self, rex):
         for view, expected in (
@@ -324,7 +324,7 @@ class DispatchTest(unittest.TestCase):
                 self.assertEqual(dispatch.observe_worker("session", "block"), expected)
                 self.assertNotIn("TYPESAFE_API_KEY", rex.call_args.kwargs["env"])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(dispatch, "discover")
     def test_launcher_supplies_the_ballot_and_never_passes_jev_key_to_probes(self, discover):
         fixture = batch()
@@ -360,7 +360,7 @@ class DispatchTest(unittest.TestCase):
         fixture["workers"][0].update(public=True, routes=list(fixture["routes"]))
         return fixture
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_public_work_offers_only_the_strongest_models_at_medium_effort_or_higher(self, rex, opener):
@@ -373,7 +373,7 @@ class DispatchTest(unittest.TestCase):
         # Both share one pool, so the cheaper thinking level wins.
         self.assertEqual((result["model"], result["thinking"]), ("gpt-6.3-astra", "medium"))
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_public_work_without_a_strongest_route_is_not_sure_and_never_asks_jev(self, rex, opener):
@@ -393,7 +393,7 @@ class DispatchTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Mark public work"):
             dispatch.prepare(fixture)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_repeated_dispatch_launches_each_worker_without_sending_local_details(self, rex, opener):
@@ -443,7 +443,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(rex.call_args_list[1].args[0][-7:-1],
                          ["grok", "--model", "grok-4.7", "--effort", "high", "-p"])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_role_loads_its_own_instructions_into_the_exact_native_prompt(self, rex, opener):
@@ -473,7 +473,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(request["state"]["task"], data["workers"][0]["description"])
         self.assertIn("/local/exact.patch", request["state"]["brief"])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_a_worker_whose_rules_cannot_be_installed_is_refused_before_jev(self, rex, opener):
@@ -487,7 +487,7 @@ class DispatchTest(unittest.TestCase):
         opener.assert_not_called()
         rex.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_a_judge_gets_the_top_tier_and_thinking_without_asking_jev(self, rex, opener):
@@ -504,7 +504,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual((result["needs"]["model_tier"], result["needs"]["thinking"]), ("tier-5", "xhigh"))
         self.assertIn("Do not investigate", rex.call_args.args[0][-1])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_a_judges_quota_counts_its_own_launch(self, rex, opener):
@@ -517,7 +517,7 @@ class DispatchTest(unittest.TestCase):
                 dispatch.dispatch(data, "test-session").__next__()
                 self.assertIn(line, rex.call_args.args[0][-1])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_a_judge_is_routed_past_jevs_brief_limit(self, rex, opener):
@@ -529,7 +529,7 @@ class DispatchTest(unittest.TestCase):
         opener.assert_not_called()
         self.assertEqual((result["status"], result["route"]), ("pane_opened", "top"))
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_unnamed_role_asks_only_for_a_route_and_adds_no_role_brief(self, rex, opener):
@@ -547,7 +547,7 @@ class DispatchTest(unittest.TestCase):
         for instructions in dispatch.ROLE_BRIEFS.values():
             self.assertNotIn(instructions, command[-1])
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_a_linked_input_folder_refuses_one_worker_and_the_batch_continues(self, rex, opener):
@@ -634,6 +634,22 @@ class DispatchTest(unittest.TestCase):
             with self.subTest(path=bad), self.assertRaisesRegex(dispatch.SelectorUnavailable, reason):
                 REAL_LOAD_JEV_CLIENT(bad)
 
+    def test_a_client_that_cannot_reach_the_gateway_takes_the_unavailable_route(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        pinned = self.install_client(root)
+        pinned.write_text(pinned.read_text().replace('ENDPOINT_ENV = "JEV_ENDPOINT"', ""))
+        with self.assertRaisesRegex(dispatch.SelectorUnavailable, "0.10.145 or later"):
+            REAL_LOAD_JEV_CLIENT(str(pinned))
+
+    def test_an_endpoint_naming_typesafe_itself_is_refused(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        pinned = self.install_client(root)
+        for endpoint in (jev_fixture.JEV.ENDPOINT, jev_fixture.JEV.ENDPOINT.replace(".ai/", ".ai./")):
+            with self.subTest(endpoint=endpoint), \
+                    patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": endpoint}), \
+                    self.assertRaisesRegex(dispatch.SelectorUnavailable, "names TypeSafe itself"):
+                REAL_LOAD_JEV_CLIENT(str(pinned))
+
     def test_unreadable_pinned_client_takes_the_unavailable_route(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         pinned = self.install_client(root)
@@ -659,7 +675,7 @@ class DispatchTest(unittest.TestCase):
             self.install_client(home)
             self.assertTrue(callable(REAL_LOAD_JEV_CLIENT().ask))
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_missing_client_takes_the_unavailable_route_without_a_request(self, rex, network):
@@ -671,15 +687,16 @@ class DispatchTest(unittest.TestCase):
         network.assert_not_called()
         rex.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
-    def test_request_carries_the_key_and_approved_model_through_the_standard_client(self, network):
+    def test_request_goes_to_the_gateway_without_the_key_through_the_standard_client(self, network):
         network.return_value = answer()
         _, _, _, workers = dispatch.prepare(batch())
         dispatch.ask_tiers(jev_fixture.CLIENT, workers[0])
         url, body, headers, timeout = network.call_args.args
+        self.assertEqual(url, "http://127.0.0.1:21057/v1/systemone")
         self.assertEqual(json.loads(body)["model"], dispatch.JEV_MODEL)
-        self.assertEqual(headers["Authorization"], "Bearer fixture-only")
+        self.assertNotIn("Authorization", headers)
         self.assertEqual(timeout, dispatch.JEV_TIMEOUT_SECONDS)
 
     def published(self, exit_file, after=None):
@@ -775,7 +792,7 @@ class DispatchTest(unittest.TestCase):
                       dispatch.worker_brief({**base, "role": "ux", "sample": sample}, []))
         self.assertIsNone(dispatch.assignment_error({**base, "role": "code-review"}))
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_a_writer_without_the_owners_problem_never_reaches_jev_or_a_pane(self, rex, opener):
@@ -805,7 +822,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("Never start a second full suite", dispatch.ONE_SUITE)
         self.assertIn("Never use pkill, killall", dispatch.STOP_BY_PID)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_copied_id_does_not_reach_jev_or_block_the_other_worker(self, rex, opener):
@@ -820,7 +837,7 @@ class DispatchTest(unittest.TestCase):
         opener.assert_called_once()
         rex.assert_called_once()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(dispatch, "datetime", wraps=datetime)
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
@@ -858,7 +875,7 @@ class DispatchTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             list(dispatch.dispatch(input_batch, "test-session"))
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(dispatch, "datetime", wraps=datetime)
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
@@ -877,7 +894,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["adequate_routes"], ["review"])
         opener.assert_called_once()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_incompatible_profiles_never_reach_jev_and_other_workers_still_launch(self, rex, opener):
@@ -894,7 +911,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(rex.call_count, 2)
         self.assertEqual(opener.call_count, 2)
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_on_one_pool_the_least_thinking_that_is_adequate_wins(self, rex, opener):
@@ -908,7 +925,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["adequate_routes"], ["review", "review-low"])
         self.assertEqual(result["route"], "review-low")
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_untiered_or_too_weak_routes_are_never_adequate(self, rex, opener):
@@ -924,7 +941,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["needs"]["model_tier"], "tier-3")
         rex.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
     def test_one_eligible_route_still_asks_jev_what_the_task_needs(self, rex, opener):
@@ -939,7 +956,7 @@ class DispatchTest(unittest.TestCase):
         opener.assert_called_once()
         rex.assert_called_once()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_explicit_uncertainty_hands_back_without_trying_other_routes(self, rex, opener):
@@ -952,7 +969,7 @@ class DispatchTest(unittest.TestCase):
                 self.assertEqual(result["eligible_routes"], ["small", "review"])
         rex.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_a_split_answer_below_the_floor_goes_to_the_foreman(self, rex, opener):
@@ -962,7 +979,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["reason"], "Jev's model tier answer was below the 0.4 probability floor")
         rex.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_unlisted_choice_or_wrong_model_never_launches(self, rex, opener):
@@ -972,7 +989,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
         rex.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_nonfinite_preference_never_launches(self, rex, opener):
@@ -981,7 +998,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["status"], "not_sure")
         rex.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_inconsistent_preference_answer_never_launches(self, rex, opener):
@@ -991,7 +1008,7 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(result["status"], "not_sure")
         rex.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(dispatch, "datetime", wraps=datetime)
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run", side_effect=opened)
@@ -1017,7 +1034,7 @@ class DispatchTest(unittest.TestCase):
         opener.assert_called_once()
         rex.assert_called_once()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_unavailable_jev_hands_back_batch_without_retry_or_leaking_error(self, rex, opener):
@@ -1029,11 +1046,15 @@ class DispatchTest(unittest.TestCase):
         self.assertNotIn("private provider", json.dumps(results))
         rex.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": ""})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
-    def test_missing_credential_hands_back_without_contacting_any_service(self, rex, opener):
-        self.assertEqual(list(dispatch.dispatch(batch(), "test-session"))[0]["status"], "not_sure")
+    def test_a_key_without_the_gateway_never_calls_typesafe(self, rex, opener):
+        for endpoint in ("", "api.typesafe.ai", "http://127.0.0.1:21057/v1/systemone\n", "http://[::1/v1"):
+            with self.subTest(endpoint=endpoint), patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only",
+                                                                            "JEV_ENDPOINT": endpoint}):
+                result = list(dispatch.dispatch(batch(), "test-session"))[0]
+                self.assertEqual(result["status"], "not_sure")
+                self.assertIn("JEV_ENDPOINT", result["reason"])
         rex.assert_not_called()
         opener.assert_not_called()
 
@@ -1059,7 +1080,7 @@ class DispatchTest(unittest.TestCase):
         for outage, reason in (
             ("route", "Mini Jev route is not provisioned"),
             ("tunnel", "Mini Jev SSH tunnel is unavailable"),
-            ("gateway", "Mini Jev gateway did not respond through its SSH tunnel"),
+            ("gateway", "Mini Jev gateway did not respond"),
         ):
             with self.subTest(outage=outage):
                 with patch.object(sys, "stdin", StringIO(request)), \
@@ -1073,6 +1094,25 @@ class DispatchTest(unittest.TestCase):
                 self.assertEqual(err.getvalue().splitlines(), [
                     f"{reason}. No workers launched. Use foreman judgment."
                 ])
+        discover.assert_not_called()
+        opener.assert_not_called()
+        rex.assert_not_called()
+
+    @patch.dict("os.environ", {"REX_SESSION": "test-session", "TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": ""})
+    @patch.object(dispatch, "discover")
+    @patch.object(jev_fixture, "NETWORK")
+    @patch.object(dispatch.subprocess, "run")
+    def test_the_command_without_the_gateway_reports_each_assignment_without_probes(self, rex, opener, discover):
+        workers = batch(2)["workers"]
+        for worker in workers:
+            del worker["routes"]
+        with patch.object(sys, "stdin", StringIO(json.dumps({"workers": workers}))), \
+             patch.object(sys, "stdout", StringIO()) as out, patch.object(sys, "stderr", StringIO()):
+            self.assertEqual(dispatch.main(), 1)
+        reason = "Set JEV_ENDPOINT to the host's Jev gateway in the dispatch launcher"
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [
+            {"id": worker["id"], "status": "not_sure", "reason": reason, "eligible_routes": []} for worker in workers
+        ])
         discover.assert_not_called()
         opener.assert_not_called()
         rex.assert_not_called()
@@ -1112,7 +1152,7 @@ class DispatchTest(unittest.TestCase):
         self.assertIn("Quote the owner's problem", rows[2]["reason"])
         discover.assert_not_called()
 
-    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only"})
+    @patch.dict("os.environ", {"TYPESAFE_API_KEY": "fixture-only", "JEV_ENDPOINT": "http://127.0.0.1:21057/v1/systemone"})
     @patch.object(jev_fixture, "NETWORK")
     @patch.object(dispatch.subprocess, "run")
     def test_ambiguous_rex_response_is_not_retried(self, rex, opener):

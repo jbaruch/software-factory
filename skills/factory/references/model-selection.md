@@ -6,9 +6,9 @@ Set `FACTORY_SKILL` to the loaded Factory skill directory. Use the same installe
 python3 -B "$FACTORY_SKILL/dispatch.py" < "$ready_json"
 ```
 
-On Mini, the existing `~/.local/bin/factory-jev-dispatch` takes the same `dispatch.py` path and stdin. It supplies the host's TypeSafe credential and the Jev route, names the route's variables in `FACTORY_SELECTOR_ROUTE` so the rule installers run without them, and pins the Jev client. Do not source its private settings or put the credential in an assignment.
+On Mini, the existing `~/.local/bin/factory-jev-dispatch` takes the same `dispatch.py` path and stdin. It sets `JEV_ENDPOINT` to the host's Jev gateway and pins the Jev client. Any variable it adds only for the selector is named in `FACTORY_SELECTOR_ROUTE`, so the rule installers run without it. Do not source its private settings or put a credential in an assignment.
 
-`dispatch.py` calls TypeSafe only through coding-policy's standard Jev client (`jev-client.py` in its `jev` skill). A trusted launcher pins its absolute path with `--jev-client PATH`. Without a pin, the script looks only under `$HOME` for an installed `acr__jbaruch__coding-policy__jev` skill, never in its working directory, which can be a worker checkout. The whole client path must be free of symbolic links. A missing, linked, unreadable or irregular client file, or a client older than coding-policy 0.10.87, returns `not_sure` for every assignment, with that reason.
+`dispatch.py` calls Jev only through the host's Jev gateway, never TypeSafe directly (owner decision, 2026-12-30), and only through coding-policy's standard Jev client (`jev-client.py` in its `jev` skill). Without an `http://` or `https://` `JEV_ENDPOINT`, even when `TYPESAFE_API_KEY` is set, no Jev call is made: a worker batch returns `not_sure` with that reason for each valid assignment and `invalid_input` for a refused one, without probes or launches, and a review request returns every reviewer with that reason. A `JEV_ENDPOINT` naming TypeSafe's own host is refused like an unusable client, below. A trusted launcher pins its absolute path with `--jev-client PATH`. Without a pin, the script looks only under `$HOME` for an installed `acr__jbaruch__coding-policy__jev` skill, never in its working directory, which can be a worker checkout. The whole client path must be free of symbolic links. A missing, linked, unreadable or irregular client file, a client older than coding-policy 0.10.145, which cannot reach the gateway, or a `JEV_ENDPOINT` naming TypeSafe itself returns `not_sure` with that reason for each valid assignment and `invalid_input` for a refused one.
 
 ```json
 {
@@ -39,6 +39,6 @@ Each worker also gets a scratch directory, set as its `TMPDIR` and `FACTORY_SCRA
 
 For `not_sure`, read the concrete reason. When the request itself lacks a required input, fix that input and resubmit only that assignment. For a genuine judgment call, use the same task, access and eligible subscription evidence. Record the reason for the choice in the existing task. Do not guess missing quota, widen permissions, enable overage, or fall back to a paid API. Use a shell-free, named Rex window with the same selector title order if a foreman must launch directly. Preserve `--ephemeral` on one-shot Codex launches.
 
-The Mini launcher reports an unavailable Jev route, SSH tunnel, or gateway once per batch. Affected assignments return `not_sure` with the same reason and no eligible-route evidence or launches.
+The Mini launcher reports an unreachable Jev gateway once per batch. Affected assignments return `not_sure` with the same reason and no eligible-route evidence or launches.
 
-The command exits 0 when all windows opened, 1 when a result needs foreman attention, and 2 for invalid input, missing credentials, or missing Rex context. It does not write a registry, change permissions, or schedule probes.
+The command exits 0 when all windows opened, 1 when a result needs foreman attention, and 2 for invalid input or missing Rex context. It does not write a registry, change permissions, or schedule probes.
